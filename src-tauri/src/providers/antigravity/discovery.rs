@@ -1,16 +1,38 @@
 #[cfg(any(test, target_os = "linux"))]
 use std::collections::HashSet;
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use serde::Deserialize;
 
 use crate::child_process::{background_command, output_with_timeout};
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+const HUB_FILE_LIMIT: u64 = 64 * 1024;
+const HUB_CANDIDATE_LIMIT: usize = 4;
+const HUB_DIR_ENV: &str = "OPENQUOTA_ANTIGRAVITY_DAEMON_DIR";
 
 #[derive(Debug, Clone)]
 pub struct LanguageServer {
     pub csrf: String,
     pub ports: Vec<u16>,
     pub extension_port: Option<u16>,
+}
+
+/// Per-language-server state written by the official Antigravity client.
+/// Newer builds keep the CSRF token and loopback ports here instead of passing
+/// `--csrf_token` / `--extension_server_port` on the command line.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HubState {
+    #[serde(default)]
+    https_port: Option<u16>,
+    #[serde(default)]
+    http_port: Option<u16>,
+    #[serde(default)]
+    csrf_token: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -44,7 +66,111 @@ struct ProcessCandidate {
     rank: u8,
 }
 
-pub fn discover() -> Option<LanguageServer> {
+/// Discover loopback language-server endpoints exposed by the official client.
+///
+/// Recent Antigravity versions (2.36+) start `language_server.exe` in a
+/// hub/sidecar mode with `--host_bridge_url` and `--read_host_bridge_token_from_stdin`;
+/// the CSRF token and ports are no longer on the command line. The client now
+/// writes one `hub_<httpPort>.json` state file per running language server under
+/// `~/.gemini/antigravity/daemon/`, containing `httpsPort`, `httpPort`,
+/// `lsVersion` and `csrfToken`. Reading that local state and calling the
+/// localhost Connect-RPC it describes is the compliant source: no OAuth
+/// credential is read, and OpenQuota makes no request to Google's backend.
+///
+/// Process introspection is kept as a fallback for older builds and the `agy`
+/// CLI, which still expose `--csrf_token`.
+pub fn discover() -> Vec<LanguageServer> {
+    let servers = discover_hubs(&hub_directory());
+    if !servers.is_empty() {
+        return servers;
+    }
+    // Only fall back to the slower process introspection when no hub state
+    // exists (older builds / `agy` CLI with `--csrf_token`).
+    discover_from_processes().into_iter().collect()
+}
+
+fn hub_directory() -> PathBuf {
+    if let Some(dir) = std::env::var_os(HUB_DIR_ENV) {
+        return PathBuf::from(dir);
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|home| {
+            PathBuf::from(home)
+                .join(".gemini")
+                .join("antigravity")
+                .join("daemon")
+        })
+        .unwrap_or_default()
+}
+
+fn discover_hubs(dir: &Path) -> Vec<LanguageServer> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<(std::time::SystemTime, LanguageServer)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_hub = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("hub_") && name.ends_with(".json"));
+        if !is_hub {
+            continue;
+        }
+        let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if size == 0 || size > HUB_FILE_LIMIT {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(state) = serde_json::from_slice::<HubState>(&bytes) else {
+            continue;
+        };
+        let Some(server) = server_from_hub(&state) else {
+            continue;
+        };
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        candidates.push((modified, server));
+    }
+    newest_first(&mut candidates);
+    candidates
+        .into_iter()
+        .take(HUB_CANDIDATE_LIMIT)
+        .map(|(_, server)| server)
+        .collect()
+}
+
+/// The most recently written hub file belongs to the currently running client;
+/// older files describe language servers that have already exited.
+fn newest_first(candidates: &mut [(std::time::SystemTime, LanguageServer)]) {
+    candidates.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+}
+
+fn server_from_hub(state: &HubState) -> Option<LanguageServer> {
+    let csrf = state
+        .csrf_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())?
+        .to_owned();
+    let https_port = state.https_port.filter(|port| *port > 0);
+    let http_port = state.http_port.filter(|port| *port > 0);
+    if https_port.is_none() && http_port.is_none() {
+        return None;
+    }
+    Some(LanguageServer {
+        csrf,
+        ports: https_port.into_iter().collect(),
+        extension_port: http_port,
+    })
+}
+
+fn discover_from_processes() -> Option<LanguageServer> {
     #[cfg(target_os = "windows")]
     {
         discover_windows()
@@ -397,12 +523,15 @@ fn parse_lsof_ports(output: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, fs, time::SystemTime};
+
+    use tempfile::tempdir;
 
     use super::{
-        command_matches_process, extract_flag, language_server_from_processes, marker_rank,
-        parse_lsof_ports, parse_proc_net_ports, parse_windows_processes, ranked_candidates,
-        DiscoveryOptions, LanguageServer, DISCOVERY_OPTIONS,
+        command_matches_process, discover_hubs, extract_flag, language_server_from_processes,
+        marker_rank, newest_first, parse_lsof_ports, parse_proc_net_ports, parse_windows_processes,
+        ranked_candidates, DiscoveryOptions, LanguageServer, DISCOVERY_OPTIONS,
+        HUB_CANDIDATE_LIMIT,
     };
 
     #[test]
@@ -541,6 +670,92 @@ mod tests {
         };
         assert_eq!(marker_rank("/usr/local/bin/agy", options), Some(0));
         assert_eq!(marker_rank("/usr/local/bin/agy-helper", options), None);
+    }
+
+    #[test]
+    fn hub_state_file_supplies_the_new_local_csrf_and_ports() {
+        let directory = tempdir().unwrap();
+        fs::write(
+            directory.path().join("hub_7116.json"),
+            r#"{
+                "pid": 56172,
+                "httpsPort": 7115,
+                "httpPort": 7116,
+                "lsVersion": "2.36.0",
+                "csrfToken": "f734c881-08f2-4114-ad3e-7934096091cc"
+            }"#,
+        )
+        .unwrap();
+
+        let servers = discover_hubs(directory.path());
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].csrf, "f734c881-08f2-4114-ad3e-7934096091cc");
+        assert_eq!(servers[0].ports, [7115]);
+        assert_eq!(servers[0].extension_port, Some(7116));
+    }
+
+    #[test]
+    fn incomplete_or_unrelated_hub_files_are_ignored() {
+        let directory = tempdir().unwrap();
+        fs::write(
+            directory.path().join("hub_no_csrf.json"),
+            r#"{"httpPort":1234}"#,
+        )
+        .unwrap();
+        fs::write(
+            directory.path().join("hub_no_ports.json"),
+            r#"{"csrfToken":"tok"}"#,
+        )
+        .unwrap();
+        fs::write(
+            directory.path().join("hub_zero_port.json"),
+            r#"{"httpPort":0,"csrfToken":"tok"}"#,
+        )
+        .unwrap();
+        fs::write(directory.path().join("hub_broken.json"), b"not-json").unwrap();
+        fs::write(
+            directory.path().join("state.json"),
+            r#"{"httpPort":1234,"csrfToken":"tok"}"#,
+        )
+        .unwrap();
+
+        assert!(discover_hubs(directory.path()).is_empty());
+    }
+
+    #[test]
+    fn hub_candidates_are_bounded_to_the_freshest_files() {
+        let directory = tempdir().unwrap();
+        for port in 1..=(HUB_CANDIDATE_LIMIT as u16 + 2) {
+            fs::write(
+                directory.path().join(format!("hub_{port}.json")),
+                format!(r#"{{"httpPort":{port},"csrfToken":"tok-{port}"}}"#),
+            )
+            .unwrap();
+        }
+
+        assert_eq!(discover_hubs(directory.path()).len(), HUB_CANDIDATE_LIMIT);
+    }
+
+    #[test]
+    fn newest_hub_states_are_preferred() {
+        let older = LanguageServer {
+            csrf: "older".into(),
+            ports: vec![1000],
+            extension_port: None,
+        };
+        let newer = LanguageServer {
+            csrf: "newer".into(),
+            ports: vec![2000],
+            extension_port: None,
+        };
+        let old_time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        let new_time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2);
+        let mut candidates = vec![(old_time, older), (new_time, newer)];
+
+        newest_first(&mut candidates);
+
+        assert_eq!(candidates[0].1.csrf, "newer");
+        assert_eq!(candidates[1].1.csrf, "older");
     }
 
     fn assert_language_server(

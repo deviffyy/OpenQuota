@@ -35,6 +35,8 @@ const BUCKETS: [(&str, &str, &str, u64); 4] = [
     ),
 ];
 
+/// Parse the pooled 5-hour/weekly bucket summary that the local language server
+/// reports for the shared Gemini and non-Gemini (Claude/GPT) quota pools.
 pub fn parse_quota_summary(value: &Value) -> Option<Vec<QuotaWindow>> {
     let groups = value
         .pointer("/response/groups")
@@ -129,49 +131,9 @@ pub fn parse_command_model_configs(value: &Value) -> Option<Vec<ModelConfig>> {
     )
 }
 
-pub fn parse_cloud_models(value: &Value) -> Vec<ModelConfig> {
-    let Some(models) = value.get("models").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    models
-        .iter()
-        .filter_map(|(key, model)| {
-            if model.get("isInternal").and_then(Value::as_bool) == Some(true) {
-                return None;
-            }
-            let label = model
-                .get("displayName")
-                .and_then(Value::as_str)
-                .and_then(trimmed)
-                .or_else(|| model.get("label").and_then(Value::as_str).and_then(trimmed))?;
-            let model_id = model
-                .get("model")
-                .and_then(Value::as_str)
-                .and_then(trimmed)
-                .unwrap_or(key)
-                .to_owned();
-            Some(model_config(label, Some(model_id), model.get("quotaInfo")))
-        })
-        .collect()
-}
-
-pub fn parse_quota_buckets(value: &Value) -> Vec<ModelConfig> {
-    value
-        .get("buckets")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|bucket| {
-            let id = bucket
-                .get("modelId")
-                .and_then(Value::as_str)
-                .and_then(trimmed)?
-                .to_owned();
-            Some(model_config(&id, Some(id.clone()), Some(bucket)))
-        })
-        .collect()
-}
-
+/// Pool the per-model fraction quota reported by the local language server into
+/// the shared Gemini and non-Gemini buckets, taking the worst remaining
+/// fraction in each pool (the most-constrained model).
 pub fn build_legacy_quotas(configs: Vec<ModelConfig>) -> Vec<QuotaWindow> {
     let mut gemini: Option<(f64, Option<chrono::DateTime<chrono::Utc>>)> = None;
     let mut claude: Option<(f64, Option<chrono::DateTime<chrono::Utc>>)> = None;
@@ -279,8 +241,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{
-        build_legacy_quotas, parse_cloud_models, parse_command_model_configs, parse_quota_buckets,
-        parse_quota_summary, parse_user_status,
+        build_legacy_quotas, parse_command_model_configs, parse_quota_summary, parse_user_status,
     };
 
     #[test]
@@ -292,6 +253,36 @@ mod tests {
         assert_eq!(quotas[0].id, "geminiPro");
         assert_eq!(quotas[0].used_percent, 20.0);
         assert_eq!(quotas[1].id, "claudeWeekly");
+    }
+
+    #[test]
+    fn live_hub_quota_summary_maps_all_four_shared_pools() {
+        let value: Value = serde_json::from_str(include_str!("fixtures/quota_summary_live.json"))
+            .expect("valid live fixture");
+        let quotas = parse_quota_summary(&value).unwrap();
+
+        assert_eq!(
+            quotas
+                .iter()
+                .map(|quota| (quota.id.as_str(), quota.used_percent))
+                .collect::<Vec<_>>(),
+            [
+                ("geminiPro", 14.0),
+                ("geminiWeekly", 43.0),
+                ("claude", 0.0),
+                ("claudeWeekly", 38.0),
+            ]
+        );
+        assert_eq!(quotas[0].period_seconds, 5 * 60 * 60);
+        assert_eq!(quotas[1].period_seconds, 7 * 24 * 60 * 60);
+    }
+
+    #[test]
+    fn missing_groups_never_produce_pools() {
+        assert!(parse_quota_summary(&json!({})).is_none());
+        assert!(parse_quota_summary(&json!({"response": {"groups": []}}))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -319,30 +310,25 @@ mod tests {
     }
 
     #[test]
-    fn command_models_cloud_models_and_quota_buckets_share_pooling_rules() {
+    fn planless_command_model_configs_share_the_pooling_rules() {
         let command = json!({"clientModelConfigs": [
             {"label": "Claude Opus", "quotaInfo": {"remainingFraction": 0.25}}
         ]});
-        assert_eq!(
-            build_legacy_quotas(parse_command_model_configs(&command).unwrap())[0].id,
-            "claude"
-        );
-
-        let cloud = json!({"models": {
-            "good": {"model": "MODEL_GOOD", "displayName": "Gemini 3 Pro", "quotaInfo": {"remainingFraction": 0.4}},
-            "internal": {"displayName": "Claude Internal", "isInternal": true},
-            "blacklisted": {"model": "MODEL_GOOGLE_GEMINI_2_5_PRO", "displayName": "Gemini 2.5 Pro"}
-        }});
-        let quotas = build_legacy_quotas(parse_cloud_models(&cloud));
+        let quotas = build_legacy_quotas(parse_command_model_configs(&command).unwrap());
         assert_eq!(quotas.len(), 1);
-        assert_eq!(quotas[0].used_percent, 60.0);
+        assert_eq!(quotas[0].id, "claude");
+        assert_eq!(quotas[0].used_percent, 75.0);
+    }
 
-        let buckets = json!({"buckets": [
-            {"modelId": "gemini-3-pro", "remainingFraction": 0.5},
-            {"modelId": "gemini-3-flash", "remainingFraction": 0.9}
+    #[test]
+    fn blacklisted_internal_models_are_excluded_from_pools() {
+        let command = json!({"clientModelConfigs": [
+            {"label": "Gemini 2.5 Pro", "modelOrAlias": {"model": "MODEL_GOOGLE_GEMINI_2_5_PRO"},
+             "quotaInfo": {"remainingFraction": 0.1}},
+            {"label": "Gemini 3 Pro", "quotaInfo": {"remainingFraction": 0.9}}
         ]});
-        let quotas = build_legacy_quotas(parse_quota_buckets(&buckets));
-        assert_eq!(quotas[0].id, "geminiPro");
-        assert_eq!(quotas[0].used_percent, 50.0);
+        let quotas = build_legacy_quotas(parse_command_model_configs(&command).unwrap());
+        assert_eq!(quotas.len(), 1);
+        assert_eq!(quotas[0].used_percent, 10.0);
     }
 }
