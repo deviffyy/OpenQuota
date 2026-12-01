@@ -73,6 +73,9 @@ MiniMax require API keys, which you can add in Customize; OpenQuota stores them 
 operating system's credential store. Codex subscription limits require a ChatGPT login and are not
 available in API-key-only sessions.
 
+Antigravity quota is read from the running official Antigravity client (never from its OAuth token)
+and appears only while that client is open and signed in.
+
 ## Features
 
 - **Tray or floating dashboard.** View quotas in a compact popup, or keep the panel open and move it
