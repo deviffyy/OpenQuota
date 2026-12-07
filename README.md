@@ -45,7 +45,7 @@ When native signing is disabled (the current default), Windows installers are no
 Authenticode-signed, while the macOS app uses an ad-hoc signature and is not Apple-notarized.
 Windows SmartScreen or macOS Gatekeeper may therefore ask for confirmation. Download OpenQuota only
 from this repository's official release page; on macOS, manual approval may be required in Privacy
-& Security. Each release states its exact native-signing status in its notes.
+& Security.
 
 ## Supported providers
 
