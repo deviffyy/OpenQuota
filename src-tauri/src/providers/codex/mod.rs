@@ -7,7 +7,6 @@ pub mod reset_claim;
 use std::sync::Arc;
 
 use chrono::Utc;
-use reqwest::StatusCode;
 use thiserror::Error;
 
 use crate::{
@@ -131,20 +130,12 @@ pub enum CodexError {
         "Subscription usage is unavailable for API-key-only logins. Sign in to Codex with ChatGPT."
     )]
     ApiKeyOnly,
-    #[error("Your Codex session expired. Run `codex` to sign in again.")]
-    SessionExpired,
-    #[error("Codex credentials changed while refreshing. Run `codex` to sign in again.")]
-    TokenConflict,
-    #[error("Your Codex session was revoked. Run `codex` to sign in again.")]
-    TokenRevoked,
     #[error("Your Codex access token expired. Run `codex` to sign in again.")]
     TokenExpired,
     #[error("Codex auth data is invalid. Run `codex` to sign in again.")]
     InvalidAuth,
     #[error("The Codex account changed while usage was refreshing. Refresh again.")]
     AccountChanged,
-    #[error("Refreshed Codex credentials could not be saved.")]
-    AuthWrite,
     #[error("Codex usage request failed (HTTP {0}).")]
     RequestFailed(u16),
     #[error("Codex returned an invalid usage response.")]
@@ -198,18 +189,13 @@ impl CodexProvider {
             candidates.len()
         );
         let mut last_auth_error = None;
-        for mut auth in candidates {
+        for auth in candidates {
             let identity = auth
                 .account_identity()
                 .map(|identity| account_identity_key(&identity));
-            match self.refresh_candidate(&mut auth, now, identity.as_deref()) {
+            match self.refresh_candidate(&auth, now, identity.as_deref()) {
                 Ok(snapshot) => return Ok((snapshot, identity)),
-                Err(
-                    error @ (CodexError::SessionExpired
-                    | CodexError::TokenConflict
-                    | CodexError::TokenRevoked
-                    | CodexError::TokenExpired),
-                ) => last_auth_error = Some(error),
+                Err(error @ CodexError::TokenExpired) => last_auth_error = Some(error),
                 Err(error) => return Err(error),
             }
         }
@@ -236,7 +222,7 @@ impl CodexProvider {
 
     fn refresh_candidate(
         &self,
-        auth: &mut CodexAuthState,
+        auth: &CodexAuthState,
         now: chrono::DateTime<Utc>,
         account_identity: Option<&str>,
     ) -> Result<ProviderSnapshot, CodexError> {
@@ -244,30 +230,9 @@ impl CodexProvider {
 
         Self::ensure_candidate_identity(auth, account_identity)?;
 
-        if auth.needs_refresh(now) {
-            if let Ok(live) = auth.reload() {
-                Self::ensure_candidate_identity(&live, account_identity)?;
-                *auth = live;
-            }
-        }
-        if auth.needs_refresh(now) {
-            self.refresh_access_token(auth, now, &mut warnings)?;
-            Self::ensure_candidate_identity(auth, account_identity)?;
-        }
-
-        let mut response = self
+        let response = self
             .client
             .fetch_usage(&auth.access_token, auth.account_id.as_deref())?;
-        if matches!(
-            response.status,
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-        ) {
-            self.refresh_access_token(auth, now, &mut warnings)?;
-            Self::ensure_candidate_identity(auth, account_identity)?;
-            response = self
-                .client
-                .fetch_usage(&auth.access_token, auth.account_id.as_deref())?;
-        }
         let reset_credits = if response.status.is_success() {
             self.client
                 .fetch_reset_credits(&auth.access_token, auth.account_id.as_deref())
@@ -300,39 +265,6 @@ impl CodexProvider {
             refreshed_at: now,
         })
     }
-
-    fn refresh_access_token(
-        &self,
-        auth: &mut CodexAuthState,
-        now: chrono::DateTime<Utc>,
-        warnings: &mut Vec<String>,
-    ) -> Result<(), CodexError> {
-        let refresh_token = auth
-            .refresh_token
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .ok_or(CodexError::TokenExpired)?;
-        let refreshed = self.client.refresh_token(refresh_token)?;
-        if let Err(error) = auth.update_and_save_if_current(
-            refreshed.access_token,
-            refreshed.refresh_token,
-            refreshed.id_token,
-            now,
-        ) {
-            if matches!(error, CodexError::AccountChanged) {
-                return Err(error);
-            }
-            crate::app_error!(
-                "auth:codex",
-                "failed to persist rotated credentials; using them for this session only"
-            );
-            warnings.push(
-                "The refreshed Codex login is active for this session but could not be saved."
-                    .into(),
-            );
-        }
-        Ok(())
-    }
 }
 
 fn account_identity_key(identity: &str) -> String {
@@ -353,14 +285,10 @@ fn provider_error(error: CodexError) -> crate::providers::ProviderError {
 
     let kind = match error {
         CodexError::NotLoggedIn
-        | CodexError::SessionExpired
-        | CodexError::TokenConflict
-        | CodexError::TokenRevoked
         | CodexError::TokenExpired
         | CodexError::InvalidAuth
         | CodexError::AccountChanged => Kind::Authentication,
         CodexError::ApiKeyOnly => Kind::Permission,
-        CodexError::AuthWrite => Kind::CredentialStorage,
         CodexError::RequestFailed(429) => Kind::RateLimited,
         CodexError::RequestFailed(_) | CodexError::ConnectionFailed => Kind::Network,
         CodexError::InvalidResponse => Kind::InvalidResponse,

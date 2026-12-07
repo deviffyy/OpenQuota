@@ -142,14 +142,10 @@ pub enum ClaudeError {
         "Claude Desktop login found, but its macOS-only encrypted session cannot be reused safely. Run `claude` in a terminal and sign in once."
     )]
     DesktopAppOnly,
-    #[error("Your Claude session expired. Run `claude` to sign in again.")]
-    SessionExpired,
     #[error("Your Claude token expired. Run `claude` to sign in again.")]
     TokenExpired,
     #[error("Claude OAuth settings contain an invalid URL.")]
     InvalidOAuthUrl,
-    #[error("Refreshed Claude credentials could not be saved.")]
-    AuthWrite,
     #[error("Claude login changed during refresh. Refresh again.")]
     CredentialsChanged,
     #[error("The Claude account changed while OpenQuota was running. Restart OpenQuota to reconnect it safely.")]
@@ -346,18 +342,13 @@ impl ClaudeProvider {
         );
         let now = Utc::now();
         let pricing = self.pricing.current();
-        let mut credential_generation = ClaudeCredentialGeneration::from_candidates(&candidates);
+        let credential_generation = ClaudeCredentialGeneration::from_candidates(&candidates);
         let mut last_auth_error = None;
-        for mut credential in candidates {
-            match self.refresh_candidate(
-                &mut credential,
-                config,
-                now,
-                &pricing,
-                &mut credential_generation,
-            ) {
+        for credential in candidates {
+            match self.refresh_candidate(&credential, config, now, &pricing, &credential_generation)
+            {
                 Ok(snapshot) => return Ok(snapshot),
-                Err(error @ (ClaudeError::SessionExpired | ClaudeError::TokenExpired)) => {
+                Err(error @ ClaudeError::TokenExpired) => {
                     last_auth_error = Some(error);
                 }
                 Err(error) => return Err(error),
@@ -377,11 +368,11 @@ impl ClaudeProvider {
 
     fn refresh_candidate(
         &self,
-        credential: &mut ClaudeCredential,
+        credential: &ClaudeCredential,
         config: &auth::ClaudeOAuthConfig,
         now: chrono::DateTime<Utc>,
         pricing: &ModelPricing,
-        credential_generation: &mut ClaudeCredentialGeneration,
+        credential_generation: &ClaudeCredentialGeneration,
     ) -> Result<ProviderSnapshot, ClaudeError> {
         let mut warnings = Vec::new();
         let usage = scan_or_cached_usage(
@@ -434,20 +425,6 @@ impl ClaudeProvider {
             });
         }
         self.activate_live_usage_cache(credential.fingerprint());
-        if credential.needs_refresh(now.timestamp_millis()) {
-            let previous_fingerprint = credential.fingerprint();
-            refresh_credential(
-                &self.client,
-                credential,
-                config,
-                now,
-                &mut warnings,
-                credential_generation,
-                &self.credential_scope,
-            )?;
-            self.replace_live_usage_fingerprint(previous_fingerprint, credential.fingerprint());
-        }
-
         let cooldown_until = self
             .rate_limited_until
             .lock()
@@ -483,27 +460,12 @@ impl ClaudeProvider {
         }
 
         let token = credential.access_token().ok_or(ClaudeError::NotLoggedIn)?;
-        let (mut status, mut body, mut retry_after) = self.client.fetch_usage(token, config)?;
-        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-            let previous_fingerprint = credential.fingerprint();
-            refresh_credential(
-                &self.client,
-                credential,
-                config,
-                now,
-                &mut warnings,
-                credential_generation,
-                &self.credential_scope,
-            )?;
-            self.replace_live_usage_fingerprint(previous_fingerprint, credential.fingerprint());
-            let token = credential.access_token().ok_or(ClaudeError::TokenExpired)?;
-            (status, body, retry_after) = self.client.fetch_usage(token, config)?;
-        }
+        let (status, body, retry_after) = self.client.fetch_usage(token, config)?;
         if auth::credential_generation(&self.credential_scope) != *credential_generation {
             return Err(ClaudeError::CredentialsChanged);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
-            let retry = retry_after.unwrap_or(5 * 60);
+            let retry = retry_after.unwrap_or(5 * 60).min(3600);
             if let Ok(mut until) = self.rate_limited_until.lock() {
                 *until = Some(now + Duration::seconds(retry as i64));
             }
@@ -589,14 +551,6 @@ impl ClaudeProvider {
             *until = None;
         }
     }
-
-    fn replace_live_usage_fingerprint(&self, previous: [u8; 32], current: [u8; 32]) {
-        if let Ok(mut active) = self.cached_credential_fingerprint.lock() {
-            if active.as_ref() == Some(&previous) {
-                *active = Some(current);
-            }
-        }
-    }
 }
 
 fn rate_limit_notice(retry_seconds: u64, showing_stale_limits: bool) -> ProviderNotice {
@@ -623,51 +577,6 @@ fn retry_minutes(retry_seconds: u64) -> String {
         "{minutes} {}",
         if minutes == 1 { "minute" } else { "minutes" }
     )
-}
-
-fn refresh_credential(
-    client: &ClaudeClient,
-    credential: &mut ClaudeCredential,
-    config: &auth::ClaudeOAuthConfig,
-    now: chrono::DateTime<Utc>,
-    warnings: &mut Vec<String>,
-    credential_generation: &mut ClaudeCredentialGeneration,
-    credential_scope: &ClaudeCredentialScope,
-) -> Result<(), ClaudeError> {
-    let refresh_token = credential
-        .oauth
-        .refresh_token
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .ok_or(ClaudeError::TokenExpired)?;
-    let refreshed = client.refresh_token(refresh_token, config)?;
-    match credential.update_and_save(
-        refreshed.access_token,
-        refreshed.refresh_token,
-        refreshed.expires_in,
-        now.timestamp_millis(),
-        credential_generation,
-        credential_scope,
-    ) {
-        Ok(true) => {
-            *credential_generation = credential_generation
-                .replacing(credential)
-                .ok_or(ClaudeError::CredentialsChanged)?;
-        }
-        Ok(false) => {}
-        Err(ClaudeError::CredentialsChanged) => return Err(ClaudeError::CredentialsChanged),
-        Err(_) => {
-            crate::app_error!(
-                "auth:claude",
-                "failed to persist rotated credentials; using them for this session only"
-            );
-            warnings.push(
-                "The refreshed Claude login is active for this session but could not be saved."
-                    .into(),
-            );
-        }
-    }
-    Ok(())
 }
 
 fn plan_name(credential: &ClaudeCredential) -> Option<String> {
@@ -711,14 +620,12 @@ impl crate::providers::UsageProvider for ClaudeProvider {
             let kind = match error {
                 ClaudeError::NotLoggedIn
                 | ClaudeError::DesktopAppOnly
-                | ClaudeError::SessionExpired
                 | ClaudeError::TokenExpired
                 | ClaudeError::CredentialsChanged
                 | ClaudeError::AccountChanged => Kind::Authentication,
                 ClaudeError::InvalidOAuthUrl | ClaudeError::InvalidResponse => {
                     Kind::InvalidResponse
                 }
-                ClaudeError::AuthWrite => Kind::CredentialStorage,
                 ClaudeError::RequestFailed(429) => Kind::RateLimited,
                 ClaudeError::RequestFailed(_) | ClaudeError::ConnectionFailed => Kind::Network,
                 ClaudeError::LocalUsage => Kind::LocalData,
@@ -759,7 +666,7 @@ mod tests {
 
     fn credential_json(access: &str, refresh: &str, plan: &str) -> String {
         format!(
-            r#"{{"claudeAiOauth":{{"accessToken":"{access}","refreshToken":"{refresh}","expiresAt":4102444800000,"subscriptionType":"{plan}","scopes":["user:profile"]}}}}"#
+            r#"{{"claudeAiOauth":{{"accessToken":"{access}","refreshToken":"{refresh}","expiresAt":1,"subscriptionType":"{plan}","scopes":["user:profile"],"otherField":"kept"}},"mcpOAuth":{{"other":"kept"}}}}"#
         )
     }
 
@@ -964,8 +871,6 @@ mod tests {
         ));
         let config = ClaudeOAuthConfig {
             usage_url: format!("{base}/usage"),
-            refresh_url: format!("{base}/token"),
-            client_id: "test-client".into(),
         };
         let refresh = thread::spawn(move || provider.refresh_inner_with_config(&config));
 
@@ -988,5 +893,9 @@ mod tests {
         let authorization = server.join().unwrap();
         assert!(matches!(error, ClaudeError::AccountChanged));
         assert_eq!(authorization, "Bearer account-a");
+        assert_eq!(
+            fs::read_to_string(credential_path).unwrap(),
+            credential_json("account-b", "refresh-b", "max")
+        );
     }
 }
