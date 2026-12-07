@@ -2,11 +2,44 @@ use chrono::{DateTime, Utc};
 use reqwest::{blocking::Client, StatusCode};
 use serde_json::Value;
 
-use super::{auth::ClaudeOAuthConfig, ClaudeError};
+use super::ClaudeError;
+
+pub(super) struct UsageEndpoint(reqwest::Url);
+
+impl UsageEndpoint {
+    pub(super) fn from_base(base: &str) -> Result<Self, ClaudeError> {
+        let mut url = reqwest::Url::parse(base.trim_end_matches('/'))
+            .map_err(|_| ClaudeError::InvalidOAuthUrl)?;
+        let host = url.host_str().ok_or(ClaudeError::InvalidOAuthUrl)?;
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(ClaudeError::InvalidOAuthUrl);
+        }
+        if url.scheme() != "https" {
+            let loopback = host == "localhost"
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback());
+            if url.scheme() != "http" || !loopback {
+                return Err(ClaudeError::InvalidOAuthUrl);
+            }
+        }
+        url.path_segments_mut()
+            .map_err(|_| ClaudeError::InvalidOAuthUrl)?
+            .pop_if_empty()
+            .extend(["api", "oauth", "usage"]);
+        Ok(Self(url))
+    }
+}
 
 #[derive(Clone)]
 pub struct ClaudeClient {
     client: Client,
+    timeout: std::time::Duration,
 }
 
 impl ClaudeClient {
@@ -16,7 +49,9 @@ impl ClaudeClient {
 
     fn with_timeout(timeout: std::time::Duration) -> Result<Self, ClaudeError> {
         Ok(Self {
+            timeout,
             client: Client::builder()
+                .https_only(true)
                 .timeout(timeout)
                 .build()
                 .map_err(|_| ClaudeError::ConnectionFailed)?,
@@ -26,12 +61,29 @@ impl ClaudeClient {
     pub fn fetch_usage(
         &self,
         token: &str,
-        config: &ClaudeOAuthConfig,
+        endpoint: &UsageEndpoint,
     ) -> Result<(StatusCode, Value, Option<u64>), ClaudeError> {
         let started = std::time::Instant::now();
-        let response = self
-            .client
-            .get(&config.usage_url)
+        // Plain HTTP is accepted only for a validated loopback endpoint.
+        let client = if endpoint.0.scheme() == "http" {
+            Client::builder()
+                .no_proxy()
+                .resolve_to_addrs(
+                    "localhost",
+                    &[
+                        (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+                        (std::net::Ipv6Addr::LOCALHOST, 0).into(),
+                    ],
+                )
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(self.timeout)
+                .build()
+                .map_err(|_| ClaudeError::ConnectionFailed)?
+        } else {
+            self.client.clone()
+        };
+        let response = client
+            .get(endpoint.0.clone())
             .bearer_auth(token.trim())
             .header("Accept", "application/json")
             .header("anthropic-beta", "oauth-2025-04-20")
@@ -78,16 +130,49 @@ mod tests {
 
     use chrono::{TimeZone, Utc};
 
-    use super::{parse_retry_after, ClaudeClient};
-    use crate::providers::{
-        claude::{auth::ClaudeOAuthConfig, ClaudeError},
-        test_http,
-    };
+    use super::{parse_retry_after, ClaudeClient, UsageEndpoint};
+    use crate::providers::{claude::ClaudeError, test_http};
 
-    fn config(base: &str) -> ClaudeOAuthConfig {
-        ClaudeOAuthConfig {
-            usage_url: format!("{base}/usage"),
+    fn endpoint(base: &str) -> UsageEndpoint {
+        UsageEndpoint::from_base(base).unwrap()
+    }
+
+    #[test]
+    fn remote_endpoints_require_tls_and_loopback_redirects_are_not_followed() {
+        for url in [
+            "http://example.org",
+            "http://localhost.example.org",
+            "ftp://localhost",
+            "https://user@example.org",
+            "https://user:password@example.org",
+            "https://example.org?key=value",
+            "https://example.org#fragment",
+        ] {
+            assert!(matches!(
+                UsageEndpoint::from_base(url),
+                Err(ClaudeError::InvalidOAuthUrl)
+            ));
         }
+        for url in [
+            "https://api.anthropic.com",
+            "http://localhost:8000",
+            "http://127.0.0.2",
+            "http://[::1]",
+        ] {
+            assert!(UsageEndpoint::from_base(url).is_ok());
+        }
+
+        assert_eq!(
+            endpoint("https://example.org/gateway/").0.as_str(),
+            "https://example.org/gateway/api/oauth/usage"
+        );
+        let base = test_http::serve_once(307, &[("Location", "http://127.0.0.1:1/redirect")], "");
+        let localhost = base.replace("127.0.0.1", "localhost");
+        let (status, _, _) = ClaudeClient::new()
+            .unwrap()
+            .fetch_usage("test-token", &endpoint(&localhost))
+            .unwrap();
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
     }
 
     #[test]
@@ -95,7 +180,7 @@ mod tests {
         let base = test_http::serve_once(200, &[("retry-after", "120")], r#"{"plan":"max"}"#);
         let (status, body, retry_after) = ClaudeClient::new()
             .unwrap()
-            .fetch_usage("secret-token", &config(&base))
+            .fetch_usage("secret-token", &endpoint(&base))
             .unwrap();
 
         assert_eq!(status, StatusCode::OK);
@@ -108,7 +193,7 @@ mod tests {
         let malformed = test_http::serve_once(200, &[], "secret-token: not-json");
         let error = ClaudeClient::new()
             .unwrap()
-            .fetch_usage("secret-token", &config(&malformed))
+            .fetch_usage("secret-token", &endpoint(&malformed))
             .unwrap_err();
         assert!(matches!(error, ClaudeError::InvalidResponse));
         assert!(!error.to_string().contains("secret-token"));
@@ -121,7 +206,7 @@ mod tests {
         );
         let error = ClaudeClient::with_timeout(test_http::TIMEOUT_TEST_CLIENT_LIMIT)
             .unwrap()
-            .fetch_usage("secret-token", &config(&timeout))
+            .fetch_usage("secret-token", &endpoint(&timeout))
             .unwrap_err();
         assert!(matches!(error, ClaudeError::ConnectionFailed));
         assert!(!error.to_string().contains("secret-token"));

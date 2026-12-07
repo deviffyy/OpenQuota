@@ -125,10 +125,10 @@ fn definition_for(id: &str, display_name: &str, fallback_enabled: bool) -> Provi
 
 use self::{
     auth::{
-        load_candidates, oauth_config, ClaudeCredential, ClaudeCredentialGeneration,
-        ClaudeCredentialScope,
+        api_base_and_keychain_suffix, load_candidates, ClaudeCredential,
+        ClaudeCredentialGeneration, ClaudeCredentialScope,
     },
-    client::ClaudeClient,
+    client::{ClaudeClient, UsageEndpoint},
     local_usage::scan_local_usage,
     mapper::map_usage,
 };
@@ -290,17 +290,18 @@ impl ClaudeProvider {
     }
 
     fn refresh_inner(&self) -> Result<ProviderSnapshot, ClaudeError> {
-        let config = oauth_config()?;
-        self.refresh_inner_with_config(&config)
+        let (base, _) = api_base_and_keychain_suffix();
+        let endpoint = UsageEndpoint::from_base(&base)?;
+        self.refresh_inner_with_endpoint(&endpoint)
     }
 
-    fn refresh_inner_with_config(
+    fn refresh_inner_with_endpoint(
         &self,
-        config: &auth::ClaudeOAuthConfig,
+        endpoint: &UsageEndpoint,
     ) -> Result<ProviderSnapshot, ClaudeError> {
         let mut credential_reloads_remaining = 1;
         loop {
-            match self.refresh_inner_once(config) {
+            match self.refresh_inner_once(endpoint) {
                 Err(ClaudeError::CredentialsChanged) if credential_reloads_remaining > 0 => {
                     credential_reloads_remaining -= 1;
                     crate::app_info!(
@@ -319,7 +320,7 @@ impl ClaudeProvider {
 
     fn refresh_inner_once(
         &self,
-        config: &auth::ClaudeOAuthConfig,
+        endpoint: &UsageEndpoint,
     ) -> Result<ProviderSnapshot, ClaudeError> {
         self.ensure_account_identity_current()?;
         let candidates = load_candidates(&self.credential_scope);
@@ -345,8 +346,13 @@ impl ClaudeProvider {
         let credential_generation = ClaudeCredentialGeneration::from_candidates(&candidates);
         let mut last_auth_error = None;
         for credential in candidates {
-            match self.refresh_candidate(&credential, config, now, &pricing, &credential_generation)
-            {
+            match self.refresh_candidate(
+                &credential,
+                endpoint,
+                now,
+                &pricing,
+                &credential_generation,
+            ) {
                 Ok(snapshot) => return Ok(snapshot),
                 Err(error @ ClaudeError::TokenExpired) => {
                     last_auth_error = Some(error);
@@ -369,7 +375,7 @@ impl ClaudeProvider {
     fn refresh_candidate(
         &self,
         credential: &ClaudeCredential,
-        config: &auth::ClaudeOAuthConfig,
+        endpoint: &UsageEndpoint,
         now: chrono::DateTime<Utc>,
         pricing: &ModelPricing,
         credential_generation: &ClaudeCredentialGeneration,
@@ -460,7 +466,7 @@ impl ClaudeProvider {
         }
 
         let token = credential.access_token().ok_or(ClaudeError::NotLoggedIn)?;
-        let (status, body, retry_after) = self.client.fetch_usage(token, config)?;
+        let (status, body, retry_after) = self.client.fetch_usage(token, endpoint)?;
         if auth::credential_generation(&self.credential_scope) != *credential_generation {
             return Err(ClaudeError::CredentialsChanged);
         }
@@ -658,8 +664,8 @@ mod tests {
 
     use super::{
         accounts::{self, ClaudeAccount, ClaudeAccountDiscovery},
-        auth::{ClaudeCredentialScope, ClaudeOAuthConfig},
-        client::ClaudeClient,
+        auth::ClaudeCredentialScope,
+        client::{ClaudeClient, UsageEndpoint},
         definition, definition_for, rate_limit_notice, runtime_configs, ClaudeError,
         ClaudeProvider, ClaudeRuntimeConfig,
     };
@@ -869,10 +875,8 @@ mod tests {
             pricing,
             ClaudeClient::new().unwrap(),
         ));
-        let config = ClaudeOAuthConfig {
-            usage_url: format!("{base}/usage"),
-        };
-        let refresh = thread::spawn(move || provider.refresh_inner_with_config(&config));
+        let endpoint = UsageEndpoint::from_base(&base).unwrap();
+        let refresh = thread::spawn(move || provider.refresh_inner_with_endpoint(&endpoint));
 
         first_request_rx
             .recv_timeout(StdDuration::from_secs(2))
