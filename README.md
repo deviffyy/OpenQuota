@@ -37,6 +37,7 @@ Open the latest release and choose the file for your platform:
 - **macOS:** `_universal.dmg` — requires macOS 11 or later
 - **Linux:** `.AppImage` or `.deb`
 
+Starting with 0.6.0, each release includes a `SHA256SUMS.txt` file for verifying downloads.
 OpenQuota checks for updates automatically. Update payloads are cryptographically signed with the
 project's updater key, independently from operating-system package signing.
 
