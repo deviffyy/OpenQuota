@@ -556,6 +556,7 @@ mod tests {
                 "codex.weekly",
                 "codex.spark",
                 "codex.sparkWeekly",
+                "codex.creditLimit",
                 "codex.trend",
                 "codex.credits",
                 "codex.rateLimitResets",

@@ -44,6 +44,7 @@ pub fn map_usage(
         now,
     );
     quotas.extend(map_spark_windows(&response.body, now));
+    quotas.extend(workspace_credit_limit(&response.body));
 
     let mut value_metrics = Vec::new();
     if let Some(metric) = map_reset_credits(&response.body, reset_credits) {
@@ -57,6 +58,25 @@ pub fn map_usage(
         plan: format_plan(response.body.get("plan_type")),
         quotas,
         value_metrics,
+    })
+}
+
+fn workspace_credit_limit(body: &Value) -> Option<QuotaWindow> {
+    let limit = body.pointer("/spend_control/individual_limit")?;
+    let used = number(limit.get("used")).filter(|used| *used >= 0.0)?;
+    let cap = number(limit.get("limit")).filter(|cap| *cap > 0.0)?;
+    Some(QuotaWindow {
+        id: "creditLimit".into(),
+        label: "Credit Limit".into(),
+        used_percent: (used / cap * 100.0).clamp(0.0, 100.0),
+        resets_at: number(limit.get("reset_at")).and_then(timestamp),
+        period_seconds: 0,
+        format: QuotaFormat::Percent,
+        used_value: Some(used),
+        limit_value: Some(cap),
+        unit: Some("credits".into()),
+        estimated: false,
+        source_note: None,
     })
 }
 
@@ -403,6 +423,24 @@ mod tests {
             headers: HashMap::new(),
             body,
         }
+    }
+
+    #[test]
+    fn workspace_allocation_uses_reported_credits_and_reset() {
+        let now = Utc::now();
+        let body = json!({"spend_control":{"individual_limit":{"used":"25.5","limit":"100","reset_at":1800000000}}});
+        let mapped = map_usage(&response(body), None, now).unwrap();
+        let quota = mapped
+            .quotas
+            .iter()
+            .find(|quota| quota.id == "creditLimit")
+            .unwrap();
+        assert_eq!(quota.used_percent, 25.5);
+        assert_eq!(quota.resets_at.unwrap().timestamp(), 1800000000);
+        assert!(super::workspace_credit_limit(
+            &json!({"spend_control":{"individual_limit":{"used":"0","limit":"0"}}})
+        )
+        .is_none());
     }
 
     fn value_metric<'a>(mapped: &'a super::MappedUsage, id: &str) -> &'a ValueMetric {

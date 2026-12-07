@@ -76,6 +76,16 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "SW",
             ),
+            MetricDefinition::quota(
+                "codex.creditLimit",
+                "Credit Limit",
+                "creditLimit",
+                false,
+                true,
+                MetricSection::OnDemand,
+                false,
+                "CL",
+            ),
             MetricDefinition::trend("codex.trend"),
             MetricDefinition::value(
                 "codex.credits",

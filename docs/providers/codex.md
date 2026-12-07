@@ -10,6 +10,7 @@ OpenQuota tracks Codex subscription limits and usage recorded by the Codex CLI.
 | Weekly                           | Usage remaining in the weekly window                         |
 | Spark / Spark Weekly             | Model-specific limits when they are reported for the account |
 | Extra Usage                      | Additional usage credits reported by Codex                   |
+| Credit Limit                     | Percentage of the credit allocation used when set by a workspace |
 | Rate Limit Resets                | Available reset credits                                      |
 | Today / Yesterday / Last 30 Days | Tokens, model usage, and estimated spend from local logs     |
 | Usage Trend                      | Recent local usage over time                                 |
