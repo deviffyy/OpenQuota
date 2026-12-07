@@ -62,11 +62,9 @@ pub fn map_quota(body: &Value) -> Result<Vec<QuotaWindow>, ZaiError> {
 
     let mut session = None;
     let mut weekly = None;
-    for entry in limits
-        .iter()
-        .copied()
-        .filter(|entry| matches_limit(entry, "TOKENS_LIMIT"))
-    {
+    for entry in limits.iter().copied().filter(|entry| {
+        matches_limit(entry, "TOKENS_LIMIT") || matches_limit(entry, "CREDIT_LIMIT")
+    }) {
         let Some(window) = classify_token_window(entry)? else {
             continue;
         };
@@ -278,7 +276,7 @@ mod tests {
     #[test]
     fn explicit_zeroes_are_measurements_instead_of_missing_data() {
         let mapped = map_quota(&json!({"limits":[
-            {"name":"TOKENS_LIMIT","unit":"3","number":"5","percentage":0},
+            {"name":"CREDIT_LIMIT","unit":"3","number":"5","percentage":0},
             {"name":"TIME_LIMIT","currentValue":"0","usage":"0"}
         ]}))
         .unwrap();

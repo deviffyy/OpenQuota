@@ -16,8 +16,8 @@ OpenQuota tracks Claude subscription limits and local Claude usage history.
 ## Sign-in and local data
 
 Sign in with Claude Code by running `claude`. OpenQuota reuses the credentials maintained by the
-CLI, including `CLAUDE_CONFIG_DIR` when it is set. Refreshed CLI credentials are saved back to the
-same source when possible.
+CLI, including `CLAUDE_CONFIG_DIR` when it is set. If the login expires, open Claude Code to renew it,
+then refresh OpenQuota.
 
 ## Multiple accounts
 

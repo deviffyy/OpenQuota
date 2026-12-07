@@ -37,6 +37,7 @@ Open the latest release and choose the file for your platform:
 - **macOS:** `_universal.dmg` — requires macOS 11 or later
 - **Linux:** `.AppImage` or `.deb`
 
+Starting with 0.6.0, each release includes a `SHA256SUMS.txt` file for verifying downloads.
 OpenQuota checks for updates automatically. Update payloads are cryptographically signed with the
 project's updater key, independently from operating-system package signing.
 
@@ -54,7 +55,7 @@ from this repository's official release page; on macOS, manual approval may be r
   breakdown, and estimated spend
 - **[Cursor](docs/providers/cursor.md)** — total, Auto and API usage, credits, token history, and
   estimated spend
-- **[Antigravity](docs/providers/antigravity.md)** — shared Gemini and Claude quota pools
+- **[Antigravity](docs/providers/antigravity.md)** — Gemini, Argon and Claude/GPT quotas from the CLI (manual refresh)
 - **[Copilot](docs/providers/copilot.md)** — premium requests, extra usage, chat and completion
   quotas, plus organization billing
 - **[Devin](docs/providers/devin.md)** — daily and weekly limits, reset times, and extra usage balance
@@ -85,7 +86,7 @@ available in API-key-only sessions.
 - **Custom layouts.** Reorder providers and metrics, hide rows, and choose what stays visible.
 - **Desktop integration.** Launch at login, use a global shortcut, and follow the system theme.
 - **Fast refresh.** Cached values appear immediately and providers refresh automatically in the
-  background.
+  background. Antigravity refreshes on demand.
 
 OpenQuota runs locally and has no account, cloud backend, analytics, or usage telemetry of its own.
 

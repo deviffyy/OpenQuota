@@ -50,7 +50,7 @@ def number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 # LiteLLM: costs are per token; entries without both input and output cost are stubs -> skipped.
-with open(f"{tmpdir}/litellm.json") as f:
+with open(f"{tmpdir}/litellm.json", encoding="utf-8") as f:
     litellm = json.load(f)
 models = {}
 for key, entry in litellm.items():
@@ -74,12 +74,10 @@ for key, entry in litellm.items():
     )
 if not models:
     sys.exit("LiteLLM feed produced no usable entries - aborting.")
-with open(f"{resources}/pricing_litellm_snapshot.json", "w") as f:
-    json.dump({"retrieved_at": retrieved_at, "models": models}, f, sort_keys=True, separators=(",", ":"))
-print(f"pricing_litellm_snapshot.json: {len(models)} models")
+litellm_models = models
 
 # models.dev: costs are already per million; ids stored bare, first provider (sorted) wins.
-with open(f"{tmpdir}/models_dev.json") as f:
+with open(f"{tmpdir}/models_dev.json", encoding="utf-8") as f:
     models_dev = json.load(f)
 models = {}
 for provider_name in sorted(models_dev):
@@ -101,9 +99,11 @@ for provider_name in sorted(models_dev):
         )
 if not models:
     sys.exit("models.dev feed produced no usable entries - aborting.")
-with open(f"{resources}/pricing_models_dev_snapshot.json", "w") as f:
-    json.dump({"retrieved_at": retrieved_at, "models": models}, f, sort_keys=True, separators=(",", ":"))
-print(f"pricing_models_dev_snapshot.json: {len(models)} models")
+for source, entries in (("litellm", litellm_models), ("models_dev", models)):
+    name = f"pricing_{source}_snapshot.json"
+    with open(f"{resources}/{name}", "w", encoding="utf-8") as f:
+        json.dump({"retrieved_at": retrieved_at, "models": entries}, f, sort_keys=True, separators=(",", ":"))
+    print(f"{name}: {len(entries)} models")
 PY
 
 ls -lh "$RESOURCES"/pricing_*_snapshot.json

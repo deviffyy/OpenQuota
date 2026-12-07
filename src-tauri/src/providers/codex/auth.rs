@@ -1,27 +1,19 @@
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Utc};
 use serde_json::Value;
-use tempfile::NamedTempFile;
 
 use super::CodexError;
-
-const REFRESH_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone)]
 pub struct CodexAuthState {
     source: AuthSource,
     pub document: Value,
     pub access_token: String,
-    pub refresh_token: Option<String>,
     pub account_id: Option<String>,
-    pub last_refresh: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,9 +56,7 @@ impl CodexAuthState {
             if let Some(access_token) = access_token {
                 candidates.push(Self {
                     source: AuthSource::File(path),
-                    refresh_token: string_at(&document, "/tokens/refresh_token"),
                     account_id: string_at(&document, "/tokens/account_id"),
-                    last_refresh: string_at(&document, "/last_refresh"),
                     document,
                     access_token,
                 });
@@ -122,58 +112,6 @@ impl CodexAuthState {
             AuthSource::Keychain => load_from_keychain(),
         }
     }
-
-    pub fn needs_refresh(&self, now: DateTime<Utc>) -> bool {
-        if let Some(expiry) = jwt_expiry(&self.access_token) {
-            return expiry.signed_duration_since(now).num_seconds()
-                <= REFRESH_WINDOW.as_secs() as i64;
-        }
-        self.last_refresh
-            .as_deref()
-            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-            .is_some_and(|date| now.signed_duration_since(date.to_utc()).num_days() > 8)
-    }
-
-    pub(super) fn update_and_save_if_current(
-        &mut self,
-        access_token: String,
-        refresh_token: Option<String>,
-        id_token: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<(), CodexError> {
-        let current = self.reload().map_err(|_| CodexError::AccountChanged)?;
-        if current.document != self.document {
-            return Err(CodexError::AccountChanged);
-        }
-        self.update_and_save(access_token, refresh_token, id_token, now)
-    }
-
-    fn update_and_save(
-        &mut self,
-        access_token: String,
-        refresh_token: Option<String>,
-        id_token: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<(), CodexError> {
-        set_string(&mut self.document, "/tokens/access_token", &access_token)?;
-        if let Some(value) = refresh_token.as_deref() {
-            set_string(&mut self.document, "/tokens/refresh_token", value)?;
-            self.refresh_token = Some(value.to_owned());
-        }
-        if let Some(value) = id_token.as_deref() {
-            set_string(&mut self.document, "/tokens/id_token", value)?;
-        }
-        let refreshed_at = now.to_rfc3339();
-        set_string(&mut self.document, "/last_refresh", &refreshed_at)?;
-        self.access_token = access_token;
-        self.last_refresh = Some(refreshed_at);
-
-        match &self.source {
-            AuthSource::File(path) => save_file_document(path, &self.document),
-            #[cfg(target_os = "macos")]
-            AuthSource::Keychain => save_keychain_document(&self.document),
-        }
-    }
 }
 
 fn load_from_path(path: &Path) -> Result<CodexAuthState, CodexError> {
@@ -184,24 +122,10 @@ fn load_from_path(path: &Path) -> Result<CodexAuthState, CodexError> {
         .ok_or(CodexError::NotLoggedIn)?;
     Ok(CodexAuthState {
         source: AuthSource::File(path.to_path_buf()),
-        refresh_token: string_at(&document, "/tokens/refresh_token"),
         account_id: string_at(&document, "/tokens/account_id"),
-        last_refresh: string_at(&document, "/last_refresh"),
         document,
         access_token,
     })
-}
-
-fn save_file_document(path: &Path, document: &Value) -> Result<(), CodexError> {
-    let parent = path.parent().ok_or(CodexError::InvalidAuth)?;
-    let mut temporary = NamedTempFile::new_in(parent).map_err(|_| CodexError::AuthWrite)?;
-    serde_json::to_writer_pretty(&mut temporary, document).map_err(|_| CodexError::AuthWrite)?;
-    temporary
-        .write_all(b"\n")
-        .map_err(|_| CodexError::AuthWrite)?;
-    temporary.flush().map_err(|_| CodexError::AuthWrite)?;
-    temporary.persist(path).map_err(|_| CodexError::AuthWrite)?;
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -219,9 +143,7 @@ fn load_keychain_candidate() -> Option<CodexAuthState> {
         string_at(&document, "/tokens/access_token").filter(|value| !value.is_empty())?;
     Some(CodexAuthState {
         source: AuthSource::Keychain,
-        refresh_token: string_at(&document, "/tokens/refresh_token"),
         account_id: string_at(&document, "/tokens/account_id"),
-        last_refresh: string_at(&document, "/last_refresh"),
         document,
         access_token,
     })
@@ -245,20 +167,10 @@ fn load_from_keychain() -> Result<CodexAuthState, CodexError> {
         .ok_or(CodexError::NotLoggedIn)?;
     Ok(CodexAuthState {
         source: AuthSource::Keychain,
-        refresh_token: string_at(&document, "/tokens/refresh_token"),
         account_id: string_at(&document, "/tokens/account_id"),
-        last_refresh: string_at(&document, "/last_refresh"),
         document,
         access_token,
     })
-}
-
-#[cfg(target_os = "macos")]
-fn save_keychain_document(document: &Value) -> Result<(), CodexError> {
-    use security_framework::passwords::set_generic_password;
-
-    let bytes = serde_json::to_vec(document).map_err(|_| CodexError::AuthWrite)?;
-    set_generic_password("Codex Auth", "", &bytes).map_err(|_| CodexError::AuthWrite)
 }
 
 pub fn auth_paths() -> Vec<PathBuf> {
@@ -299,11 +211,6 @@ fn parse_auth_document(text: &str) -> Option<Value> {
     })
 }
 
-fn jwt_expiry(token: &str) -> Option<DateTime<Utc>> {
-    let value = jwt_payload(token)?;
-    DateTime::from_timestamp(value.get("exp")?.as_i64()?, 0)
-}
-
 fn jwt_payload(token: &str) -> Option<Value> {
     let payload = token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
@@ -329,41 +236,18 @@ fn auth_document_has_credentials(document: &Value) -> bool {
         .is_some_and(|value| !value.trim().is_empty())
 }
 
-fn set_string(document: &mut Value, pointer: &str, value: &str) -> Result<(), CodexError> {
-    let segments = pointer
-        .split('/')
-        .skip(1)
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    let (leaf, parents) = segments.split_last().ok_or(CodexError::InvalidAuth)?;
-    let mut cursor = document;
-    for segment in parents {
-        let object = cursor.as_object_mut().ok_or(CodexError::InvalidAuth)?;
-        cursor = object
-            .entry((*segment).to_owned())
-            .or_insert_with(|| Value::Object(Default::default()));
-    }
-    cursor
-        .as_object_mut()
-        .ok_or(CodexError::InvalidAuth)?
-        .insert((*leaf).to_owned(), Value::String(value.to_owned()));
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
+    use std::path::Path;
 
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use chrono::{Duration, TimeZone, Utc};
+
     use serde_json::json;
-    use tempfile::tempdir;
 
     use super::{
         auth_document_has_credentials, candidate_paths, parse_auth_document, AuthSource,
         CodexAuthState,
     };
-    use crate::providers::codex::CodexError;
 
     #[test]
     fn codex_home_replaces_default_candidates() {
@@ -390,23 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn jwt_expiry_controls_refresh_window() {
-        let now = Utc.timestamp_opt(1_800_000_000, 0).unwrap();
-        let payload = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&json!({"exp": (now + Duration::minutes(1)).timestamp()})).unwrap(),
-        );
-        let state = CodexAuthState {
-            source: super::AuthSource::File("auth.json".into()),
-            document: json!({}),
-            access_token: format!("header.{payload}.signature"),
-            refresh_token: None,
-            account_id: None,
-            last_refresh: None,
-        };
-        assert!(state.needs_refresh(now));
-    }
-
-    #[test]
     fn local_detection_only_accepts_a_usable_access_token() {
         assert!(auth_document_has_credentials(
             &json!({"tokens":{"access_token":"placeholder"}})
@@ -428,9 +295,7 @@ mod tests {
             source: AuthSource::File("auth.json".into()),
             document: json!({}),
             access_token: "access".into(),
-            refresh_token: None,
             account_id: Some("  ACCOUNT-A  ".into()),
-            last_refresh: None,
         };
         assert_eq!(state.account_identity().as_deref(), Some("account-a"));
 
@@ -444,75 +309,8 @@ mod tests {
             source: AuthSource::File("auth.json".into()),
             document: json!({"tokens": {"id_token": format!("header.{payload}.signature")}}),
             access_token: "access".into(),
-            refresh_token: None,
             account_id: None,
-            last_refresh: None,
         };
         assert_eq!(state.account_identity().as_deref(), Some("account-b"));
-    }
-
-    #[test]
-    fn credential_write_failures_are_typed_and_do_not_expose_tokens() {
-        let directory = tempdir().unwrap();
-        let blocked_parent = directory.path().join("not-a-directory");
-        fs::write(&blocked_parent, b"block directory creation").unwrap();
-        let mut state = CodexAuthState {
-            source: AuthSource::File(blocked_parent.join("auth.json")),
-            document: json!({"tokens": {}}),
-            access_token: "old-access".into(),
-            refresh_token: Some("old-refresh".into()),
-            account_id: None,
-            last_refresh: None,
-        };
-
-        let error = state
-            .update_and_save(
-                "secret-access".into(),
-                Some("secret-refresh".into()),
-                None,
-                Utc::now(),
-            )
-            .unwrap_err();
-
-        assert!(matches!(error, CodexError::AuthWrite));
-        assert!(!error.to_string().contains("secret-access"));
-        assert!(!error.to_string().contains("secret-refresh"));
-    }
-
-    #[test]
-    fn refreshed_tokens_do_not_overwrite_credentials_changed_during_refresh() {
-        let directory = tempdir().unwrap();
-        let path = directory.path().join("auth.json");
-        let original = json!({
-            "tokens": {
-                "access_token": "account-a-access",
-                "refresh_token": "account-a-refresh",
-                "account_id": "account-a"
-            }
-        });
-        let replacement = json!({
-            "tokens": {
-                "access_token": "account-b-access",
-                "refresh_token": "account-b-refresh",
-                "account_id": "account-b"
-            }
-        });
-        fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
-        let mut state = super::load_from_path(&path).unwrap();
-        fs::write(&path, serde_json::to_vec(&replacement).unwrap()).unwrap();
-
-        let error = state
-            .update_and_save_if_current(
-                "rotated-account-a-access".into(),
-                Some("rotated-account-a-refresh".into()),
-                None,
-                Utc::now(),
-            )
-            .unwrap_err();
-
-        assert!(matches!(error, CodexError::AccountChanged));
-        let persisted: serde_json::Value =
-            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(persisted, replacement);
     }
 }

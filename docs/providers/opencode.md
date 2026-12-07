@@ -21,9 +21,13 @@ the OpenCode data directory.
 
 ## Sign-in and local data
 
-Sign in to OpenCode Go or use OpenCode locally first. OpenQuota reads OpenCode's local authentication
-file and databases from its data directory. `OPENCODE_DATA_DIR` and `XDG_DATA_HOME` are respected
-when present.
+For OpenCode v2, set `OPENCODE_GO_API_KEY` to a Go workspace API key in the environment used to
+launch OpenQuota. Older installations can continue using the Go key in their OpenCode auth file.
+The key is used for the account-wide Go meters.
+
+Local history works independently of sign-in. OpenQuota reads both generations of the OpenCode
+message database and counts migrated messages once. It respects `OPENCODE_DATA_DIR`,
+`XDG_DATA_HOME` and the CLI's `OPENCODE_DB` override.
 
 ## Troubleshooting
 

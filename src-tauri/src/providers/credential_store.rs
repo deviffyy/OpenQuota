@@ -38,12 +38,6 @@ pub fn read_owned_password(service: &str, account: &str) -> Result<Option<Vec<u8
 }
 
 #[cfg(target_os = "macos")]
-pub fn write_generic_password(service: &str, account: &str, value: &[u8]) -> Result<(), String> {
-    security_framework::passwords::set_generic_password(service, account, value)
-        .map_err(|_| "The macOS Keychain could not be updated.".into())
-}
-
-#[cfg(target_os = "macos")]
 pub fn delete_generic_password(service: &str, account: &str) -> Result<(), String> {
     use security_framework::passwords::delete_generic_password as delete_password;
 
@@ -126,11 +120,6 @@ pub fn read_owned_password(service: &str, account: &str) -> Result<Option<Vec<u8
 }
 
 #[cfg(target_os = "windows")]
-pub fn write_generic_password(_service: &str, _account: &str, _value: &[u8]) -> Result<(), String> {
-    Err("OpenQuota does not overwrite credentials owned by another Windows application.".into())
-}
-
-#[cfg(target_os = "windows")]
 pub fn write_owned_password(service: &str, account: &str, value: &[u8]) -> Result<(), String> {
     use std::ptr;
     use windows_sys::Win32::Security::Credentials::{
@@ -172,7 +161,8 @@ pub fn write_owned_password(service: &str, account: &str, value: &[u8]) -> Resul
 
 #[cfg(target_os = "macos")]
 pub fn write_owned_password(service: &str, account: &str, value: &[u8]) -> Result<(), String> {
-    write_generic_password(service, account, value)
+    security_framework::passwords::set_generic_password(service, account, value)
+        .map_err(|_| "The macOS Keychain could not be updated.".into())
 }
 
 #[cfg(target_os = "windows")]
@@ -264,28 +254,6 @@ pub fn read_owned_password(service: &str, account: &str) -> Result<Option<Vec<u8
 }
 
 #[cfg(target_os = "linux")]
-pub fn write_generic_password(service: &str, account: &str, value: &[u8]) -> Result<(), String> {
-    use std::collections::HashMap;
-
-    use secret_service::{blocking::SecretService, EncryptionType};
-
-    let secret_service = SecretService::connect(EncryptionType::Dh)
-        .map_err(|_| linux_secret_service_unavailable())?;
-    let mut matches = secret_service
-        .search_items(HashMap::from([("service", service), ("username", account)]))
-        .map_err(|_| "Linux Secret Service could not be searched.")?;
-    let item = matches
-        .unlocked
-        .pop()
-        .or_else(|| matches.locked.pop())
-        .ok_or("The credential owned by the provider no longer exists.")?;
-    item.unlock()
-        .map_err(|_| "Linux Secret Service item could not be unlocked.")?;
-    item.set_secret(value, "text/plain; charset=utf8")
-        .map_err(|_| "Linux Secret Service item could not be updated.".into())
-}
-
-#[cfg(target_os = "linux")]
 pub fn write_owned_password(service: &str, account: &str, value: &[u8]) -> Result<(), String> {
     use std::collections::HashMap;
 
@@ -365,11 +333,6 @@ pub fn read_generic_password(_service: &str, _account: &str) -> Result<Option<Ve
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn read_owned_password(_service: &str, _account: &str) -> Result<Option<Vec<u8>>, String> {
     Ok(None)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-pub fn write_generic_password(_service: &str, _account: &str, _value: &[u8]) -> Result<(), String> {
-    Err("The system credential store is unavailable on this platform.".into())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

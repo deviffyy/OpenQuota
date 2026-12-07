@@ -2,8 +2,6 @@ mod auth;
 mod client;
 mod mapper;
 
-use std::sync::Arc;
-
 use chrono::Utc;
 use reqwest::StatusCode;
 use thiserror::Error;
@@ -70,13 +68,15 @@ pub(crate) fn definition() -> ProviderDefinition {
     }
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
 pub(super) enum ZaiError {
     #[error(
         "Add a Z.ai API key in Customize, set ZAI_API_KEY, or configure ~/.config/openquota/zai.json."
     )]
     MissingKey,
-    #[error("The Z.ai API key is invalid. Check it at z.ai/manage-apikey/apikey-list.")]
+    #[error("Set OPENQUOTA_ZAI_REGION to global or cn and restart OpenQuota.")]
+    InvalidRegion,
+    #[error("The GLM Coding Plan API key is invalid in this region. Check your key and selected region.")]
     InvalidKey,
     #[error("Could not reach Z.ai. Check your internet connection.")]
     ConnectionFailed,
@@ -84,7 +84,7 @@ pub(super) enum ZaiError {
     InvalidResponse,
     #[error("Z.ai request failed (HTTP {0}).")]
     RequestFailed(u16),
-    #[error("No active GLM Coding Plan. Subscribe at z.ai/subscribe to view usage.")]
+    #[error("No active GLM Coding Plan in the selected region.")]
     NoCodingPlan,
     #[error("The Z.ai API key could not be read or updated.")]
     CredentialStorage,
@@ -94,6 +94,7 @@ impl From<ZaiError> for ProviderError {
     fn from(error: ZaiError) -> Self {
         let kind = match error {
             ZaiError::MissingKey | ZaiError::InvalidKey => ProviderErrorKind::Authentication,
+            ZaiError::InvalidRegion => ProviderErrorKind::LocalData,
             ZaiError::ConnectionFailed => ProviderErrorKind::Network,
             ZaiError::RequestFailed(429) => ProviderErrorKind::RateLimited,
             ZaiError::RequestFailed(401 | 403) => ProviderErrorKind::Authentication,
@@ -109,32 +110,32 @@ impl From<ZaiError> for ProviderError {
 
 pub struct ZaiProvider {
     auth: ZaiAuthStore,
-    client: Arc<ZaiClient>,
+    client: Result<ZaiClient, ZaiError>,
 }
 
 impl ZaiProvider {
-    pub fn new() -> Result<Self, ProviderError> {
-        Ok(Self {
+    pub fn new() -> Self {
+        Self {
             auth: ZaiAuthStore::new(),
-            client: Arc::new(ZaiClient::new().map_err(ProviderError::from)?),
-        })
+            client: ZaiClient::new(),
+        }
     }
 
     #[cfg(test)]
     fn with_dependencies(auth: ZaiAuthStore, client: ZaiClient) -> Self {
         Self {
             auth,
-            client: Arc::new(client),
+            client: Ok(client),
         }
     }
 
     fn refresh_snapshot(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
-        let quota = required_response(self.client.fetch_quota(api_key))?;
+        let client = self.client.as_ref().map_err(|error| *error)?;
+        let quota = required_response(client.fetch_quota(api_key))?;
         if is_no_coding_plan(&quota.body) {
             return Err(ZaiError::NoCodingPlan.into());
         }
-        let subscription = self
-            .client
+        let subscription = client
             .fetch_subscription(api_key)
             .ok()
             .filter(|response| response.status.is_success());

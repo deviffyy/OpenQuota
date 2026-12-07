@@ -138,6 +138,7 @@ impl From<OpenCodeError> for ProviderError {
 
 pub struct OpenCodeProvider {
     paths: OpenCodePaths,
+    configured_go_key: Option<zeroize::Zeroizing<String>>,
     scanner: OpenCodeUsageScanner,
     client: Result<OpenCodeClient, OpenCodeError>,
     pricing: Arc<PricingStore>,
@@ -150,6 +151,9 @@ impl OpenCodeProvider {
         Self {
             scanner: OpenCodeUsageScanner::new(paths.clone()),
             paths,
+            configured_go_key: std::env::var("OPENCODE_GO_API_KEY")
+                .ok()
+                .map(zeroize::Zeroizing::new),
             client: OpenCodeClient::new(),
             pricing,
             now: Arc::new(Utc::now),
@@ -166,15 +170,25 @@ impl OpenCodeProvider {
         Self {
             scanner: OpenCodeUsageScanner::new(paths.clone()),
             paths,
+            configured_go_key: None,
             client: Ok(client),
             pricing,
             now: Arc::new(move || now),
         }
     }
 
+    fn go_key(&self) -> Result<Option<zeroize::Zeroizing<String>>, OpenCodeError> {
+        if let Some(value) = &self.configured_go_key {
+            if !value.trim().is_empty() {
+                return Ok(Some(zeroize::Zeroizing::new(value.trim().to_owned())));
+            }
+        }
+        self.paths.go_api_key()
+    }
+
     fn refresh_snapshot(&self) -> Result<ProviderSnapshot, OpenCodeError> {
         let now = (self.now)();
-        let (go_api_key, go_key_error) = match self.paths.go_api_key() {
+        let (go_api_key, go_key_error) = match self.go_key() {
             Ok(key) => (key, None),
             Err(error) => (None, Some(error)),
         };
@@ -249,7 +263,7 @@ impl UsageProvider for OpenCodeProvider {
     }
 
     fn has_local_credentials(&self) -> bool {
-        match self.paths.go_api_key() {
+        match self.go_key() {
             Ok(Some(_)) | Err(OpenCodeError::CredentialsUnreadable) => true,
             Ok(None) | Err(_) => self.scanner.has_hosted_usage(),
         }

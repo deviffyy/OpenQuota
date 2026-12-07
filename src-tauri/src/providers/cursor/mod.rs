@@ -129,20 +129,14 @@ pub(crate) fn definition() -> ProviderDefinition {
 pub enum CursorError {
     #[error("Not logged in. Sign in via Cursor app or run `agent login`.")]
     NotLoggedIn,
-    #[error("Session expired. Sign in via Cursor app or run `agent login`.")]
-    SessionExpired,
     #[error("Token expired. Sign in via Cursor app or run `agent login`.")]
     TokenExpired,
-    #[error("The refreshed Cursor login could not be saved.")]
-    AuthWrite,
     #[error("Could not connect to Cursor. Check your internet connection.")]
     ConnectionFailed,
     #[error("Cursor returned an invalid usage response.")]
     InvalidResponse,
     #[error("Cursor usage request failed (HTTP {0}).")]
     RequestFailed(u16),
-    #[error("Usage request failed after refresh. Try again.")]
-    UsageAfterRefreshFailed,
     #[error("{0}")]
     RequestBasedUnavailable(String),
     #[error("Total usage limit missing from API response.")]
@@ -166,35 +160,19 @@ impl CursorProvider {
 
     pub fn refresh(&self) -> Result<ProviderSnapshot, CursorError> {
         let now = Utc::now();
-        let auth = CursorAuthState::load()?.ok_or(CursorError::NotLoggedIn)?;
+        let auth = CursorAuthState::load().ok_or(CursorError::NotLoggedIn)?;
         self.refresh_with_auth(auth, now)
     }
 
     fn refresh_with_auth(
         &self,
-        mut auth: CursorAuthState,
+        auth: CursorAuthState,
         now: chrono::DateTime<Utc>,
     ) -> Result<ProviderSnapshot, CursorError> {
-        if auth.needs_refresh(now) {
-            match self.refresh_access_token(&mut auth) {
-                Ok(Some(_)) => {}
-                Ok(None) if auth.access_token.is_none() => return Err(CursorError::NotLoggedIn),
-                Err(error) if auth.access_token.is_none() => return Err(error),
-                Ok(None) | Err(_) => {}
-            }
-        }
-        let access_token = auth
-            .access_token
-            .as_deref()
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-            .ok_or(CursorError::NotLoggedIn)?
-            .to_owned();
-
-        let usage_response = self.fetch_usage_with_retry(&access_token, &mut auth)?;
+        let current_token = &auth.access_token;
+        let usage_response = self.client.fetch_usage(current_token)?;
         require_success(&usage_response)?;
         let usage = json_object(&usage_response)?;
-        let current_token = auth.access_token.as_deref().unwrap_or(&access_token);
         let (plan_name, plan_unavailable) = self.fetch_plan_name(current_token);
 
         if let Some(message) = request_fallback(&usage, plan_name.as_deref(), plan_unavailable) {
@@ -237,79 +215,6 @@ impl CursorProvider {
         )?;
         let history = self.fetch_usage_history(current_token, now);
         Ok(snapshot(mapped, history, Vec::new(), now))
-    }
-
-    fn fetch_usage_with_retry(
-        &self,
-        access_token: &str,
-        auth: &mut CursorAuthState,
-    ) -> Result<CursorResponse, CursorError> {
-        let first = self.client.fetch_usage(access_token)?;
-        if !matches!(
-            first.status,
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-        ) {
-            return Ok(first);
-        }
-        let refreshed = self
-            .refresh_access_token(auth)?
-            .ok_or(CursorError::TokenExpired)?;
-        self.client
-            .fetch_usage(&refreshed)
-            .map_err(|_| CursorError::UsageAfterRefreshFailed)
-    }
-
-    fn refresh_access_token(
-        &self,
-        auth: &mut CursorAuthState,
-    ) -> Result<Option<String>, CursorError> {
-        let Some(refresh_token) = auth
-            .refresh_token
-            .as_deref()
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-        else {
-            return Ok(None);
-        };
-        let response = self.client.refresh_token(refresh_token)?;
-        let body = response.json();
-        if matches!(
-            response.status,
-            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED
-        ) {
-            return Err(if should_logout(body.as_ref()) {
-                CursorError::SessionExpired
-            } else {
-                CursorError::TokenExpired
-            });
-        }
-        if !response.status.is_success() {
-            return Ok(None);
-        }
-        let Some(body) = body else {
-            return Ok(None);
-        };
-        if should_logout(Some(&body)) {
-            return Err(CursorError::SessionExpired);
-        }
-        let access_token = body
-            .get("access_token")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-            .map(str::to_owned);
-        if let Some(access_token) = access_token {
-            if auth.save_access_token(access_token.clone()).is_err() {
-                auth.access_token = Some(access_token.clone());
-                crate::app_error!(
-                    "auth:cursor",
-                    "failed to persist rotated access token; using it for this session only"
-                );
-            }
-            crate::app_info!("auth:cursor", "token refresh succeeded");
-            return Ok(Some(access_token));
-        }
-        Ok(None)
     }
 
     fn fetch_plan_name(&self, access_token: &str) -> (Option<String>, bool) {
@@ -473,13 +378,6 @@ fn json_object(response: &CursorResponse) -> Result<Value, CursorError> {
         .ok_or(CursorError::InvalidResponse)
 }
 
-fn should_logout(value: Option<&Value>) -> bool {
-    value
-        .and_then(|value| value.get("shouldLogout"))
-        .and_then(Value::as_bool)
-        == Some(true)
-}
-
 impl crate::providers::UsageProvider for CursorProvider {
     fn definition(&self) -> ProviderDefinition {
         definition()
@@ -493,14 +391,11 @@ impl crate::providers::UsageProvider for CursorProvider {
         CursorProvider::refresh(self).map_err(|error| {
             use crate::models::ProviderErrorKind as Kind;
             let kind = match error {
-                CursorError::NotLoggedIn
-                | CursorError::SessionExpired
-                | CursorError::TokenExpired => Kind::Authentication,
-                CursorError::AuthWrite => Kind::CredentialStorage,
+                CursorError::NotLoggedIn | CursorError::TokenExpired => Kind::Authentication,
+
                 CursorError::RequestFailed(429) => Kind::RateLimited,
                 CursorError::ConnectionFailed
                 | CursorError::RequestFailed(_)
-                | CursorError::UsageAfterRefreshFailed
                 | CursorError::RequestBasedUnavailable(_) => Kind::Network,
                 CursorError::InvalidResponse
                 | CursorError::TotalUsageLimitMissing
@@ -522,11 +417,10 @@ mod tests {
 
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use chrono::{TimeZone, Utc};
-    use rusqlite::Connection;
     use tempfile::tempdir;
 
     use super::{
-        auth::{CursorAuthSource, CursorAuthState},
+        auth::CursorAuthState,
         client::{CursorClient, Endpoints},
         definition, CursorProvider,
     };
@@ -538,14 +432,13 @@ mod tests {
         format!("a.{payload}.c")
     }
 
-    fn routing_server(refreshed_token: String) -> (String, Arc<Mutex<Vec<String>>>) {
+    fn routing_server() -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = requests.clone();
         thread::spawn(move || {
-            let mut usage_calls = 0;
-            for _ in 0..7 {
+            for _ in 0..5 {
                 let Ok((mut stream, _)) = listener.accept() else {
                     return;
                 };
@@ -560,22 +453,8 @@ mod tests {
                     .to_owned();
                 recorded.lock().unwrap().push(path.clone());
                 let (status, content_type, body) = if path.starts_with("/usage") {
-                    usage_calls += 1;
-                    if usage_calls == 1 {
-                        (401, "application/json", "{}".to_owned())
-                    } else {
-                        (
-                            200,
-                            "application/json",
-                            r#"{"enabled":true,"billingCycleStart":1782864000000,"billingCycleEnd":1785542400000,"planUsage":{"limit":40000,"remaining":32000,"totalPercentUsed":20,"autoPercentUsed":10,"apiPercentUsed":5}}"#.to_owned(),
-                        )
-                    }
-                } else if path.starts_with("/token") {
-                    (
-                        200,
-                        "application/json",
-                        serde_json::json!({"access_token": refreshed_token}).to_string(),
-                    )
+                    (200, "application/json",
+                        r#"{"enabled":true,"billingCycleStart":1782864000000,"billingCycleEnd":1785542400000,"planUsage":{"limit":40000,"remaining":32000,"totalPercentUsed":20,"autoPercentUsed":10,"apiPercentUsed":5}}"#.into())
                 } else if path.starts_with("/plan") {
                     (
                         200,
@@ -697,24 +576,13 @@ mod tests {
     }
 
     #[test]
-    fn provider_retries_auth_and_keeps_optional_csv_spend_additive() {
+    fn provider_keeps_optional_csv_spend_additive() {
         let directory = tempdir().unwrap();
-        let database = directory.path().join("state.vscdb");
-        let connection = Connection::open(&database).unwrap();
-        connection
-            .execute(
-                "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)",
-                [],
-            )
-            .unwrap();
-        drop(connection);
-        let refreshed = jwt("google-oauth2|user_abc123");
-        let (base, requests) = routing_server(refreshed.clone());
+        let (base, requests) = routing_server();
         let endpoints = Endpoints {
             usage: format!("{base}/usage"),
             plan: format!("{base}/plan"),
             credits: format!("{base}/credits"),
-            refresh: format!("{base}/token"),
             rest_usage: format!("{base}/rest"),
             usage_summary: format!("{base}/summary"),
             stripe: format!("{base}/stripe"),
@@ -726,9 +594,7 @@ mod tests {
             client: CursorClient::with_endpoints(endpoints).unwrap(),
         };
         let auth = CursorAuthState {
-            access_token: Some(jwt("google-oauth2|old_user")),
-            refresh_token: Some("refresh-token".into()),
-            source: CursorAuthSource::Sqlite(database.clone()),
+            access_token: jwt("google-oauth2|user_abc123"),
         };
         let now = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
 
@@ -739,58 +605,15 @@ mod tests {
         assert_eq!(snapshot.value_metrics[0].id, "credits");
         assert_eq!(snapshot.usage.today.as_ref().unwrap().tokens, 100);
         assert!(snapshot.warnings.is_empty());
-        let saved: String = Connection::open(database)
-            .unwrap()
-            .query_row(
-                "SELECT value FROM ItemTable WHERE key = 'cursorAuth/accessToken'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(saved, refreshed);
         let requests = requests.lock().unwrap();
         assert_eq!(
             requests
                 .iter()
                 .filter(|path| path.starts_with("/usage"))
                 .count(),
-            2
+            1
         );
         assert!(requests.iter().any(|path| path.starts_with("/csv?")));
-    }
-
-    #[test]
-    fn provider_keeps_a_refreshed_token_in_memory_without_a_visible_save_warning() {
-        let directory = tempdir().unwrap();
-        let refreshed = jwt("google-oauth2|user_abc123");
-        let (base, _) = routing_server(refreshed);
-        let endpoints = Endpoints {
-            usage: format!("{base}/usage"),
-            plan: format!("{base}/plan"),
-            credits: format!("{base}/credits"),
-            refresh: format!("{base}/token"),
-            rest_usage: format!("{base}/rest"),
-            usage_summary: format!("{base}/summary"),
-            stripe: format!("{base}/stripe"),
-            csv: format!("{base}/csv"),
-        };
-        let pricing = Arc::new(PricingStore::new(directory.path().join("pricing")).unwrap());
-        let provider = CursorProvider {
-            pricing,
-            client: CursorClient::with_endpoints(endpoints).unwrap(),
-        };
-        let auth = CursorAuthState {
-            access_token: Some(jwt("google-oauth2|old_user")),
-            refresh_token: Some("refresh-token".into()),
-            // A directory cannot be opened as a SQLite database, forcing persistence to fail.
-            source: CursorAuthSource::Sqlite(directory.path().to_path_buf()),
-        };
-        let now = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
-
-        let snapshot = provider.refresh_with_auth(auth, now).unwrap();
-
-        assert_eq!(snapshot.plan.as_deref(), Some("Pro Plan"));
-        assert!(snapshot.warnings.is_empty());
     }
 
     #[test]
@@ -801,7 +624,6 @@ mod tests {
             usage: format!("{base}/usage"),
             plan: format!("{base}/plan"),
             credits: format!("{base}/credits"),
-            refresh: format!("{base}/token"),
             rest_usage: format!("{base}/rest"),
             usage_summary: format!("{base}/summary"),
             stripe: format!("{base}/stripe"),
@@ -813,9 +635,7 @@ mod tests {
             client: CursorClient::with_endpoints(endpoints).unwrap(),
         };
         let auth = CursorAuthState {
-            access_token: Some(jwt("google-oauth2|enterprise-user")),
-            refresh_token: None,
-            source: CursorAuthSource::Sqlite(directory.path().join("unused.db")),
+            access_token: jwt("google-oauth2|enterprise-user"),
         };
         let now = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
 

@@ -45,11 +45,19 @@ pub(crate) fn read_database(
     }
 
     let connection = open_read_only(path)?;
+    let mut records = Vec::new();
+    let has_v2 = table_exists(&connection, "session_message")?;
+    if has_v2 {
+        records.extend(load_v2_records(&connection, cutoff_ms, pricing)?);
+    }
+    if has_v2 && !table_exists(&connection, "message")? {
+        return Ok(DatabaseRead::Usable(DatabaseUsage { records }));
+    }
     let schema = inspect_schema(&connection)?;
     let mut messages = load_messages(&connection, &schema, cutoff_ms)?;
     let parts = load_parts(&connection, &schema, cutoff_ms, &messages)?;
 
-    let mut records = Vec::with_capacity(messages.len());
+    records.reserve(messages.len());
     for message in messages.drain(..) {
         let message_parts = parts
             .get(&message.message_id)
@@ -62,6 +70,15 @@ pub(crate) fn read_database(
 
 pub(crate) fn has_hosted_usage(path: &Path) -> Result<bool, ()> {
     let connection = open_read_only(path)?;
+    if table_exists(&connection, "session_message")? {
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM session_message m WHERE {V2_HOSTED})");
+        let found = connection
+            .query_row(&sql, [], |row| row.get::<_, bool>(0))
+            .map_err(|_| ())?;
+        if found || !table_exists(&connection, "message")? {
+            return Ok(found);
+        }
+    }
     let schema = inspect_schema(&connection)?;
     let join = schema.session_join_sql();
     let cost = hosted_cost_sql(schema.part.is_some());
@@ -77,6 +94,39 @@ pub(crate) fn has_hosted_usage(path: &Path) -> Result<bool, ()> {
     connection
         .query_row(&sql, [], |row| row.get::<_, bool>(0))
         .map_err(|_| ())
+}
+
+const V2_HOSTED: &str = "m.type = 'assistant' AND json_valid(m.data)
+    AND json_extract(m.data, '$.model.providerID') IN ('opencode', 'opencode-go')";
+
+fn load_v2_records(
+    connection: &Connection,
+    cutoff_ms: i64,
+    pricing: &ModelPricing,
+) -> Result<Vec<UsageRecord>, ()> {
+    // v2 stores totals on the assistant message. Project only the metering fields.
+    let sql = format!(
+        "SELECT m.id, m.session_id, m.time_created,
+        json_patch(json_object('role', 'assistant', 'model', m.data -> '$.model',
+                    'tokens', m.data -> '$.tokens'), json_object('cost', m.data -> '$.cost'))
+        FROM session_message m WHERE m.time_created >= ?1 AND {V2_HOSTED}"
+    );
+    let mut statement = connection.prepare(&sql).map_err(|_| ())?;
+    let mut rows = statement.query([cutoff_ms]).map_err(|_| ())?;
+    let mut records = Vec::new();
+    while let Some(row) = rows.next().map_err(|_| ())? {
+        let data: String = row.get(3).map_err(|_| ())?;
+        let value = serde_json::from_str(&data).map_err(|_| ())?;
+        if let Some(message) = parse_message(
+            row.get(1).map_err(|_| ())?,
+            row.get(0).map_err(|_| ())?,
+            row_i64(row, 2),
+            &value,
+        ) {
+            records.push(message.into_usage(&[], pricing));
+        }
+    }
+    Ok(records)
 }
 
 fn numeric_cost_sql(alias: &str) -> String {
@@ -158,15 +208,18 @@ fn inspect_schema(connection: &Connection) -> Result<DatabaseSchema, ()> {
     })
 }
 
-fn table_columns(connection: &Connection, table: &str) -> Result<Option<HashSet<String>>, ()> {
-    let exists = connection
+fn table_exists(connection: &Connection, table: &str) -> Result<bool, ()> {
+    connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
             [table],
             |row| row.get::<_, bool>(0),
         )
-        .map_err(|_| ())?;
-    if !exists {
+        .map_err(|_| ())
+}
+
+fn table_columns(connection: &Connection, table: &str) -> Result<Option<HashSet<String>>, ()> {
+    if !table_exists(connection, table)? {
         return Ok(None);
     }
 

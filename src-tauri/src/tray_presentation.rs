@@ -135,10 +135,7 @@ fn apply_mac_menu_bar_presentation(
             if tray.set_title(Some("")).is_err() {
                 crate::app_warn!("tray", "macOS menu bar title clear failed");
             }
-            if tray
-                .set_icon_with_as_template(Some(mark_icon()), true)
-                .is_err()
-            {
+            if tray.set_icon_templated(Some(mark_icon())).is_err() {
                 crate::app_warn!("tray", "macOS menu bar icon update failed");
             }
         }
@@ -149,7 +146,7 @@ fn apply_mac_menu_bar_presentation(
                 crate::app_warn!("tray", "macOS menu bar title clear failed");
             }
             let icon = crate::menu_bar::text_icon(&groups).unwrap_or_else(mark_icon);
-            if tray.set_icon_with_as_template(Some(icon), true).is_err() {
+            if tray.set_icon_templated(Some(icon)).is_err() {
                 crate::app_warn!("tray", "macOS menu bar icon update failed");
             }
         }
@@ -159,7 +156,7 @@ fn apply_mac_menu_bar_presentation(
                 crate::app_warn!("tray", "macOS menu bar title clear failed");
             }
             if tray
-                .set_icon_with_as_template(Some(crate::menu_bar::bar_icon(&fractions)), true)
+                .set_icon_templated(Some(crate::menu_bar::bar_icon(&fractions)))
                 .is_err()
             {
                 crate::app_warn!("tray", "macOS menu bar icon update failed");

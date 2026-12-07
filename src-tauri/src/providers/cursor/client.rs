@@ -8,12 +8,10 @@ const USAGE_URL: &str = "https://api2.cursor.sh/aiserver.v1.DashboardService/Get
 const PLAN_URL: &str = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo";
 const CREDITS_URL: &str =
     "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCreditGrantsBalance";
-const REFRESH_URL: &str = "https://api2.cursor.sh/oauth/token";
 const REST_USAGE_URL: &str = "https://cursor.com/api/usage";
 const USAGE_SUMMARY_URL: &str = "https://cursor.com/api/usage-summary";
 const STRIPE_URL: &str = "https://cursor.com/api/auth/stripe";
 const CSV_URL: &str = "https://cursor.com/api/dashboard/export-usage-events-csv";
-const CLIENT_ID: &str = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB";
 
 #[derive(Debug)]
 pub struct CursorResponse {
@@ -38,7 +36,6 @@ pub(super) struct Endpoints {
     pub usage: String,
     pub plan: String,
     pub credits: String,
-    pub refresh: String,
     pub rest_usage: String,
     pub usage_summary: String,
     pub stripe: String,
@@ -51,7 +48,6 @@ impl Default for Endpoints {
             usage: USAGE_URL.into(),
             plan: PLAN_URL.into(),
             credits: CREDITS_URL.into(),
-            refresh: REFRESH_URL.into(),
             rest_usage: REST_USAGE_URL.into(),
             usage_summary: USAGE_SUMMARY_URL.into(),
             stripe: STRIPE_URL.into(),
@@ -89,22 +85,6 @@ impl CursorClient {
 
     pub fn fetch_credits(&self, access_token: &str) -> Result<CursorResponse, CursorError> {
         self.connect_post("credits", &self.endpoints.credits, access_token)
-    }
-
-    pub fn refresh_token(&self, refresh_token: &str) -> Result<CursorResponse, CursorError> {
-        crate::app_info!("auth:cursor", "token refresh attempt");
-        self.send(
-            "token-refresh",
-            self.client
-                .post(&self.endpoints.refresh)
-                .header("Content-Type", "application/json")
-                .json(&serde_json::json!({
-                    "grant_type": "refresh_token",
-                    "client_id": CLIENT_ID,
-                    "refresh_token": refresh_token,
-                }))
-                .timeout(Duration::from_secs(15)),
-        )
     }
 
     pub fn fetch_request_usage(
@@ -272,7 +252,6 @@ mod tests {
             usage: format!("{base}/usage"),
             plan: format!("{base}/plan"),
             credits: format!("{base}/credits"),
-            refresh: format!("{base}/token"),
             rest_usage: format!("{base}/rest"),
             usage_summary: format!("{base}/summary"),
             stripe: format!("{base}/stripe"),

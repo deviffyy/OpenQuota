@@ -451,7 +451,7 @@ jobs:
             > release-check/release.json
           jq -r '.assets[]
             | select(
-                .name | test("(-setup\\.exe|\\.AppImage|\\.deb|\\.app\\.tar\\.gz)(\\.sig)?$")
+                .name | test("(-setup\\.exe|\\.AppImage|\\.deb|\\.dmg|\\.app\\.tar\\.gz)(\\.sig)?$")
               )
             | [.id, .name]
             | @tsv' release-check/release.json |
@@ -503,6 +503,15 @@ jobs:
             verified=$((verified + 1))
           done
           test "$verified" -eq 7
+
+      - name: Publish package checksums
+        working-directory: release-check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sha256sum -- *-setup.exe *.dmg *.AppImage *.deb *.app.tar.gz > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Publish verified release
         env:
