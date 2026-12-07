@@ -163,7 +163,29 @@ fn update_text(fingerprint: &mut Sha256, value: &str) {
 
 #[derive(Debug, Clone)]
 pub struct ClaudeOAuthConfig {
-    pub usage_url: String,
+    usage_url: reqwest::Url,
+}
+
+impl ClaudeOAuthConfig {
+    pub(super) fn usage_url(&self) -> &reqwest::Url {
+        &self.usage_url
+    }
+
+    pub(super) fn from_usage_url(value: &str) -> Result<Self, ClaudeError> {
+        let usage_url = reqwest::Url::parse(value).map_err(|_| ClaudeError::InvalidOAuthUrl)?;
+        let host = usage_url.host_str().ok_or(ClaudeError::InvalidOAuthUrl)?;
+        if usage_url.scheme() != "https" {
+            let loopback = host == "localhost"
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback());
+            if usage_url.scheme() != "http" || !loopback {
+                return Err(ClaudeError::InvalidOAuthUrl);
+            }
+        }
+        Ok(Self { usage_url })
+    }
 }
 
 pub(super) fn has_local_credentials(scope: &ClaudeCredentialScope) -> bool {
@@ -287,9 +309,7 @@ fn load_candidates_with_environment(
 
 pub fn oauth_config() -> Result<ClaudeOAuthConfig, ClaudeError> {
     let (base, _) = resolved_oauth_settings();
-    let usage_url = format!("{base}/api/oauth/usage");
-    validate_http_url(&usage_url)?;
-    Ok(ClaudeOAuthConfig { usage_url })
+    ClaudeOAuthConfig::from_usage_url(&format!("{base}/api/oauth/usage"))
 }
 
 fn resolved_oauth_settings() -> (String, &'static str) {
@@ -314,14 +334,6 @@ fn resolved_oauth_settings() -> (String, &'static str) {
         suffix = "-custom-oauth";
     }
     (base, suffix)
-}
-
-fn validate_http_url(value: &str) -> Result<(), ClaudeError> {
-    let url = reqwest::Url::parse(value).map_err(|_| ClaudeError::InvalidOAuthUrl)?;
-    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
-        return Err(ClaudeError::InvalidOAuthUrl);
-    }
-    Ok(())
 }
 
 fn parse_candidate(

@@ -7,6 +7,7 @@ use super::{auth::ClaudeOAuthConfig, ClaudeError};
 #[derive(Clone)]
 pub struct ClaudeClient {
     client: Client,
+    timeout: std::time::Duration,
 }
 
 impl ClaudeClient {
@@ -16,7 +17,9 @@ impl ClaudeClient {
 
     fn with_timeout(timeout: std::time::Duration) -> Result<Self, ClaudeError> {
         Ok(Self {
+            timeout,
             client: Client::builder()
+                .https_only(true)
                 .timeout(timeout)
                 .build()
                 .map_err(|_| ClaudeError::ConnectionFailed)?,
@@ -29,9 +32,19 @@ impl ClaudeClient {
         config: &ClaudeOAuthConfig,
     ) -> Result<(StatusCode, Value, Option<u64>), ClaudeError> {
         let started = std::time::Instant::now();
-        let response = self
-            .client
-            .get(&config.usage_url)
+        // Plain HTTP is accepted only for a validated loopback endpoint.
+        let client = if config.usage_url().scheme() == "http" {
+            Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(self.timeout)
+                .build()
+                .map_err(|_| ClaudeError::ConnectionFailed)?
+        } else {
+            self.client.clone()
+        };
+        let response = client
+            .get(config.usage_url().clone())
             .bearer_auth(token.trim())
             .header("Accept", "application/json")
             .header("anthropic-beta", "oauth-2025-04-20")
@@ -85,9 +98,36 @@ mod tests {
     };
 
     fn config(base: &str) -> ClaudeOAuthConfig {
-        ClaudeOAuthConfig {
-            usage_url: format!("{base}/usage"),
+        ClaudeOAuthConfig::from_usage_url(&format!("{base}/usage")).unwrap()
+    }
+
+    #[test]
+    fn remote_endpoints_require_tls_and_loopback_redirects_are_not_followed() {
+        for url in [
+            "http://example.org",
+            "http://localhost.example.org",
+            "ftp://localhost",
+        ] {
+            assert!(matches!(
+                ClaudeOAuthConfig::from_usage_url(url),
+                Err(ClaudeError::InvalidOAuthUrl)
+            ));
         }
+        for url in [
+            "https://api.anthropic.com",
+            "http://localhost:8000",
+            "http://127.0.0.2",
+            "http://[::1]",
+        ] {
+            assert!(ClaudeOAuthConfig::from_usage_url(url).is_ok());
+        }
+
+        let base = test_http::serve_once(307, &[("Location", "http://127.0.0.1:1/redirect")], "");
+        let (status, _, _) = ClaudeClient::new()
+            .unwrap()
+            .fetch_usage("test-token", &config(&base))
+            .unwrap();
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
     }
 
     #[test]

@@ -869,9 +869,7 @@ mod tests {
             pricing,
             ClaudeClient::new().unwrap(),
         ));
-        let config = ClaudeOAuthConfig {
-            usage_url: format!("{base}/usage"),
-        };
+        let config = ClaudeOAuthConfig::from_usage_url(&format!("{base}/usage")).unwrap();
         let refresh = thread::spawn(move || provider.refresh_inner_with_config(&config));
 
         first_request_rx
