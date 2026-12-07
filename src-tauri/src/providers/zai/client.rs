@@ -5,8 +5,28 @@ use serde_json::Value;
 
 use super::ZaiError;
 
-const SUBSCRIPTION_URL: &str = "https://api.z.ai/api/biz/subscription/list";
-const QUOTA_URL: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    Global,
+    China,
+}
+
+impl Region {
+    fn configured(region: Option<&str>) -> Result<Self, ZaiError> {
+        match region.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+            "" | "global" => Ok(Self::Global),
+            "cn" => Ok(Self::China),
+            _ => Err(ZaiError::InvalidRegion),
+        }
+    }
+
+    fn base(self) -> &'static str {
+        match self {
+            Self::Global => "https://api.z.ai",
+            Self::China => "https://open.bigmodel.cn",
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct ZaiResponse {
@@ -16,16 +36,25 @@ pub struct ZaiResponse {
 
 pub struct ZaiClient {
     client: Client,
+    region: Region,
     subscription_url: String,
     quota_url: String,
 }
 
 impl ZaiClient {
     pub fn new() -> Result<Self, ZaiError> {
-        Self::with_endpoints(SUBSCRIPTION_URL, QUOTA_URL, Duration::from_secs(15))
+        let region = Region::configured(std::env::var("OPENQUOTA_ZAI_REGION").ok().as_deref())?;
+        let base = region.base();
+        Self::with_endpoints(
+            region,
+            &format!("{base}/api/biz/subscription/list"),
+            &format!("{base}/api/monitor/usage/quota/limit"),
+            Duration::from_secs(15),
+        )
     }
 
     fn with_endpoints(
+        region: Region,
         subscription_url: &str,
         quota_url: &str,
         timeout: Duration,
@@ -38,6 +67,7 @@ impl ZaiClient {
             .map_err(|_| ZaiError::ConnectionFailed)?;
         Ok(Self {
             client,
+            region,
             subscription_url: subscription_url.to_owned(),
             quota_url: quota_url.to_owned(),
         })
@@ -53,10 +83,12 @@ impl ZaiClient {
 
     fn fetch(&self, url: &str, api_key: &str, endpoint: &str) -> Result<ZaiResponse, ZaiError> {
         let started = std::time::Instant::now();
-        let response = self
-            .client
-            .get(url)
-            .bearer_auth(api_key)
+        let request = self.client.get(url);
+        let request = match self.region {
+            Region::Global => request.bearer_auth(api_key),
+            Region::China => request.header(reqwest::header::AUTHORIZATION, api_key),
+        };
+        let response = request
             .header("Accept", "application/json")
             .send()
             .map_err(|_| {
@@ -79,6 +111,21 @@ impl ZaiClient {
 #[cfg(test)]
 impl ZaiClient {
     pub fn for_test(subscription_url: &str, quota_url: &str, timeout: Duration) -> Self {
-        Self::with_endpoints(subscription_url, quota_url, timeout).unwrap()
+        Self::with_endpoints(Region::Global, subscription_url, quota_url, timeout).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Region;
+
+    #[test]
+    fn provider_keys_are_scoped_to_one_selected_region() {
+        assert_eq!(Region::configured(None).unwrap().base(), "https://api.z.ai");
+        assert_eq!(
+            Region::configured(Some(" CN ")).unwrap().base(),
+            "https://open.bigmodel.cn"
+        );
+        assert!(Region::configured(Some("https://example.com")).is_err());
     }
 }
