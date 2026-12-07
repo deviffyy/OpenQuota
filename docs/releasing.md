@@ -6,6 +6,9 @@ and macOS signing are independent opt-ins because they require externally provis
 If the updater key is encrypted, also configure `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The updater
 key is project-generated and does not require a paid certificate authority or signing account.
 
+Keep release notes focused on what changed for users in that version. General download,
+verification and installation instructions belong in the README.
+
 ## Default release policy
 
 Leave both native-signing repository variables unset or set them to `false`:
