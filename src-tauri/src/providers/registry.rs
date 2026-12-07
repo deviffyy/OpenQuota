@@ -586,14 +586,18 @@ mod tests {
             .session_window());
 
         let serialized = serde_json::to_value(catalog).unwrap();
-        assert_eq!(serialized["providers"][1]["displayName"], "Codex");
+        let codex = &serialized["providers"][1];
+        assert_eq!(codex["displayName"], "Codex");
+        let metrics = codex["metrics"].as_array().unwrap();
+        let source =
+            |id: &str| &metrics.iter().find(|metric| metric["id"] == id).unwrap()["source"];
         assert_eq!(
-            serialized["providers"][1]["metrics"][6]["source"],
-            serde_json::json!({"kind":"value","sourceId":"rateLimitResets"})
+            source("codex.rateLimitResets"),
+            &serde_json::json!({"kind":"value","sourceId":"rateLimitResets"})
         );
         assert_eq!(
-            serialized["providers"][1]["metrics"][9]["source"],
-            serde_json::json!({"kind":"usage","period":"last30Days"})
+            source("codex.last30"),
+            &serde_json::json!({"kind":"usage","period":"last30Days"})
         );
     }
 }

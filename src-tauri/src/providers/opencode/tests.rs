@@ -624,11 +624,6 @@ fn absent_and_unreadable_sources_map_to_distinct_safe_categories() {
 #[test]
 fn account_usage_endpoint_populates_quotas_without_local_history() {
     let directory = tempdir().unwrap();
-    fs::write(
-        directory.path().join("auth.json"),
-        r#"{"opencode-go":{"type":"api","key":"secret-key"}}"#,
-    )
-    .unwrap();
     let body = serde_json::json!({
         "usage": {
             "rolling": {"percent": 31, "resetsAt": "2026-08-12T12:00:00Z", "status": "ok"},
@@ -638,13 +633,14 @@ fn account_usage_endpoint_populates_quotas_without_local_history() {
     })
     .to_string();
     let url = crate::providers::test_http::serve_once(200, &[], &body);
-    let provider = OpenCodeProvider::with_dependencies(
+    let mut provider = OpenCodeProvider::with_dependencies(
         OpenCodePaths::for_data_directory(directory.path().to_path_buf()),
         test_client(&url),
         pricing_store(directory.path()),
         now(),
     );
 
+    provider.configured_go_key = Some(zeroize::Zeroizing::new("workspace-test-key".to_owned()));
     let snapshot = provider.refresh().unwrap();
 
     assert_eq!(snapshot.plan.as_deref(), Some("Go"));
