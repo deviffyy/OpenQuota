@@ -16,7 +16,8 @@ OpenQuota tracks Claude subscription limits and local Claude usage history.
 ## Sign-in and local data
 
 Sign in with Claude Code by running `claude`. OpenQuota reuses the credentials maintained by the
-CLI, including `CLAUDE_CONFIG_DIR` when it is set. Claude Code owns and renews this login. If it expires, open the CLI to renew it, then refresh OpenQuota.
+CLI, including `CLAUDE_CONFIG_DIR` when it is set. If the login expires, open Claude Code to renew it,
+then refresh OpenQuota.
 
 ## Multiple accounts
 
@@ -37,8 +38,8 @@ uploaded by OpenQuota.
 
 ## Troubleshooting
 
-- **Not logged in** â€” run `claude`, complete sign-in, then refresh OpenQuota.
-- **Claude Desktop login found** â€” sign in once through the Claude Code CLI.
-- **Session or token expired** â€” sign in again with `claude`.
-- **No local history** â€” use Claude Code normally and check whether `CLAUDE_CONFIG_DIR` points to
+- **Not logged in** — run `claude`, complete sign-in, then refresh OpenQuota.
+- **Claude Desktop login found** — sign in once through the Claude Code CLI.
+- **Session or token expired** — sign in again with `claude`.
+- **No local history** — use Claude Code normally and check whether `CLAUDE_CONFIG_DIR` points to
   the directory containing your Claude data.

@@ -18,9 +18,8 @@ OpenQuota tracks plan usage from the Cursor account already signed in on your co
 ## Sign-in and local data
 
 Sign in through the Cursor app or run `agent login`. OpenQuota looks for Cursor's local application
-state and platform credential storage, so no separate OpenQuota login is required. Cursor owns and renews the session.
-If the desktop token expires and the agent has a current sign-in for the same account, OpenQuota
-uses the agent session.
+state and platform credential storage. Cursor renews the session. If the desktop token expires and
+the agent has a current sign-in for the same account, OpenQuota uses the agent session.
 
 Recent history comes from Cursor's usage export. Exported data can arrive later than live account
 usage, so spend and token totals may briefly lag behind the quota meters.
