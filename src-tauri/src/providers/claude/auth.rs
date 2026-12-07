@@ -5,8 +5,6 @@ use sha2::{Digest, Sha256};
 
 use crate::{hashing::sha256_hex, providers::credential_store::read_generic_password};
 
-use super::ClaudeError;
-
 const DEFAULT_API_BASE: &str = "https://api.anthropic.com";
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -161,33 +159,6 @@ fn update_text(fingerprint: &mut Sha256, value: &str) {
     fingerprint.update(value.as_bytes());
 }
 
-#[derive(Debug, Clone)]
-pub struct ClaudeOAuthConfig {
-    usage_url: reqwest::Url,
-}
-
-impl ClaudeOAuthConfig {
-    pub(super) fn usage_url(&self) -> &reqwest::Url {
-        &self.usage_url
-    }
-
-    pub(super) fn from_usage_url(value: &str) -> Result<Self, ClaudeError> {
-        let usage_url = reqwest::Url::parse(value).map_err(|_| ClaudeError::InvalidOAuthUrl)?;
-        let host = usage_url.host_str().ok_or(ClaudeError::InvalidOAuthUrl)?;
-        if usage_url.scheme() != "https" {
-            let loopback = host == "localhost"
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback());
-            if usage_url.scheme() != "http" || !loopback {
-                return Err(ClaudeError::InvalidOAuthUrl);
-            }
-        }
-        Ok(Self { usage_url })
-    }
-}
-
 pub(super) fn has_local_credentials(scope: &ClaudeCredentialScope) -> bool {
     !load_candidates(scope).is_empty()
 }
@@ -307,33 +278,21 @@ fn load_candidates_with_environment(
     }
 }
 
-pub fn oauth_config() -> Result<ClaudeOAuthConfig, ClaudeError> {
-    let (base, _) = resolved_oauth_settings();
-    ClaudeOAuthConfig::from_usage_url(&format!("{base}/api/oauth/usage"))
-}
-
-fn resolved_oauth_settings() -> (String, &'static str) {
-    let mut base = DEFAULT_API_BASE.to_owned();
-
-    let mut suffix = "";
-    if env_text("USER_TYPE").as_deref() == Some("ant") && env_flag("USE_LOCAL_OAUTH") {
-        base = env_text("CLAUDE_LOCAL_OAUTH_API_BASE")
-            .unwrap_or_else(|| "http://localhost:8000".into())
-            .trim_end_matches('/')
-            .to_owned();
-
-        suffix = "-local-oauth";
-    } else if env_text("USER_TYPE").as_deref() == Some("ant") && env_flag("USE_STAGING_OAUTH") {
-        base = "https://api-staging.anthropic.com".into();
-
-        suffix = "-staging-oauth";
+pub(super) fn api_base_and_keychain_suffix() -> (String, &'static str) {
+    if let Some(base) = env_text("CLAUDE_CODE_CUSTOM_OAUTH_URL") {
+        return (base, "-custom-oauth");
     }
-    if let Some(custom) = env_text("CLAUDE_CODE_CUSTOM_OAUTH_URL") {
-        base = custom.trim_end_matches('/').to_owned();
-
-        suffix = "-custom-oauth";
+    if env_text("USER_TYPE").as_deref() == Some("ant") {
+        if env_flag("USE_LOCAL_OAUTH") {
+            let base = env_text("CLAUDE_LOCAL_OAUTH_API_BASE")
+                .unwrap_or_else(|| "http://localhost:8000".into());
+            return (base, "-local-oauth");
+        }
+        if env_flag("USE_STAGING_OAUTH") {
+            return ("https://api-staging.anthropic.com".into(), "-staging-oauth");
+        }
     }
-    (base, suffix)
+    (DEFAULT_API_BASE.to_owned(), "")
 }
 
 fn parse_candidate(
@@ -391,7 +350,7 @@ pub fn claude_home() -> PathBuf {
 }
 
 fn keychain_candidates(scope: &ClaudeCredentialScope) -> Vec<(String, String)> {
-    let suffix = resolved_oauth_settings().1;
+    let suffix = api_base_and_keychain_suffix().1;
     let service = format!("Claude Code{suffix}-credentials");
     let services = match scope {
         ClaudeCredentialScope::Standard => {
@@ -418,7 +377,7 @@ fn keychain_candidates(scope: &ClaudeCredentialScope) -> Vec<(String, String)> {
 }
 
 pub(super) fn scoped_keychain_service_name(config_dir_literal: &str) -> String {
-    let suffix = resolved_oauth_settings().1;
+    let suffix = api_base_and_keychain_suffix().1;
     let service = format!("Claude Code{suffix}-credentials");
     let normalized = config_dir_literal.replace('\\', "/");
     let hash = sha256_hex(normalized.as_bytes());
