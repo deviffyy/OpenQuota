@@ -24,14 +24,18 @@ pub fn spawn(
                     Arc::new(AtomicU64::new(settings.account_revision()));
                 let progress_account_revision = observed_account_revision.clone();
                 let state = service
-                    .refresh_all_with_progress(&provider_ids, false, move |state| {
-                        emit_settings_if_account_changed(
-                            &progress_app,
-                            &progress_settings,
-                            &progress_account_revision,
-                        );
-                        let _ = progress_app.emit("usage-state", state);
-                    })
+                    .refresh_all_with_progress(
+                        &provider_ids,
+                        crate::service::RefreshReason::Scheduled,
+                        move |state| {
+                            emit_settings_if_account_changed(
+                                &progress_app,
+                                &progress_settings,
+                                &progress_account_revision,
+                            );
+                            let _ = progress_app.emit("usage-state", state);
+                        },
+                    )
                     .await;
                 emit_settings_if_account_changed(&app, &settings, &observed_account_revision);
                 let _ = app.emit("usage-state", &state);

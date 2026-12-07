@@ -245,7 +245,7 @@ fn spawn_startup_credential_detection(
         service
             .refresh_enabled_with_progress(
                 &outcome.newly_enabled_provider_ids,
-                true,
+                crate::service::RefreshReason::ProviderEnabled,
                 move |state| {
                     let _ = progress_app.emit("usage-state", state);
                 },
@@ -372,8 +372,8 @@ pub fn run() {
                     as Arc<dyn UsageProvider>,
                 Arc::new(CursorProvider::new(pricing.clone())?) as Arc<dyn UsageProvider>,
                 Arc::new(AntigravityProvider::new(
-                    app_data_dir.join("antigravity").join("auth.json"),
-                )?) as Arc<dyn UsageProvider>,
+                    &app_data_dir.join("antigravity").join("auth.json"),
+                )) as Arc<dyn UsageProvider>,
                 Arc::new(CopilotProvider::new()?) as Arc<dyn UsageProvider>,
                 Arc::new(DevinProvider::new()?) as Arc<dyn UsageProvider>,
                 Arc::new(GrokProvider::new(storage.clone(), pricing.clone())?)

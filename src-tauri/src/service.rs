@@ -27,6 +27,13 @@ pub struct UsageViewState {
     pub last_full_refresh_at: Option<chrono::DateTime<Utc>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshReason {
+    Scheduled,
+    ProviderEnabled,
+    Manual,
+}
+
 pub struct ProviderService {
     registry: Arc<ProviderRegistry>,
     storage: Arc<Storage>,
@@ -346,16 +353,16 @@ impl ProviderService {
     async fn refresh_enabled(
         self: &Arc<Self>,
         provider_ids: &[String],
-        force: bool,
+        reason: RefreshReason,
     ) -> UsageViewState {
-        self.refresh_enabled_with_progress(provider_ids, force, |_| {})
+        self.refresh_enabled_with_progress(provider_ids, reason, |_| {})
             .await
     }
 
     pub async fn refresh_enabled_with_progress<F>(
         self: &Arc<Self>,
         provider_ids: &[String],
-        force: bool,
+        reason: RefreshReason,
         mut on_progress: F,
     ) -> UsageViewState
     where
@@ -364,16 +371,28 @@ impl ProviderService {
         let started = Instant::now();
         crate::app_info!(
             "refresh",
-            "batch start ({} providers, force={force})",
+            "batch start ({} providers, reason={reason:?})",
             provider_ids.len()
         );
         let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut scheduled = 0usize;
         for provider_id in provider_ids {
+            if reason != RefreshReason::Manual
+                && self
+                    .registry
+                    .runtime(provider_id)
+                    .is_some_and(|p| p.manual_refresh_only())
+            {
+                continue;
+            }
+            scheduled += 1;
             let service = self.clone();
             let provider_id = provider_id.clone();
             let completed_tx = completed_tx.clone();
             tauri::async_runtime::spawn(async move {
-                let state = service.refresh(&provider_id, force).await;
+                let state = service
+                    .refresh(&provider_id, reason != RefreshReason::Scheduled)
+                    .await;
                 let _ = completed_tx.send(state);
             });
         }
@@ -392,7 +411,7 @@ impl ProviderService {
             let current = self.state();
             on_progress(&current);
         }
-        failed += provider_ids.len().saturating_sub(completed);
+        failed += scheduled.saturating_sub(completed);
         crate::app_info!(
             "refresh",
             "batch end ({}ms, {succeeded} ok / {failed} failed)",
@@ -402,21 +421,25 @@ impl ProviderService {
     }
 
     #[cfg(test)]
-    async fn refresh_all(self: &Arc<Self>, provider_ids: &[String], force: bool) -> UsageViewState {
-        self.refresh_all_with_progress(provider_ids, force, |_| {})
+    async fn refresh_all(
+        self: &Arc<Self>,
+        provider_ids: &[String],
+        reason: RefreshReason,
+    ) -> UsageViewState {
+        self.refresh_all_with_progress(provider_ids, reason, |_| {})
             .await
     }
 
     pub async fn refresh_all_with_progress<F>(
         self: &Arc<Self>,
         provider_ids: &[String],
-        force: bool,
+        reason: RefreshReason,
         on_progress: F,
     ) -> UsageViewState
     where
         F: FnMut(&UsageViewState) + Send,
     {
-        self.refresh_enabled_with_progress(provider_ids, force, on_progress)
+        self.refresh_enabled_with_progress(provider_ids, reason, on_progress)
             .await;
         if let Ok(mut completed_at) = self.last_full_refresh_at.write() {
             *completed_at = Some(Utc::now());
@@ -687,7 +710,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        merge_refresh_result, validate_snapshot, ProviderService, PROVIDER_REFRESH_TIMEOUT,
+        merge_refresh_result, validate_snapshot, ProviderService, RefreshReason,
+        PROVIDER_REFRESH_TIMEOUT,
     };
     use crate::{
         models::{
@@ -746,6 +770,10 @@ mod tests {
     }
 
     impl UsageProvider for SlowProvider {
+        fn manual_refresh_only(&self) -> bool {
+            self.id == "antigravity"
+        }
+
         fn definition(&self) -> ProviderDefinition {
             test_definition(self.id)
         }
@@ -1164,17 +1192,24 @@ mod tests {
         let registry = Arc::new(ProviderRegistry::new(providers).unwrap());
         let service = Arc::new(ProviderService::new(registry, storage));
 
-        tauri::async_runtime::block_on(
-            service.refresh_enabled(&["claude".into(), "antigravity".into()], true),
-        );
+        tauri::async_runtime::block_on(service.refresh_enabled(
+            &["claude".into(), "antigravity".into()],
+            RefreshReason::Manual,
+        ));
 
         assert_eq!(maximum.load(Ordering::SeqCst), 2);
         assert!(service.state().last_full_refresh_at.is_none());
 
-        let completed = tauri::async_runtime::block_on(
-            service.refresh_all(&["claude".into(), "antigravity".into()], true),
-        );
+        let completed = tauri::async_runtime::block_on(service.refresh_all(
+            &["claude".into(), "antigravity".into()],
+            RefreshReason::Manual,
+        ));
         assert!(completed.last_full_refresh_at.is_some());
+        let before = calls.load(Ordering::SeqCst);
+        for reason in [RefreshReason::ProviderEnabled, RefreshReason::Scheduled] {
+            tauri::async_runtime::block_on(service.refresh_all(&["antigravity".into()], reason));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), before);
     }
 
     #[test]
@@ -1522,7 +1557,7 @@ mod tests {
 
         let final_state = tauri::async_runtime::block_on(service.refresh_enabled_with_progress(
             &["slow".into(), "fast".into()],
-            true,
+            RefreshReason::Manual,
             move |state| {
                 observed.lock().unwrap().push(state.clone());
             },

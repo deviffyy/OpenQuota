@@ -116,6 +116,10 @@ pub trait UsageProvider: Send + Sync {
     fn has_local_credentials(&self) -> bool;
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError>;
 
+    fn manual_refresh_only(&self) -> bool {
+        false
+    }
+
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         let snapshot = self.refresh()?;
         Ok(ProviderRefresh {
