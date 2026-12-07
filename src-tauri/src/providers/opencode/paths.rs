@@ -15,21 +15,34 @@ const MAX_AUTH_FILE_BYTES: u64 = 1024 * 1024;
 #[derive(Debug, Clone)]
 pub(crate) struct OpenCodePaths {
     data_directory: PathBuf,
+    database_override: Option<PathBuf>,
 }
 
 impl OpenCodePaths {
     pub(crate) fn new() -> Self {
         Self {
             data_directory: data_directory(|name| std::env::var(name).ok(), &home_directory()),
+            database_override: std::env::var_os("OPENCODE_DB")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn for_data_directory(data_directory: PathBuf) -> Self {
-        Self { data_directory }
+        Self {
+            data_directory,
+            database_override: None,
+        }
     }
 
     pub(crate) fn database_files(&self) -> Result<Vec<PathBuf>, OpenCodeError> {
+        if let Some(path) = &self.database_override {
+            if path == Path::new(":memory:") {
+                return Ok(Vec::new());
+            }
+            return Ok(vec![self.data_directory.join(path)]);
+        }
         database_files(&self.data_directory)
     }
 

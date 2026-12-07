@@ -750,3 +750,42 @@ fn transient_account_quota_failure_is_propagated_with_local_history() {
 
     assert_eq!(error.kind(), ProviderErrorKind::RateLimited);
 }
+
+#[test]
+fn v2_reads_hosted_totals_and_deduplicates_migrated_messages() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("opencode.db");
+    let connection = create_database(&path, false);
+    insert_message(
+        &connection,
+        "s",
+        "old",
+        timestamp(),
+        &exact_message("opencode-go", "model", 1.0, 80, 20),
+    );
+    connection.execute_batch("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)").unwrap();
+    let data = serde_json::json!({"model":{"id":"model","providerID":"opencode-go"},
+        "tokens":{"input":80,"output":20,"reasoning":0,"cache":{"read":0,"write":0}},"cost":1});
+    for (id, kind, provider, ts) in [
+        ("old", "assistant", "opencode-go", timestamp()),
+        ("new", "assistant", "opencode-go", timestamp()),
+        ("user", "user", "opencode-go", timestamp()),
+        ("local", "assistant", "other", timestamp()),
+        ("expired", "assistant", "opencode-go", 1),
+    ] {
+        let mut data = data.clone();
+        data["model"]["providerID"] = serde_json::json!(provider);
+        connection
+            .execute(
+                "INSERT INTO session_message VALUES (?1,'s',?2,?3,?4)",
+                params![id, kind, ts, data.to_string()],
+            )
+            .unwrap();
+    }
+    assert!(has_hosted_usage(&path).unwrap());
+    let day = scan(vec![path.clone()]).usage.today.unwrap();
+    assert_eq!(day.tokens, 200);
+    assert_eq!(day.estimated_cost_usd, Some(2.0));
+    connection.execute("DROP TABLE message", []).unwrap();
+    assert_eq!(scan(vec![path]).usage.today.unwrap().tokens, 200);
+}
