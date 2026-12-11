@@ -5,6 +5,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
+use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use thiserror::Error;
 
@@ -34,6 +35,12 @@ pub struct ProviderAccountUpdate {
     pub identity_key: String,
     pub provider_id: String,
     pub payload: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClaudeRateLimit {
+    pub retry_at: DateTime<Utc>,
+    pub consecutive_limits: u8,
 }
 
 impl Storage {
@@ -86,6 +93,11 @@ impl Storage {
                payload TEXT NOT NULL,
                PRIMARY KEY(provider_family, identity_key),
                UNIQUE(provider_family, provider_id)
+             );
+             CREATE TABLE IF NOT EXISTS claude_rate_limits (
+               identity_key TEXT PRIMARY KEY,
+               retry_at_ms INTEGER NOT NULL,
+               consecutive_limits INTEGER NOT NULL DEFAULT 1
              );",
         )?;
         if !Self::has_column(&connection, "log_file_cache", "modified_nanos")? {
@@ -107,6 +119,12 @@ impl Storage {
         if !Self::has_column(&connection, "provider_snapshots", "identity_key")? {
             connection.execute(
                 "ALTER TABLE provider_snapshots ADD COLUMN identity_key TEXT",
+                [],
+            )?;
+        }
+        if !Self::has_column(&connection, "claude_rate_limits", "consecutive_limits")? {
+            connection.execute(
+                "ALTER TABLE claude_rate_limits ADD COLUMN consecutive_limits INTEGER NOT NULL DEFAULT 1",
                 [],
             )?;
         }
@@ -141,6 +159,7 @@ impl Storage {
                 CacheIdentity::Unscoped => cached_identity.is_none(),
                 CacheIdentity::Resolved(expected) => cached_identity.as_deref() == Some(expected),
                 CacheIdentity::Unresolved => true,
+                CacheIdentity::Unavailable => false,
             })
             .map(|json| {
                 let mut snapshot: ProviderSnapshot = serde_json::from_str(&json.0)?;
@@ -192,6 +211,54 @@ impl Storage {
             Self::insert_day(&transaction, &snapshot.provider_id, day)?;
         }
         transaction.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn load_claude_rate_limit(
+        &self,
+        identity: &str,
+    ) -> Result<Option<ClaudeRateLimit>, StorageError> {
+        let saved = self
+            .connection()?
+            .query_row(
+                "SELECT retry_at_ms, consecutive_limits FROM claude_rate_limits WHERE identity_key = ?1",
+                [identity],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, u8>(1)?)),
+            )
+            .optional()?;
+        Ok(saved.and_then(|(millis, consecutive_limits)| {
+            Some(ClaudeRateLimit {
+                retry_at: DateTime::from_timestamp_millis(millis)?,
+                consecutive_limits,
+            })
+        }))
+    }
+
+    pub(crate) fn save_claude_rate_limit(
+        &self,
+        identity: &str,
+        limit: ClaudeRateLimit,
+    ) -> Result<(), StorageError> {
+        self.connection()?.execute(
+            "INSERT INTO claude_rate_limits (identity_key, retry_at_ms, consecutive_limits) VALUES (?1, ?2, ?3)
+             ON CONFLICT(identity_key) DO UPDATE SET
+               retry_at_ms = excluded.retry_at_ms,
+               consecutive_limits = excluded.consecutive_limits
+             WHERE claude_rate_limits.retry_at_ms <= excluded.retry_at_ms",
+            params![identity, limit.retry_at.timestamp_millis(), limit.consecutive_limits],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn clear_expired_claude_rate_limit(
+        &self,
+        identity: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        self.connection()?.execute(
+            "DELETE FROM claude_rate_limits WHERE identity_key = ?1 AND retry_at_ms <= ?2",
+            params![identity, now.timestamp_millis()],
+        )?;
         Ok(())
     }
 

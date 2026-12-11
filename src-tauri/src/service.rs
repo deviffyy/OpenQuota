@@ -82,12 +82,25 @@ impl ProviderService {
     ) -> Self {
         let mut states = BTreeMap::new();
         let mut refresh_flights = HashMap::new();
+        let mut last_live_refresh = HashMap::new();
         for definition in &registry.catalog().providers {
             let id = definition.id.clone();
             let state = match storage.load_snapshot_for_identity(&id, registry.cache_identity(&id))
             {
                 Ok(Some(snapshot)) => {
                     crate::app_debug!("cache", "loaded cached snapshot for {id}");
+                    let recent_read = (Utc::now() - snapshot.refreshed_at)
+                        .to_std()
+                        .ok()
+                        .filter(|age| *age < REFRESH_INTERVAL)
+                        .and_then(|age| Instant::now().checked_sub(age));
+                    if let Some(last_read) = recent_read.filter(|_| {
+                        registry
+                            .runtime(&id)
+                            .is_some_and(|provider| provider.can_reuse_saved_snapshot(&snapshot))
+                    }) {
+                        last_live_refresh.insert(id.clone(), last_read);
+                    }
                     ProviderViewState::from_cache(snapshot)
                 }
                 Ok(None) => ProviderViewState::default(),
@@ -107,7 +120,7 @@ impl ProviderService {
             storage,
             states: RwLock::new(states),
             refresh_flights,
-            last_live_refresh: Mutex::new(HashMap::new()),
+            last_live_refresh: Mutex::new(last_live_refresh),
             last_failed_refresh: Mutex::new(HashMap::new()),
             last_full_refresh_at: RwLock::new(None),
             refresh_timeout,
@@ -136,7 +149,7 @@ impl ProviderService {
     }
 
     pub async fn refresh(self: &Arc<Self>, provider_id: &str, force: bool) -> ProviderViewState {
-        if self.registry.runtime(provider_id).is_none() {
+        let Some(provider) = self.registry.runtime(provider_id) else {
             crate::app_error!(
                 "refresh",
                 "refresh requested for unknown provider {provider_id}"
@@ -188,7 +201,7 @@ impl ProviderService {
                 );
                 drop(flight_state);
                 return self.provider_state(provider_id);
-            } else if force {
+            } else if force && !provider.joins_active_refresh() {
                 let generation = flight_state
                     .attempt_generation
                     .expect("active refresh generation must exist")
@@ -294,10 +307,15 @@ impl ProviderService {
                     error.kind()
                 ),
             }
+            let refreshed_live = refresh_result
+                .as_ref()
+                .is_ok_and(|refresh| refresh.source == SnapshotSource::Live);
             let state = self.apply_refresh_result(&provider_id, refresh_result);
             if state.error.is_none() {
-                if let Ok(mut last) = self.last_live_refresh.lock() {
-                    last.insert(provider_id.clone(), Instant::now());
+                if refreshed_live {
+                    if let Ok(mut last) = self.last_live_refresh.lock() {
+                        last.insert(provider_id.clone(), Instant::now());
+                    }
                 }
                 if let Ok(mut failures) = self.last_failed_refresh.lock() {
                     failures.remove(&provider_id);
@@ -476,12 +494,14 @@ impl ProviderService {
             });
         let cache_error = !account_error
             && result.as_ref().ok().is_some_and(|refresh| {
-                self.storage
-                    .save_snapshot_for_identity(
-                        &refresh.snapshot,
-                        refresh.cache_identity.as_deref(),
-                    )
-                    .is_err()
+                refresh.source == SnapshotSource::Live
+                    && self
+                        .storage
+                        .save_snapshot_for_identity(
+                            &refresh.snapshot,
+                            refresh.cache_identity.as_deref(),
+                        )
+                        .is_err()
             });
         if account_error {
             crate::app_warn!(
@@ -490,7 +510,10 @@ impl ProviderService {
             );
         } else if cache_error {
             crate::app_warn!("cache", "snapshot for {provider_id} could not be persisted");
-        } else if result.is_ok() {
+        } else if result
+            .as_ref()
+            .is_ok_and(|refresh| refresh.source == SnapshotSource::Live)
+        {
             crate::app_debug!("cache", "snapshot for {provider_id} persisted");
         }
         let result = if account_error {
@@ -499,7 +522,7 @@ impl ProviderService {
                 "The refreshed account state could not be saved.",
             ))
         } else {
-            result.map(|refresh| refresh.snapshot)
+            result
         };
         self.update_state(provider_id, |state| {
             merge_refresh_result(state, result);
@@ -671,17 +694,24 @@ fn snapshot_contract_error() -> ProviderError {
 
 fn merge_refresh_result(
     state: &mut ProviderViewState,
-    result: Result<ProviderSnapshot, ProviderError>,
+    result: Result<ProviderRefresh, ProviderError>,
 ) {
     match result {
-        Ok(snapshot) => {
-            state.snapshot = Some(snapshot);
-            state.source = SnapshotSource::Live;
+        Ok(refresh) => {
+            state.stale = refresh.source == SnapshotSource::Cache
+                && (!refresh.snapshot.quotas.is_empty()
+                    || !refresh.snapshot.value_metrics.is_empty());
+            state.snapshot = Some(refresh.snapshot);
+            state.source = refresh.source;
             state.error = None;
             state.error_kind = None;
-            state.stale = false;
         }
         Err(error) => {
+            if error.discards_snapshot() {
+                state.snapshot = None;
+                state.source = SnapshotSource::None;
+                state.stale = false;
+            }
             state.error_kind = Some(error.kind());
             state.error = Some(error.to_string());
         }
@@ -690,7 +720,7 @@ fn merge_refresh_result(
 }
 
 fn update_staleness_from_snapshot_age(state: &mut ProviderViewState) {
-    state.stale = state.snapshot.as_ref().is_some_and(|snapshot| {
+    state.stale |= state.snapshot.as_ref().is_some_and(|snapshot| {
         Utc::now().signed_duration_since(snapshot.refreshed_at) >= STALE_AFTER
     });
 }
@@ -698,10 +728,12 @@ fn update_staleness_from_snapshot_age(state: &mut ProviderViewState) {
 #[cfg(test)]
 mod tests {
     use std::{
+        future::{poll_fn, Future},
         sync::{
             atomic::{AtomicUsize, Ordering},
             Arc, Condvar, Mutex,
         },
+        task::Poll,
         thread,
         time::{Duration, Instant},
     };
@@ -744,6 +776,7 @@ mod tests {
 
     struct GatedProvider {
         id: &'static str,
+        joins_active_refresh: bool,
         calls: Arc<AtomicUsize>,
         active: Arc<AtomicUsize>,
         maximum: Arc<AtomicUsize>,
@@ -799,6 +832,10 @@ mod tests {
 
         fn has_local_credentials(&self) -> bool {
             true
+        }
+
+        fn joins_active_refresh(&self) -> bool {
+            self.joins_active_refresh
         }
 
         fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
@@ -881,6 +918,7 @@ mod tests {
         fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
             Ok(ProviderRefresh {
                 snapshot: test_snapshot("codex"),
+                source: SnapshotSource::Live,
                 cache_identity: Some(self.identity.clone()),
                 account: Some(AccountRefresh {
                     family: "codex",
@@ -1226,6 +1264,7 @@ mod tests {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let provider = Arc::new(GatedProvider {
             id: "slow",
+            joins_active_refresh: false,
             calls: calls.clone(),
             active: active.clone(),
             maximum: maximum.clone(),
@@ -1410,52 +1449,53 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_forced_waiters_coalesce_one_follow_up() {
+    fn concurrent_forced_waiters_coalesce_according_to_provider_policy() {
+        check_concurrent_forced_waiters(false, 2);
+        check_concurrent_forced_waiters(true, 1);
+    }
+
+    fn check_concurrent_forced_waiters(joins_active_refresh: bool, expected_calls: usize) {
         let directory = tempdir().unwrap();
         let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
         let calls = Arc::new(AtomicUsize::new(0));
         let active = Arc::new(AtomicUsize::new(0));
         let maximum = Arc::new(AtomicUsize::new(0));
-        let provider = Arc::new(SlowProvider {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let provider = Arc::new(GatedProvider {
             id: "lifecycle",
+            joins_active_refresh,
             calls: calls.clone(),
             active: active.clone(),
             maximum: maximum.clone(),
-            delay: Duration::from_millis(80),
+            gate: gate.clone(),
         }) as Arc<dyn UsageProvider>;
         let registry = Arc::new(ProviderRegistry::new(vec![provider]).unwrap());
         let service = Arc::new(ProviderService::new(registry, storage));
 
         tauri::async_runtime::block_on(async {
             tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
-                let first_service = service.clone();
-                let first = tauri::async_runtime::spawn(async move {
-                    first_service.refresh("lifecycle", true).await
-                });
-                tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
-                    while active.load(Ordering::SeqCst) == 0 {
-                        tokio::task::yield_now().await;
-                    }
+                let mut first = std::pin::pin!(service.refresh("lifecycle", false));
+                let mut second = std::pin::pin!(service.refresh("lifecycle", true));
+                let mut third = std::pin::pin!(service.refresh("lifecycle", true));
+                poll_fn(|context| {
+                    assert!(first.as_mut().poll(context).is_pending());
+                    assert!(second.as_mut().poll(context).is_pending());
+                    assert!(third.as_mut().poll(context).is_pending());
+                    Poll::Ready(())
                 })
-                .await
-                .expect("first refresh should start");
-                let second_service = service.clone();
-                let second = tauri::async_runtime::spawn(async move {
-                    second_service.refresh("lifecycle", true).await
-                });
-                let third_service = service.clone();
-                let third = tauri::async_runtime::spawn(async move {
-                    third_service.refresh("lifecycle", true).await
-                });
-                assert!(first.await.unwrap().error.is_none());
-                assert!(second.await.unwrap().error.is_none());
-                assert!(third.await.unwrap().error.is_none());
+                .await;
+                let (released, signal) = &*gate;
+                *released.lock().unwrap() = true;
+                signal.notify_all();
+                assert!(first.await.error.is_none());
+                assert!(second.await.error.is_none());
+                assert!(third.await.error.is_none());
             })
             .await
             .expect("coalesced refreshes should not deadlock");
         });
 
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
         assert_eq!(maximum.load(Ordering::SeqCst), 1);
     }
 
