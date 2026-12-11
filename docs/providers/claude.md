@@ -41,5 +41,7 @@ uploaded by OpenQuota.
 - **Not logged in** — run `claude`, complete sign-in, then refresh OpenQuota.
 - **Claude Desktop login found** — sign in once through the Claude Code CLI.
 - **Session or token expired** — sign in again with `claude`.
+- **Live usage paused** — Claude asked OpenQuota to wait. OpenQuota shows the last saved quota
+  for the same account when available. Restarting OpenQuota does not reset that account's wait.
 - **No local history** — use Claude Code normally and check whether `CLAUDE_CONFIG_DIR` points to
   the directory containing your Claude data.

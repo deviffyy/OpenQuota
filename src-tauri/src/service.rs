@@ -294,10 +294,15 @@ impl ProviderService {
                     error.kind()
                 ),
             }
+            let refreshed_live = refresh_result
+                .as_ref()
+                .is_ok_and(|refresh| refresh.source == SnapshotSource::Live);
             let state = self.apply_refresh_result(&provider_id, refresh_result);
             if state.error.is_none() {
-                if let Ok(mut last) = self.last_live_refresh.lock() {
-                    last.insert(provider_id.clone(), Instant::now());
+                if refreshed_live {
+                    if let Ok(mut last) = self.last_live_refresh.lock() {
+                        last.insert(provider_id.clone(), Instant::now());
+                    }
                 }
                 if let Ok(mut failures) = self.last_failed_refresh.lock() {
                     failures.remove(&provider_id);
@@ -476,12 +481,14 @@ impl ProviderService {
             });
         let cache_error = !account_error
             && result.as_ref().ok().is_some_and(|refresh| {
-                self.storage
-                    .save_snapshot_for_identity(
-                        &refresh.snapshot,
-                        refresh.cache_identity.as_deref(),
-                    )
-                    .is_err()
+                refresh.source == SnapshotSource::Live
+                    && self
+                        .storage
+                        .save_snapshot_for_identity(
+                            &refresh.snapshot,
+                            refresh.cache_identity.as_deref(),
+                        )
+                        .is_err()
             });
         if account_error {
             crate::app_warn!(
@@ -490,7 +497,10 @@ impl ProviderService {
             );
         } else if cache_error {
             crate::app_warn!("cache", "snapshot for {provider_id} could not be persisted");
-        } else if result.is_ok() {
+        } else if result
+            .as_ref()
+            .is_ok_and(|refresh| refresh.source == SnapshotSource::Live)
+        {
             crate::app_debug!("cache", "snapshot for {provider_id} persisted");
         }
         let result = if account_error {
@@ -499,7 +509,7 @@ impl ProviderService {
                 "The refreshed account state could not be saved.",
             ))
         } else {
-            result.map(|refresh| refresh.snapshot)
+            result
         };
         self.update_state(provider_id, |state| {
             merge_refresh_result(state, result);
@@ -671,17 +681,24 @@ fn snapshot_contract_error() -> ProviderError {
 
 fn merge_refresh_result(
     state: &mut ProviderViewState,
-    result: Result<ProviderSnapshot, ProviderError>,
+    result: Result<ProviderRefresh, ProviderError>,
 ) {
     match result {
-        Ok(snapshot) => {
-            state.snapshot = Some(snapshot);
-            state.source = SnapshotSource::Live;
+        Ok(refresh) => {
+            state.stale = refresh.source == SnapshotSource::Cache
+                && (!refresh.snapshot.quotas.is_empty()
+                    || !refresh.snapshot.value_metrics.is_empty());
+            state.snapshot = Some(refresh.snapshot);
+            state.source = refresh.source;
             state.error = None;
             state.error_kind = None;
-            state.stale = false;
         }
         Err(error) => {
+            if error.discards_snapshot() {
+                state.snapshot = None;
+                state.source = SnapshotSource::None;
+                state.stale = false;
+            }
             state.error_kind = Some(error.kind());
             state.error = Some(error.to_string());
         }
@@ -690,7 +707,7 @@ fn merge_refresh_result(
 }
 
 fn update_staleness_from_snapshot_age(state: &mut ProviderViewState) {
-    state.stale = state.snapshot.as_ref().is_some_and(|snapshot| {
+    state.stale |= state.snapshot.as_ref().is_some_and(|snapshot| {
         Utc::now().signed_duration_since(snapshot.refreshed_at) >= STALE_AFTER
     });
 }
@@ -881,6 +898,7 @@ mod tests {
         fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
             Ok(ProviderRefresh {
                 snapshot: test_snapshot("codex"),
+                source: SnapshotSource::Live,
                 cache_identity: Some(self.identity.clone()),
                 account: Some(AccountRefresh {
                     family: "codex",

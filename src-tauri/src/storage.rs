@@ -5,6 +5,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
+use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use thiserror::Error;
 
@@ -86,6 +87,10 @@ impl Storage {
                payload TEXT NOT NULL,
                PRIMARY KEY(provider_family, identity_key),
                UNIQUE(provider_family, provider_id)
+             );
+             CREATE TABLE IF NOT EXISTS claude_rate_limits (
+               identity_key TEXT PRIMARY KEY,
+               retry_at_ms INTEGER NOT NULL
              );",
         )?;
         if !Self::has_column(&connection, "log_file_cache", "modified_nanos")? {
@@ -141,6 +146,7 @@ impl Storage {
                 CacheIdentity::Unscoped => cached_identity.is_none(),
                 CacheIdentity::Resolved(expected) => cached_identity.as_deref() == Some(expected),
                 CacheIdentity::Unresolved => true,
+                CacheIdentity::Unavailable => false,
             })
             .map(|json| {
                 let mut snapshot: ProviderSnapshot = serde_json::from_str(&json.0)?;
@@ -192,6 +198,47 @@ impl Storage {
             Self::insert_day(&transaction, &snapshot.provider_id, day)?;
         }
         transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn load_claude_retry_at(
+        &self,
+        identity: &str,
+    ) -> Result<Option<DateTime<Utc>>, StorageError> {
+        let millis = self
+            .connection()?
+            .query_row(
+                "SELECT retry_at_ms FROM claude_rate_limits WHERE identity_key = ?1",
+                [identity],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(millis.and_then(DateTime::from_timestamp_millis))
+    }
+
+    pub fn save_claude_retry_at(
+        &self,
+        identity: &str,
+        retry_at: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        self.connection()?.execute(
+            "INSERT INTO claude_rate_limits (identity_key, retry_at_ms) VALUES (?1, ?2)
+             ON CONFLICT(identity_key) DO UPDATE SET
+               retry_at_ms = MAX(claude_rate_limits.retry_at_ms, excluded.retry_at_ms)",
+            params![identity, retry_at.timestamp_millis()],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_expired_claude_retry(
+        &self,
+        identity: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        self.connection()?.execute(
+            "DELETE FROM claude_rate_limits WHERE identity_key = ?1 AND retry_at_ms <= ?2",
+            params![identity, now.timestamp_millis()],
+        )?;
         Ok(())
     }
 

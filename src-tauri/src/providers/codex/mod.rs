@@ -342,6 +342,7 @@ impl crate::providers::UsageProvider for CodexProvider {
         let (snapshot, identity) = self.refresh_with_identity().map_err(provider_error)?;
         Ok(crate::providers::ProviderRefresh {
             snapshot,
+            source: crate::models::SnapshotSource::Live,
             cache_identity: identity.clone(),
             account: identity.map(|identity| crate::providers::AccountRefresh {
                 family: "codex",
