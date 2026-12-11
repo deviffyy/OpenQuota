@@ -37,6 +37,12 @@ pub struct ProviderAccountUpdate {
     pub payload: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClaudeRateLimit {
+    pub retry_at: DateTime<Utc>,
+    pub consecutive_limits: u8,
+}
+
 impl Storage {
     pub fn open(path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = path.parent() {
@@ -90,7 +96,8 @@ impl Storage {
              );
              CREATE TABLE IF NOT EXISTS claude_rate_limits (
                identity_key TEXT PRIMARY KEY,
-               retry_at_ms INTEGER NOT NULL
+               retry_at_ms INTEGER NOT NULL,
+               consecutive_limits INTEGER NOT NULL DEFAULT 1
              );",
         )?;
         if !Self::has_column(&connection, "log_file_cache", "modified_nanos")? {
@@ -112,6 +119,12 @@ impl Storage {
         if !Self::has_column(&connection, "provider_snapshots", "identity_key")? {
             connection.execute(
                 "ALTER TABLE provider_snapshots ADD COLUMN identity_key TEXT",
+                [],
+            )?;
+        }
+        if !Self::has_column(&connection, "claude_rate_limits", "consecutive_limits")? {
+            connection.execute(
+                "ALTER TABLE claude_rate_limits ADD COLUMN consecutive_limits INTEGER NOT NULL DEFAULT 1",
                 [],
             )?;
         }
@@ -201,36 +214,43 @@ impl Storage {
         Ok(())
     }
 
-    pub fn load_claude_retry_at(
+    pub(crate) fn load_claude_rate_limit(
         &self,
         identity: &str,
-    ) -> Result<Option<DateTime<Utc>>, StorageError> {
-        let millis = self
+    ) -> Result<Option<ClaudeRateLimit>, StorageError> {
+        let saved = self
             .connection()?
             .query_row(
-                "SELECT retry_at_ms FROM claude_rate_limits WHERE identity_key = ?1",
+                "SELECT retry_at_ms, consecutive_limits FROM claude_rate_limits WHERE identity_key = ?1",
                 [identity],
-                |row| row.get::<_, i64>(0),
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, u8>(1)?)),
             )
             .optional()?;
-        Ok(millis.and_then(DateTime::from_timestamp_millis))
+        Ok(saved.and_then(|(millis, consecutive_limits)| {
+            Some(ClaudeRateLimit {
+                retry_at: DateTime::from_timestamp_millis(millis)?,
+                consecutive_limits,
+            })
+        }))
     }
 
-    pub fn save_claude_retry_at(
+    pub(crate) fn save_claude_rate_limit(
         &self,
         identity: &str,
-        retry_at: DateTime<Utc>,
+        limit: ClaudeRateLimit,
     ) -> Result<(), StorageError> {
         self.connection()?.execute(
-            "INSERT INTO claude_rate_limits (identity_key, retry_at_ms) VALUES (?1, ?2)
+            "INSERT INTO claude_rate_limits (identity_key, retry_at_ms, consecutive_limits) VALUES (?1, ?2, ?3)
              ON CONFLICT(identity_key) DO UPDATE SET
-               retry_at_ms = MAX(claude_rate_limits.retry_at_ms, excluded.retry_at_ms)",
-            params![identity, retry_at.timestamp_millis()],
+               retry_at_ms = excluded.retry_at_ms,
+               consecutive_limits = excluded.consecutive_limits
+             WHERE claude_rate_limits.retry_at_ms <= excluded.retry_at_ms",
+            params![identity, limit.retry_at.timestamp_millis(), limit.consecutive_limits],
         )?;
         Ok(())
     }
 
-    pub fn clear_expired_claude_retry(
+    pub(crate) fn clear_expired_claude_rate_limit(
         &self,
         identity: &str,
         now: DateTime<Utc>,

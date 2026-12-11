@@ -19,8 +19,10 @@ use crate::{
         ProviderNoticeTone, ProviderSnapshot, SnapshotSource, UsagePeriodSelection,
     },
     pricing::{ModelPricing, PricingStore},
-    storage::Storage,
+    storage::{ClaudeRateLimit, Storage},
 };
+
+const RATE_LIMIT_BACKOFF_MINUTES: [i64; 5] = [5, 10, 20, 40, 60];
 
 pub(crate) fn definition() -> ProviderDefinition {
     definition_for("claude", "Claude", true)
@@ -183,7 +185,7 @@ pub struct ClaudeProvider {
 struct LiveUsageState {
     credential_fingerprint: Option<[u8; 32]>,
     last_good: Option<ProviderSnapshot>,
-    retry_at: Option<chrono::DateTime<Utc>>,
+    rate_limit: Option<ClaudeRateLimit>,
 }
 
 struct ClaudeRuntimeConfig {
@@ -261,11 +263,13 @@ impl ClaudeProvider {
         pricing: Arc<PricingStore>,
         client: ClaudeClient,
     ) -> Self {
-        let retry_at = config.account_identity.as_deref().and_then(|identity| {
-            storage.load_claude_retry_at(identity).unwrap_or_else(|_| {
-                crate::app_warn!("cache", "Claude retry time could not be read");
-                None
-            })
+        let rate_limit = config.account_identity.as_deref().and_then(|identity| {
+            storage
+                .load_claude_rate_limit(identity)
+                .unwrap_or_else(|_| {
+                    crate::app_warn!("cache", "Claude rate limit could not be read");
+                    None
+                })
         });
         Self {
             definition: config.definition,
@@ -278,7 +282,7 @@ impl ClaudeProvider {
             pricing,
             client,
             live_usage: Mutex::new(LiveUsageState {
-                retry_at,
+                rate_limit,
                 ..LiveUsageState::default()
             }),
         }
@@ -410,8 +414,8 @@ impl ClaudeProvider {
         }
 
         let mut local = self.local_snapshot(credential, usage, warnings, now);
-        if let Some(retry_at) = live_usage.retry_at.filter(|retry_at| now < *retry_at) {
-            return Ok(self.paused_refresh(&mut live_usage, local, now, retry_at));
+        if let Some(limit) = live_usage.rate_limit.filter(|limit| now < limit.retry_at) {
+            return Ok(self.paused_refresh(&mut live_usage, local, now, limit.retry_at));
         }
         if !credential.has_profile_scope() {
             if !credential.inference_only {
@@ -433,18 +437,18 @@ impl ClaudeProvider {
 
         let now = Utc::now();
         if status == StatusCode::TOO_MANY_REQUESTS {
-            let retry_at = retry_deadline(now, retry_after);
-            live_usage.retry_at = Some(retry_at);
+            let limit = next_rate_limit(now, retry_after, live_usage.rate_limit);
+            live_usage.rate_limit = Some(limit);
             if let Some(identity) = self.account_identity.as_deref() {
                 if self
                     .storage
-                    .save_claude_retry_at(identity, retry_at)
+                    .save_claude_rate_limit(identity, limit)
                     .is_err()
                 {
-                    crate::app_warn!("cache", "Claude retry time could not be saved");
+                    crate::app_warn!("cache", "Claude rate limit could not be saved");
                 }
             }
-            return Ok(self.paused_refresh(&mut live_usage, local, now, retry_at));
+            return Ok(self.paused_refresh(&mut live_usage, local, now, limit.retry_at));
         }
 
         let mapped = map_usage(status, &body, &credential.oauth)?;
@@ -456,11 +460,11 @@ impl ClaudeProvider {
             ..local
         };
         live_usage.last_good = Some(snapshot.clone());
-        if live_usage.retry_at.take().is_some() {
+        if live_usage.rate_limit.take().is_some() {
             if let Some(identity) = self.account_identity.as_deref() {
                 if self
                     .storage
-                    .clear_expired_claude_retry(identity, now)
+                    .clear_expired_claude_rate_limit(identity, now)
                     .is_err()
                 {
                     crate::app_warn!("cache", "Claude retry time could not be cleared");
@@ -549,13 +553,24 @@ impl ClaudeProvider {
     }
 }
 
-fn retry_deadline(now: chrono::DateTime<Utc>, retry_after: Option<u64>) -> chrono::DateTime<Utc> {
-    retry_after
-        .filter(|seconds| *seconds > 0)
+fn next_rate_limit(
+    now: chrono::DateTime<Utc>,
+    retry_after: Option<u64>,
+    previous: Option<ClaudeRateLimit>,
+) -> ClaudeRateLimit {
+    let index = previous
+        .map_or(0, |limit| usize::from(limit.consecutive_limits))
+        .min(RATE_LIMIT_BACKOFF_MINUTES.len() - 1);
+    let minimum_retry_at = now + Duration::minutes(RATE_LIMIT_BACKOFF_MINUTES[index]);
+    let retry_at = retry_after
         .and_then(|seconds| i64::try_from(seconds).ok())
         .and_then(Duration::try_seconds)
         .and_then(|wait| now.checked_add_signed(wait))
-        .unwrap_or_else(|| now + Duration::minutes(5))
+        .map_or(minimum_retry_at, |server| server.max(minimum_retry_at));
+    ClaudeRateLimit {
+        retry_at,
+        consecutive_limits: (index + 1) as u8,
+    }
 }
 
 fn rate_limit_notice(retry_seconds: u64, showing_stale_limits: bool) -> ProviderNotice {
@@ -597,6 +612,20 @@ impl crate::providers::UsageProvider for ClaudeProvider {
 
     fn has_local_credentials(&self) -> bool {
         auth::has_local_credentials(&self.credential_scope)
+    }
+
+    fn can_reuse_saved_snapshot(&self, snapshot: &ProviderSnapshot) -> bool {
+        self.account_identity.is_some()
+            && snapshot.notices.is_empty()
+            && (!snapshot.quotas.is_empty() || !snapshot.value_metrics.is_empty())
+            && self
+                .live_usage
+                .lock()
+                .is_ok_and(|state| state.rate_limit.is_none())
+    }
+
+    fn joins_active_refresh(&self) -> bool {
+        true
     }
 
     fn cache_identity(&self) -> CacheIdentity<'_> {
@@ -676,7 +705,7 @@ mod tests {
         accounts::{self, ClaudeAccount, ClaudeAccountDiscovery},
         auth::ClaudeCredentialScope,
         client::{ClaudeClient, UsageEndpoint},
-        definition, definition_for, provider_error, rate_limit_notice, retry_deadline,
+        definition, definition_for, next_rate_limit, provider_error, rate_limit_notice,
         runtime_configs, ClaudeError, ClaudeProvider, ClaudeRuntimeConfig,
     };
 
@@ -815,6 +844,10 @@ mod tests {
             self.runtime.cache_identity()
         }
 
+        fn can_reuse_saved_snapshot(&self, snapshot: &ProviderSnapshot) -> bool {
+            self.runtime.can_reuse_saved_snapshot(snapshot)
+        }
+
         fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
             self.refresh_for_service().map(|refresh| refresh.snapshot)
         }
@@ -896,6 +929,10 @@ mod tests {
 
         let limited = test_http::serve_once(429, &[("Retry-After", "2820")], "Too Many Requests");
         let service = test_service(&scope, &storage, &pricing, &limited);
+        let cached = refresh(&service, false);
+        assert_eq!(cached.source, SnapshotSource::Cache);
+        assert!(!cached.stale);
+        assert_eq!(cached.snapshot.as_ref(), Some(&good));
         let paused = refresh(&service, true);
         assert_eq!(paused.source, SnapshotSource::Cache);
         assert!(service.state().providers["claude"].stale);
@@ -903,7 +940,8 @@ mod tests {
         assert_eq!(retained.quotas, good.quotas);
         assert_eq!(retained.refreshed_at, good.refreshed_at);
         assert!(retained.notices[0].message.contains("47 minutes"));
-        let retry_at = storage.load_claude_retry_at(&identity).unwrap().unwrap();
+        let rate_limit = storage.load_claude_rate_limit(&identity).unwrap().unwrap();
+        assert_eq!(rate_limit.consecutive_limits, 1);
         let persisted = storage
             .load_snapshot_for_identity("claude", CacheIdentity::Resolved(&identity))
             .unwrap()
@@ -936,8 +974,8 @@ mod tests {
             std::io::ErrorKind::WouldBlock
         );
         assert_eq!(
-            storage.load_claude_retry_at(&identity).unwrap(),
-            Some(retry_at)
+            storage.load_claude_rate_limit(&identity).unwrap(),
+            Some(rate_limit)
         );
 
         fs::write(
@@ -954,7 +992,7 @@ mod tests {
         assert!(switched.snapshot.is_none());
         assert_eq!(switched.source, SnapshotSource::None);
         let identity_b = accounts::identity_for_scope(&scope).unwrap();
-        assert_eq!(storage.load_claude_retry_at(&identity_b).unwrap(), None);
+        assert_eq!(storage.load_claude_rate_limit(&identity_b).unwrap(), None);
         let second_limit = test_http::serve_once(429, &[("Retry-After", "60")], "{}");
         let second_account = test_service(&scope, &storage, &pricing, &second_limit);
         assert!(second_account.state().providers["claude"]
@@ -964,26 +1002,32 @@ mod tests {
         assert!(first_read_b.error.is_none());
         assert!(!first_read_b.stale);
         assert!(first_read_b.snapshot.unwrap().quotas.is_empty());
-        let retry_at_b = storage.load_claude_retry_at(&identity_b).unwrap().unwrap();
-        assert!(retry_at_b < retry_at);
+        let rate_limit_b = storage
+            .load_claude_rate_limit(&identity_b)
+            .unwrap()
+            .unwrap();
+        assert!(rate_limit_b.retry_at < rate_limit.retry_at);
         assert_eq!(
-            storage.load_claude_retry_at(&identity).unwrap(),
-            Some(retry_at)
+            storage.load_claude_rate_limit(&identity).unwrap(),
+            Some(rate_limit)
         );
 
         // Expire the persisted deadline for account A without making the test sleep.
         drop(second_account);
         drop(restarted);
-        rusqlite::Connection::open(&database)
-            .unwrap()
-            .execute(
-                "UPDATE claude_rate_limits SET retry_at_ms = ?1 WHERE identity_key = ?2",
-                rusqlite::params![
-                    (Utc::now() - Duration::seconds(1)).timestamp_millis(),
-                    identity
-                ],
-            )
-            .unwrap();
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        let expire_wait = || {
+            connection
+                .execute(
+                    "UPDATE claude_rate_limits SET retry_at_ms = ?1 WHERE identity_key = ?2",
+                    rusqlite::params![
+                        (Utc::now() - Duration::seconds(1)).timestamp_millis(),
+                        identity
+                    ],
+                )
+                .unwrap();
+        };
+        expire_wait();
         fs::write(
             &identity_path,
             r#"{"oauthAccount":{"accountUuid":"a","organizationUuid":"org"}}"#,
@@ -994,6 +1038,15 @@ mod tests {
             credential_json("access-a-new", "refresh-a-new", "max"),
         )
         .unwrap();
+        let still_limited = test_http::serve_once(429, &[], "{}");
+        let service = test_service(&scope, &storage, &pricing, &still_limited);
+        let paused_again = refresh(&service, false).snapshot.unwrap();
+        assert_eq!(paused_again.quotas, good.quotas);
+        assert!(paused_again.notices[0].message.contains("10 minutes"));
+        let rate_limit = storage.load_claude_rate_limit(&identity).unwrap().unwrap();
+        assert_eq!(rate_limit.consecutive_limits, 2);
+
+        expire_wait();
         let recovered = test_http::serve_once(
             200,
             &[],
@@ -1007,15 +1060,27 @@ mod tests {
         assert_eq!(snapshot.quotas[0].used_percent, 32.0);
         assert!(snapshot.notices.is_empty());
         assert!(snapshot.refreshed_at > good.refreshed_at);
-        assert!(storage.load_claude_retry_at(&identity).unwrap().is_none());
+        assert!(storage.load_claude_rate_limit(&identity).unwrap().is_none());
     }
 
     #[test]
-    fn retry_deadline_respects_long_waits_and_defaults_for_unusable_headers() {
+    fn rate_limit_backoff_grows_and_respects_longer_server_waits() {
         let now = Utc::now();
-        assert_eq!(retry_deadline(now, Some(5400)), now + Duration::minutes(90));
-        for header in [None, Some(0), Some(u64::MAX)] {
-            assert_eq!(retry_deadline(now, header), now + Duration::minutes(5));
+        let mut previous = None;
+        for minutes in [5, 10, 20, 40, 60, 60] {
+            let limit = next_rate_limit(now, Some(60), previous);
+            assert_eq!(limit.retry_at, now + Duration::minutes(minutes));
+            previous = Some(limit);
+        }
+        assert_eq!(
+            next_rate_limit(now, Some(5400), previous).retry_at,
+            now + Duration::minutes(90)
+        );
+        for header in [Some(0), Some(u64::MAX)] {
+            assert_eq!(
+                next_rate_limit(now, header, None).retry_at,
+                now + Duration::minutes(5)
+            );
         }
     }
 

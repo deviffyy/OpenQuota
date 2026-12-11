@@ -133,6 +133,14 @@ pub trait UsageProvider: Send + Sync {
         false
     }
 
+    fn can_reuse_saved_snapshot(&self, _snapshot: &ProviderSnapshot) -> bool {
+        false
+    }
+
+    fn joins_active_refresh(&self) -> bool {
+        false
+    }
+
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         let snapshot = self.refresh()?;
         Ok(ProviderRefresh {
