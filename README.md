@@ -66,7 +66,7 @@ from this repository's official release page; on macOS, manual approval may be r
 - **[OpenRouter](docs/providers/openrouter.md)** — credit balance and daily, weekly and monthly spend
   (API key)
 - **[Z.ai](docs/providers/zai.md)** — GLM Coding Plan session, weekly, and web-search quotas (API key)
-- **[Kimi](docs/providers/kimi.md)** — Kimi Code session and weekly quotas (API key)
+- **[Kimi](docs/providers/kimi.md)** — Kimi Code five-hour and legacy weekly quotas (API key)
 - **[MiniMax](docs/providers/minimax.md)** — weekly and plan-specific five-hour quotas (API key)
 
 Most providers use credentials already available on your computer. OpenRouter, Z.ai, Kimi, and
