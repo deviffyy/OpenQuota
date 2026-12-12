@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::MiniMaxError;
 
-const REMAINS_URL: &str = "https://www.minimax.io/v1/token_plan/remains";
+const REMAINS_URL: &str = "https://api.minimax.io/backend/account/token_plan/remains_percent";
 
 #[derive(Debug)]
 pub struct EndpointResponse {
@@ -43,7 +43,6 @@ impl MiniMaxClient {
             .get(&self.url)
             .bearer_auth(api_key)
             .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
             .send()
             .map_err(|_| {
                 crate::app_warn!("http", "minimax token_plan request failed (transport)");
