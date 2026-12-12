@@ -120,9 +120,12 @@ fn quota(
 
 fn counter_ratio(detail: &Value) -> Option<f64> {
     let limit = number(detail.get("limit")).filter(|limit| *limit > 0.0)?;
-    let used = number(detail.get("used"))
-        .or_else(|| number(detail.get("remaining")).map(|remaining| limit - remaining))?;
-    (0.0..=limit).contains(&used).then_some(used / limit)
+    if let Some(used) = number(detail.get("used")).filter(|used| *used >= 0.0) {
+        return Some(used.min(limit) / limit);
+    }
+    let remaining =
+        number(detail.get("remaining")).filter(|value| (0.0..=limit).contains(value))?;
+    Some((limit - remaining) / limit)
 }
 
 fn window_period_seconds(entry: &Value) -> Option<u64> {
@@ -243,6 +246,19 @@ mod tests {
         assert_eq!(mapped.quotas[0].id, "session");
         assert_eq!(mapped.quotas[0].used_percent, 100.0);
         assert!(mapped.quotas[0].resets_at.is_some());
+    }
+
+    #[test]
+    fn over_limit_counters_stay_exhausted_despite_stale_summary_ratios() {
+        let mut body = captured();
+        body["usage"]["used"] = json!("101");
+        body["limits"][0]["detail"] = json!({"limit":"100","used":"101","remaining":"0"});
+        body["usages"] = json!({"limit_5h":{"used_ratio":0},"limit_7d":{"used_ratio":0}});
+
+        let mapped = map_usage(&body).unwrap();
+        assert_eq!(mapped.quotas.len(), 2);
+        assert_eq!(mapped.quotas[0].used_percent, 100.0);
+        assert_eq!(mapped.quotas[1].used_percent, 100.0);
     }
 
     #[test]
