@@ -27,8 +27,22 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum SettingsSaveMode {
-    Normal,
+    Normal { launch_at_login_changed: bool },
     ResetAll,
+}
+
+impl SettingsSaveMode {
+    fn reconcile_autostart(self, settings: &mut AppSettings, current: bool) -> bool {
+        // The installer can remove the startup entry while keeping the settings database.
+        // Only a deliberate toggle or a full reset should change the system setting.
+        if let Self::Normal {
+            launch_at_login_changed: false,
+        } = self
+        {
+            settings.launch_at_login = current;
+        }
+        settings.launch_at_login != current
+    }
 }
 
 #[tauri::command]
@@ -40,6 +54,7 @@ pub fn get_app_settings(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn save_app_settings(
     app: AppHandle,
     service: State<'_, Arc<ProviderService>>,
@@ -48,6 +63,7 @@ pub async fn save_app_settings(
     settings: AppSettings,
     expected_settings_revision: u64,
     expected_account_revision: u64,
+    launch_at_login_changed: bool,
 ) -> Result<SettingsViewState, String> {
     let (state, _, _) = save_app_settings_inner(
         app,
@@ -57,7 +73,9 @@ pub async fn save_app_settings(
         settings,
         expected_settings_revision,
         expected_account_revision,
-        SettingsSaveMode::Normal,
+        SettingsSaveMode::Normal {
+            launch_at_login_changed,
+        },
     )
     .await?;
     Ok(state)
@@ -69,7 +87,7 @@ async fn save_app_settings_inner(
     service: Arc<ProviderService>,
     settings_service: Arc<SettingsService>,
     notifications: Arc<NotificationEvaluator>,
-    settings: AppSettings,
+    mut settings: AppSettings,
     expected_settings_revision: u64,
     expected_account_revision: u64,
     mode: SettingsSaveMode,
@@ -77,7 +95,8 @@ async fn save_app_settings_inner(
     let command_guard = settings_service.lock_command_mutation().await;
     let previous = settings_service.get();
     let next_shortcut = settings.global_shortcut.clone();
-    let autostart_changed = previous.launch_at_login != settings.launch_at_login;
+    let previous_autostart = autostart_is_enabled(&app).unwrap_or(previous.launch_at_login);
+    let autostart_changed = mode.reconcile_autostart(&mut settings, previous_autostart);
     let window_mode_changed = previous.window_mode != settings.window_mode;
     apply_shortcut_change(
         &app,
@@ -97,7 +116,7 @@ async fn save_app_settings_inner(
     if window_mode_changed {
         let Some(window) = app.get_webview_window(crate::window::MAIN_WINDOW) else {
             if autostart_changed {
-                let _ = set_autostart(&app, previous.launch_at_login);
+                let _ = set_autostart(&app, previous_autostart);
             }
             let _ = apply_shortcut_change(
                 &app,
@@ -108,7 +127,7 @@ async fn save_app_settings_inner(
         };
         if let Err(error) = crate::window::apply_window_mode(&window, settings.window_mode, true) {
             if autostart_changed {
-                let _ = set_autostart(&app, previous.launch_at_login);
+                let _ = set_autostart(&app, previous_autostart);
             }
             let _ = apply_shortcut_change(
                 &app,
@@ -119,7 +138,7 @@ async fn save_app_settings_inner(
         }
     }
     let persisted = match mode {
-        SettingsSaveMode::Normal => settings_service.update_from_view(
+        SettingsSaveMode::Normal { .. } => settings_service.update_from_view(
             settings,
             expected_settings_revision,
             expected_account_revision,
@@ -135,7 +154,7 @@ async fn save_app_settings_inner(
         Err(error) => {
             crate::app_error!("config", "settings could not be persisted");
             if autostart_changed {
-                let _ = set_autostart(&app, previous.launch_at_login);
+                let _ = set_autostart(&app, previous_autostart);
             }
             let _ = apply_shortcut_change(
                 &app,
@@ -180,7 +199,7 @@ async fn save_app_settings_inner(
     let newly_enabled = newly_enabled_provider_ids(&previous, &updated);
     let credential_detection_plan = settings_service.reset_detection_plan();
     drop(command_guard);
-    if matches!(mode, SettingsSaveMode::Normal) && !newly_enabled.is_empty() {
+    if matches!(mode, SettingsSaveMode::Normal { .. }) && !newly_enabled.is_empty() {
         let progress_app = app.clone();
         service
             .refresh_enabled_with_progress(
@@ -373,8 +392,49 @@ fn newly_enabled_provider_ids(previous: &AppSettings, next: &AppSettings) -> Vec
 
 #[cfg(test)]
 mod tests {
-    use super::newly_enabled_provider_ids;
-    use crate::models::{AppSettings, ProviderLayout};
+    use super::{newly_enabled_provider_ids, SettingsSaveMode};
+    use crate::models::{AppSettings, LogLevel, ProviderLayout};
+
+    #[test]
+    fn unrelated_saves_follow_the_system_without_writing_autostart() {
+        let mode = SettingsSaveMode::Normal {
+            launch_at_login_changed: false,
+        };
+        for current in [false, true] {
+            let mut settings = AppSettings {
+                launch_at_login: !current,
+                log_level: LogLevel::Debug,
+                ..AppSettings::default()
+            };
+            assert!(!mode.reconcile_autostart(&mut settings, current));
+            assert_eq!(settings.launch_at_login, current);
+            assert_eq!(settings.log_level, LogLevel::Debug);
+        }
+    }
+
+    #[test]
+    fn reset_skips_a_missing_startup_entry_and_disables_an_active_one() {
+        let mut defaults = AppSettings::default();
+        assert!(!SettingsSaveMode::ResetAll.reconcile_autostart(&mut defaults, false));
+        assert!(SettingsSaveMode::ResetAll.reconcile_autostart(&mut defaults, true));
+        assert!(!defaults.launch_at_login);
+    }
+
+    #[test]
+    fn explicit_autostart_changes_apply_only_when_needed() {
+        let mode = SettingsSaveMode::Normal {
+            launch_at_login_changed: true,
+        };
+        for requested in [false, true] {
+            let mut settings = AppSettings {
+                launch_at_login: requested,
+                ..AppSettings::default()
+            };
+            assert!(mode.reconcile_autostart(&mut settings, !requested));
+            assert!(!mode.reconcile_autostart(&mut settings, requested));
+            assert_eq!(settings.launch_at_login, requested);
+        }
+    }
 
     fn provider(id: &str, enabled: bool) -> ProviderLayout {
         ProviderLayout {

@@ -75,10 +75,10 @@ describe('SettingsController', () => {
 
     expect(controller.state?.settings.theme).toBe('dark');
     await vi.waitFor(() => expect(mocks.saveAppSettings).toHaveBeenCalledTimes(1));
-    expect(mocks.saveAppSettings).toHaveBeenCalledWith(expect.any(Object), 0, 0);
+    expect(mocks.saveAppSettings).toHaveBeenCalledWith(expect.any(Object), 0, 0, false);
     resolvers[0](settingsView('light', 1));
     await vi.waitFor(() => expect(mocks.saveAppSettings).toHaveBeenCalledTimes(2));
-    expect(mocks.saveAppSettings).toHaveBeenLastCalledWith(expect.any(Object), 1, 0);
+    expect(mocks.saveAppSettings).toHaveBeenLastCalledWith(expect.any(Object), 1, 0, false);
     resolvers[1](settingsView('dark', 2));
     await Promise.all([firstSave, secondSave]);
     expect(controller.state?.settings.theme).toBe('dark');

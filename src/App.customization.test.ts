@@ -147,6 +147,10 @@ describe('OpenQuota customization persistence and reorder', () => {
     await fireEvent.click(launchAtLogin);
 
     await waitFor(() => expect(launchAtLogin).not.toBeChecked());
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      'save_app_settings',
+      expect.objectContaining({ launchAtLoginChanged: true }),
+    );
     expect(screen.getByRole('alert')).toHaveTextContent('Launch at login is unavailable.');
     expect(mocks.invoke).toHaveBeenCalledWith('get_app_settings');
   });
