@@ -85,10 +85,16 @@ export class SettingsController {
   save(next: AppSettings) {
     const current = this.state;
     if (!current) return Promise.resolve();
+    const launchAtLoginChanged = next.launchAtLogin !== current.settings.launchAtLogin;
     this.state = { ...current, settings: next };
     return this.#enqueueMutation(
       (expectedSettingsRevision, expectedAccountRevision) =>
-        saveAppSettings(next, expectedSettingsRevision, expectedAccountRevision),
+        saveAppSettings(
+          next,
+          expectedSettingsRevision,
+          expectedAccountRevision,
+          launchAtLoginChanged,
+        ),
       true,
     ).catch(() => undefined);
   }

@@ -61,11 +61,13 @@ export function saveAppSettings(
   settings: AppSettings,
   expectedSettingsRevision: number,
   expectedAccountRevision: number,
+  launchAtLoginChanged: boolean,
 ) {
   return invoke<SettingsViewState>('save_app_settings', {
     settings,
     expectedSettingsRevision,
     expectedAccountRevision,
+    launchAtLoginChanged,
   });
 }
 

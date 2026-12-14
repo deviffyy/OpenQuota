@@ -396,6 +396,7 @@ describe('OpenQuota dashboard', () => {
       expect(mocks.invoke).toHaveBeenCalledWith('save_app_settings', {
         expectedSettingsRevision: 0,
         expectedAccountRevision: 0,
+        launchAtLoginChanged: false,
         settings: expect.objectContaining({ providerNames: { claude: 'Personal' } }),
       }),
     );
@@ -485,6 +486,7 @@ describe('OpenQuota dashboard', () => {
     expect(mocks.invoke).toHaveBeenCalledWith('save_app_settings', {
       expectedSettingsRevision: 0,
       expectedAccountRevision: 0,
+      launchAtLoginChanged: false,
       settings: expect.objectContaining({ providerNames: { [providerId]: 'Client' } }),
     });
   });
@@ -763,7 +765,10 @@ describe('OpenQuota dashboard', () => {
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith(
         'save_app_settings',
-        expect.objectContaining({ settings: expect.objectContaining({ logLevel: 'debug' }) }),
+        expect.objectContaining({
+          launchAtLoginChanged: false,
+          settings: expect.objectContaining({ logLevel: 'debug' }),
+        }),
       ),
     );
 
