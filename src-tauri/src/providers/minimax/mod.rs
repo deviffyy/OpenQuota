@@ -29,8 +29,8 @@ pub(crate) fn definition() -> ProviderDefinition {
         fallback_enabled: false,
         local_usage_source_note: None,
         links: vec![
-            ProviderLink::new("Dashboard", "https://platform.minimax.io/console/plan"),
-            ProviderLink::new("API Keys", "https://platform.minimax.io/console/access"),
+            ProviderLink::new("Dashboard", "https://platform.minimax.io/console/usage"),
+            ProviderLink::new("API Keys", "https://platform.minimax.io/console/plan"),
         ],
         metrics: vec![
             MetricDefinition::quota(
@@ -69,7 +69,11 @@ pub(super) enum MiniMaxError {
     InvalidResponse,
     #[error("MiniMax request failed (HTTP {0}).")]
     RequestFailed(u16),
-    #[error("No active MiniMax token plan. Subscribe at minimax.io to view usage.")]
+    #[error("Use an M Plan subscription key from the MiniMax global console.")]
+    AccessDenied,
+    #[error("MiniMax rate limit reached. Try again later.")]
+    RateLimited,
+    #[error("No active MiniMax subscription. Check your plan at minimax.io.")]
     NoTokenPlan,
     #[error("The MiniMax API key could not be read or updated.")]
     CredentialStorage,
@@ -81,10 +85,11 @@ impl From<MiniMaxError> for ProviderError {
             MiniMaxError::MissingKey | MiniMaxError::InvalidKey => {
                 ProviderErrorKind::Authentication
             }
-            MiniMaxError::ConnectionFailed => ProviderErrorKind::Network,
-            MiniMaxError::RequestFailed(429) => ProviderErrorKind::RateLimited,
-            MiniMaxError::RequestFailed(401 | 403) => ProviderErrorKind::Authentication,
-            MiniMaxError::NoTokenPlan => ProviderErrorKind::Permission,
+            MiniMaxError::ConnectionFailed | MiniMaxError::RequestFailed(500..=599) => {
+                ProviderErrorKind::Network
+            }
+            MiniMaxError::RateLimited => ProviderErrorKind::RateLimited,
+            MiniMaxError::AccessDenied | MiniMaxError::NoTokenPlan => ProviderErrorKind::Permission,
             MiniMaxError::RequestFailed(_) | MiniMaxError::InvalidResponse => {
                 ProviderErrorKind::InvalidResponse
             }
@@ -117,11 +122,12 @@ impl MiniMaxProvider {
 
     fn refresh_snapshot(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
         let response = required_response(self.client.fetch(api_key))?;
-        let mapped = map_usage(&response.body)?;
+        let quotas = map_usage(&response.body)?;
         Ok(ProviderSnapshot {
             provider_id: "minimax".into(),
-            plan: mapped.plan,
-            quotas: mapped.quotas,
+            // The general quota pool is shared by several tiers and does not identify the plan.
+            plan: None,
+            quotas,
             value_metrics: Vec::new(),
             status_metrics: Vec::new(),
             notices: Vec::new(),
@@ -171,16 +177,13 @@ fn required_response(
     response: Result<EndpointResponse, MiniMaxError>,
 ) -> Result<EndpointResponse, MiniMaxError> {
     let response = response?;
-    if matches!(
-        response.status,
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ) {
-        return Err(MiniMaxError::InvalidKey);
+    match response.status {
+        StatusCode::UNAUTHORIZED => Err(MiniMaxError::InvalidKey),
+        StatusCode::FORBIDDEN => Err(MiniMaxError::AccessDenied),
+        StatusCode::TOO_MANY_REQUESTS => Err(MiniMaxError::RateLimited),
+        status if status.is_success() => Ok(response),
+        status => Err(MiniMaxError::RequestFailed(status.as_u16())),
     }
-    if !response.status.is_success() {
-        return Err(MiniMaxError::RequestFailed(response.status.as_u16()));
-    }
-    Ok(response)
 }
 
 #[cfg(test)]
@@ -244,12 +247,11 @@ mod tests {
     }
 
     const REMAINS_BODY: &str = r#"{"model_remains":[{
-        "start_time":1786060800000,"end_time":1786078800000,"remains_time":2185461,
-        "current_interval_total_count":0,"current_interval_usage_count":0,"model_name":"general",
-        "current_weekly_total_count":0,"current_weekly_usage_count":0,
-        "weekly_start_time":1785715200000,"weekly_end_time":1786320000000,"weekly_remains_time":243385461,
-        "current_interval_status":2,"current_interval_remaining_percent":0,
-        "current_weekly_status":3,"current_weekly_remaining_percent":100}],
+        "model_name":"general",
+        "current_interval_used_percent":"8%","current_interval_total_percent":"100%",
+        "current_interval_status":1,"end_time":1796731215319,
+        "current_weekly_used_percent":"19%","current_weekly_total_percent":"100%",
+        "current_weekly_status":1,"weekly_end_time":1797274352477}],
         "base_resp":{"status_code":0,"status_msg":"success"}}"#;
 
     #[test]
@@ -262,7 +264,7 @@ mod tests {
 
         let snapshot = provider.refresh().unwrap();
         assert_eq!(snapshot.provider_id, "minimax");
-        assert_eq!(snapshot.plan.as_deref(), Some("Token Plan"));
+        assert_eq!(snapshot.plan, None);
         assert_eq!(
             snapshot
                 .quotas
@@ -271,7 +273,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["session", "weekly"]
         );
-        assert_eq!(snapshot.quotas[1].label, "Weekly (Unlimited)");
+        assert_eq!(snapshot.quotas[0].used_percent, 8.0);
+        assert_eq!(snapshot.quotas[1].used_percent, 19.0);
+        assert_eq!(
+            snapshot.quotas[1].resets_at.unwrap().timestamp_millis(),
+            1797274352477
+        );
     }
 
     #[test]
@@ -287,7 +294,12 @@ mod tests {
         .unwrap_err();
         assert_eq!(missing.kind(), ProviderErrorKind::Authentication);
 
-        for status in [401, 403] {
+        for (status, expected) in [
+            (401, ProviderErrorKind::Authentication),
+            (403, ProviderErrorKind::Permission),
+            (429, ProviderErrorKind::RateLimited),
+            (503, ProviderErrorKind::Network),
+        ] {
             let invalid = MiniMaxProvider::with_dependencies(
                 auth(Some("bad-key")),
                 MiniMaxClient::for_test(
@@ -297,35 +309,33 @@ mod tests {
             )
             .refresh()
             .unwrap_err();
-            assert_eq!(invalid.kind(), ProviderErrorKind::Authentication);
+            assert_eq!(invalid.kind(), expected);
             assert!(!invalid.to_string().contains("bad-key"));
         }
-
-        let rate_limited = MiniMaxProvider::with_dependencies(
-            auth(Some("secret")),
-            MiniMaxClient::for_test(
-                &test_http::serve_once(429, &[], "{}"),
-                Duration::from_secs(1),
-            ),
-        )
-        .refresh()
-        .unwrap_err();
-        assert_eq!(rate_limited.kind(), ProviderErrorKind::RateLimited);
     }
 
     #[test]
-    fn no_token_plan_is_a_permission_error() {
-        let url = test_http::serve_once(
-            200,
-            &[],
-            r#"{"base_resp":{"status_code":1001,"status_msg":"user has no token plan"}}"#,
-        );
-        let provider = MiniMaxProvider::with_dependencies(
-            auth(Some("secret")),
-            MiniMaxClient::for_test(&url, Duration::from_secs(1)),
-        );
-        let error = provider.refresh().unwrap_err();
-        assert_eq!(error.kind(), ProviderErrorKind::Permission);
+    fn http_success_can_contain_a_plan_api_error() {
+        for (code, expected) in [
+            (1016, ProviderErrorKind::Authentication),
+            (1004, ProviderErrorKind::Authentication),
+            (1003, ProviderErrorKind::Permission),
+            (2057, ProviderErrorKind::Permission),
+            (1002, ProviderErrorKind::RateLimited),
+            (2062, ProviderErrorKind::RateLimited),
+            (9999, ProviderErrorKind::InvalidResponse),
+        ] {
+            let body =
+                serde_json::json!({"base_resp":{"status_code":code,"status_msg":"private detail"}});
+            let url = test_http::serve_once(200, &[], &body.to_string());
+            let provider = MiniMaxProvider::with_dependencies(
+                auth(Some("secret")),
+                MiniMaxClient::for_test(&url, Duration::from_secs(1)),
+            );
+            let error = provider.refresh().unwrap_err();
+            assert_eq!(error.kind(), expected, "code {code}");
+            assert!(!error.to_string().contains("private detail"));
+        }
     }
 
     #[test]

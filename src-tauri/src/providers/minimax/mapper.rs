@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 use serde_json::Value;
 
 use crate::models::{QuotaFormat, QuotaWindow};
@@ -8,149 +8,138 @@ use super::MiniMaxError;
 const WEEKLY_PERIOD_SECONDS: u64 = 7 * 24 * 60 * 60;
 const DEFAULT_INTERVAL_PERIOD_SECONDS: u64 = 5 * 60 * 60;
 
-#[derive(Debug, PartialEq)]
-pub struct MiniMaxMappedUsage {
-    pub plan: Option<String>,
-    pub quotas: Vec<QuotaWindow>,
-}
-
-/// Returns the API-level error message when `base_resp.status_code` is non-zero.
-pub fn api_error_message(body: &Value) -> Option<String> {
-    let code = number(body.get("base_resp")?.get("status_code"))?;
-    if code == 0.0 {
-        None
-    } else {
-        Some(
-            body.get("base_resp")
-                .and_then(|base| base.get("status_msg"))
-                .and_then(Value::as_str)
-                .unwrap_or("MiniMax error")
-                .to_owned(),
-        )
+fn check_api_status(body: &Value) -> Result<(), MiniMaxError> {
+    let Some(base) = body.get("base_resp") else {
+        return Ok(());
+    };
+    let code = &base["status_code"];
+    let code = code.as_u64().or_else(|| code.as_str()?.parse().ok());
+    match code {
+        Some(0) => Ok(()),
+        Some(1004 | 1016) => Err(MiniMaxError::InvalidKey),
+        Some(1003 | 2057) => Err(MiniMaxError::AccessDenied),
+        Some(1002) => Err(MiniMaxError::RateLimited),
+        Some(code) => {
+            // 2062 can mean either a rate limit or a missing subscription.
+            let message = base["status_msg"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if message.contains("no token plan") || message.contains("no active m plan") {
+                Err(MiniMaxError::NoTokenPlan)
+            } else if code == 2062 {
+                Err(MiniMaxError::RateLimited)
+            } else {
+                Err(MiniMaxError::InvalidResponse)
+            }
+        }
+        None => Err(MiniMaxError::InvalidResponse),
     }
 }
 
-pub fn map_usage(body: &Value) -> Result<MiniMaxMappedUsage, MiniMaxError> {
-    if let Some(message) = api_error_message(body) {
-        let normalized = message.to_ascii_lowercase();
-        if normalized.contains("no token plan") {
-            return Err(MiniMaxError::NoTokenPlan);
-        }
+pub fn map_usage(body: &Value) -> Result<Vec<QuotaWindow>, MiniMaxError> {
+    check_api_status(body)?;
+    let general = body["model_remains"]
+        .as_array()
+        .and_then(|models| models.iter().find(|model| model["model_name"] == "general"))
+        .ok_or(MiniMaxError::InvalidResponse)?;
+
+    let quotas: Vec<_> = [Window::Interval, Window::Weekly]
+        .into_iter()
+        .filter_map(|window| quota_from_model(general, window))
+        .collect();
+    if quotas.is_empty() {
         return Err(MiniMaxError::InvalidResponse);
     }
+    Ok(quotas)
+}
 
-    let models = body
-        .get("model_remains")
-        .and_then(Value::as_array)
-        .ok_or(MiniMaxError::InvalidResponse)?;
-    let general = models
-        .iter()
-        .find(|model| model.get("model_name").and_then(Value::as_str) == Some("general"))
-        .ok_or(MiniMaxError::InvalidResponse)?;
+enum Window {
+    Interval,
+    Weekly,
+}
 
-    let weekly = quota_from_model(general, Window::Weekly)?;
-    let session = quota_from_model(general, Window::Interval)?;
-    Ok(MiniMaxMappedUsage {
-        plan: Some("Token Plan".into()),
-        quotas: [session, weekly].into_iter().flatten().collect(),
+fn quota_from_model(model: &Value, window: Window) -> Option<QuotaWindow> {
+    let (prefix, id, label, start_key, end_key, default_period) = match window {
+        Window::Interval => (
+            "interval",
+            "session",
+            "Session",
+            "start_time",
+            "end_time",
+            DEFAULT_INTERVAL_PERIOD_SECONDS,
+        ),
+        Window::Weekly => (
+            "weekly",
+            "weekly",
+            "Weekly",
+            "weekly_start_time",
+            "weekly_end_time",
+            WEEKLY_PERIOD_SECONDS,
+        ),
+    };
+    let status = number(model.get(format!("current_{prefix}_status")));
+    let used_percent = match status {
+        Some(3.0) => 0.0,
+        Some(2.0) => 100.0,
+        _ => usage_percent(model, prefix)?,
+    };
+
+    let end = number(model.get(end_key)).filter(|end| *end > 0.0);
+    let period_seconds = match (number(model.get(start_key)), end) {
+        (Some(start), Some(end)) if end - start >= 1000.0 => ((end - start) / 1000.0) as u64,
+        _ => default_period,
+    };
+    Some(QuotaWindow {
+        id: id.into(),
+        label: if status == Some(3.0) {
+            format!("{label} (Unlimited)")
+        } else {
+            label.into()
+        },
+        used_percent,
+        resets_at: end.and_then(|ms| DateTime::from_timestamp_millis(ms as i64)),
+        period_seconds,
+        format: QuotaFormat::Percent,
+        used_value: None,
+        limit_value: None,
+        unit: None,
+        estimated: false,
+        source_note: None,
     })
 }
 
-#[derive(Clone, Copy)]
-enum Window {
-    Weekly,
-    Interval,
-}
-
-fn quota_from_model(model: &Value, window: Window) -> Result<Option<QuotaWindow>, MiniMaxError> {
-    let (remaining_key, status_key, end_key, start_key, id, label, default_period) = match window {
-        Window::Weekly => (
-            "current_weekly_remaining_percent",
-            "current_weekly_status",
-            "weekly_end_time",
-            "weekly_start_time",
-            "weekly",
-            "Weekly",
-            WEEKLY_PERIOD_SECONDS,
-        ),
-        Window::Interval => (
-            "current_interval_remaining_percent",
-            "current_interval_status",
-            "end_time",
-            "start_time",
-            "session",
-            "Session",
-            DEFAULT_INTERVAL_PERIOD_SECONDS,
-        ),
-    };
-    if number(model.get(status_key)).map(|status| status as u16) == Some(3) {
-        return Ok(Some(unlimited_quota(
-            id,
-            label,
-            number(model.get(end_key)).and_then(millis_time),
-            default_period,
-        )));
-    }
-    let allowance_percent = if matches!(window, Window::Weekly) {
-        100.0 * number(model.get("weekly_boost_permille")).unwrap_or(1000.0) / 1000.0
+fn usage_percent(model: &Value, prefix: &str) -> Option<f64> {
+    let field = |suffix: &str| model.get(format!("current_{prefix}_{suffix}"));
+    let (used, total) = if let Some(used) = field("used_percent") {
+        let total = match field("total_percent") {
+            Some(total) => percent(total)?,
+            None => 100.0,
+        };
+        (percent(used)?, total)
     } else {
-        100.0
+        // Legacy Token Plan responses report remaining percentage points and a weekly multiplier.
+        let remaining = percent(field("remaining_percent")?)?;
+        let total = match (prefix, model.get("weekly_boost_permille")) {
+            ("weekly", Some(boost)) => number(Some(boost))? / 10.0,
+            _ => 100.0,
+        };
+        (total - remaining, total)
     };
-    let remaining = number(model.get(remaining_key))
-        .filter(|value| (0.0..=allowance_percent).contains(value))
-        .ok_or(MiniMaxError::InvalidResponse)?;
-    let used_percent =
-        ((allowance_percent - remaining) / allowance_percent * 100.0).clamp(0.0, 100.0);
-
-    let end = number(model.get(end_key));
-    let start = number(model.get(start_key));
-    let period_seconds = match (start, end) {
-        (Some(start), Some(end)) if end > start => ((end - start) / 1000.0) as u64,
-        _ => default_period,
-    };
-    let resets_at = end.and_then(millis_time);
-
-    Ok(Some(QuotaWindow {
-        id: id.into(),
-        label: label.into(),
-        used_percent,
-        resets_at,
-        period_seconds,
-        format: QuotaFormat::Percent,
-        used_value: None,
-        limit_value: None,
-        unit: None,
-        estimated: false,
-        source_note: None,
-    }))
-}
-
-fn unlimited_quota(
-    id: &str,
-    label: &str,
-    resets_at: Option<DateTime<Utc>>,
-    period_seconds: u64,
-) -> QuotaWindow {
-    QuotaWindow {
-        id: id.into(),
-        label: format!("{label} (Unlimited)"),
-        used_percent: 0.0,
-        resets_at,
-        period_seconds,
-        format: QuotaFormat::Percent,
-        used_value: None,
-        limit_value: None,
-        unit: None,
-        estimated: false,
-        source_note: None,
-    }
-}
-
-fn millis_time(milliseconds: f64) -> Option<DateTime<Utc>> {
-    if milliseconds < i64::MIN as f64 || milliseconds > i64::MAX as f64 {
+    if total <= 0.0 || !(0.0..=total).contains(&used) {
         return None;
     }
-    DateTime::from_timestamp_millis(milliseconds.trunc() as i64)
+    Some(used / total * 100.0)
+}
+
+fn percent(value: &Value) -> Option<f64> {
+    if let Some(text) = value
+        .as_str()
+        .and_then(|text| text.trim().strip_suffix('%'))
+    {
+        return text.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+    }
+    number(Some(value))
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
@@ -168,7 +157,7 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use serde_json::{json, Value};
 
-    use super::{api_error_message, map_usage};
+    use super::map_usage;
     use crate::providers::minimax::MiniMaxError;
 
     fn captured() -> Value {
@@ -195,17 +184,15 @@ mod tests {
     fn captured_payload_includes_an_unlimited_weekly_window() {
         let mapped = map_usage(&captured()).unwrap();
 
-        assert_eq!(mapped.plan.as_deref(), Some("Token Plan"));
         assert_eq!(
             mapped
-                .quotas
                 .iter()
                 .map(|quota| quota.id.as_str())
                 .collect::<Vec<_>>(),
             ["session", "weekly"]
         );
 
-        let session = &mapped.quotas[0];
+        let session = &mapped[0];
         assert_eq!(session.used_percent, 100.0);
         assert_eq!(
             session.resets_at,
@@ -231,17 +218,63 @@ mod tests {
     }
 
     #[test]
+    fn independent_windows_preserve_the_usable_quota() {
+        let body = json!({"model_remains":[{
+            "model_name":"general", "current_weekly_used_percent":"37.5%",
+            "current_weekly_total_percent":"150%"
+        }]});
+        let mapped = map_usage(&body).unwrap();
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].id, "weekly");
+        assert_eq!(mapped[0].used_percent, 25.0);
+        assert_eq!(mapped[0].period_seconds, 7 * 24 * 60 * 60);
+
+        for invalid in [json!(""), json!("NaN%"), json!("-1%"), json!("0%")] {
+            let mapped = map_usage(&json!({"model_remains":[{
+                "model_name":"general", "current_interval_used_percent":"40%",
+                "current_weekly_used_percent":"0%", "current_weekly_total_percent":invalid
+            }]}))
+            .unwrap();
+            assert_eq!(mapped.len(), 1);
+            assert_eq!(mapped[0].id, "session");
+            assert_eq!(mapped[0].used_percent, 40.0);
+        }
+    }
+
+    #[test]
+    fn rejects_unusable_percentages_instead_of_reporting_free_quota() {
+        for mut model in [
+            json!({"current_weekly_remaining_percent":0,"weekly_boost_permille":0}),
+            json!({"current_interval_used_percent":"NaN%"}),
+            json!({"current_interval_used_percent":"101%"}),
+            json!({}),
+        ] {
+            model["model_name"] = json!("general");
+            assert_eq!(
+                map_usage(&json!({"model_remains":[model]})),
+                Err(MiniMaxError::InvalidResponse)
+            );
+        }
+    }
+
+    #[test]
+    fn exhausted_and_unlimited_windows_need_no_percentage() {
+        let mapped = map_usage(&json!({"model_remains":[{
+            "model_name":"general", "current_interval_status":3, "current_weekly_status":2
+        }]}))
+        .unwrap();
+        assert_eq!(mapped[0].label, "Session (Unlimited)");
+        assert_eq!(mapped[1].used_percent, 100.0);
+    }
+
+    #[test]
     fn weekly_boost_uses_multiplier_semantics() {
         let mut body = captured();
-        body["model_remains"][0]["current_weekly_status"] = json!(2);
+        body["model_remains"][0]["current_weekly_status"] = json!(1);
         body["model_remains"][0]["weekly_boost_permille"] = json!(1500);
         body["model_remains"][0]["current_weekly_remaining_percent"] = json!(150);
         let mapped = map_usage(&body).unwrap();
-        let weekly = mapped
-            .quotas
-            .iter()
-            .find(|quota| quota.id == "weekly")
-            .unwrap();
+        let weekly = mapped.iter().find(|quota| quota.id == "weekly").unwrap();
         assert_eq!(weekly.used_percent, 0.0);
     }
 
@@ -257,9 +290,8 @@ mod tests {
             .unwrap()
             .remove("current_weekly_status");
         let mapped = map_usage(&body).unwrap();
-        assert_eq!(mapped.quotas.len(), 2);
+        assert_eq!(mapped.len(), 2);
         assert!(mapped
-            .quotas
             .iter()
             .all(|quota| !quota.label.contains("Unlimited")));
     }
@@ -269,37 +301,20 @@ mod tests {
         let mapped = map_usage(&captured()).unwrap();
         assert_eq!(
             mapped
-                .quotas
                 .iter()
                 .map(|quota| quota.id.as_str())
                 .collect::<Vec<_>>(),
             ["session", "weekly"]
         );
-        let weekly = mapped
-            .quotas
-            .iter()
-            .find(|quota| quota.id == "weekly")
-            .unwrap();
+        let weekly = mapped.iter().find(|quota| quota.id == "weekly").unwrap();
         assert_eq!(weekly.label, "Weekly (Unlimited)");
     }
 
     #[test]
-    fn api_error_messages_classify_no_plan_and_generic_failures() {
-        assert_eq!(
-            api_error_message(&json!({"base_resp":{"status_code":0}})),
-            None
-        );
-        assert_eq!(
-            api_error_message(
-                &json!({"base_resp":{"status_code":1001,"status_msg":"no token plan"}})
-            )
-            .as_deref(),
-            Some("no token plan")
-        );
-
+    fn only_explicit_missing_plan_errors_request_a_subscription() {
         assert!(matches!(
             map_usage(
-                &json!({"base_resp":{"status_code":1001,"status_msg":"user has no token plan"}})
+                &json!({"base_resp":{"status_code":2062,"status_msg":"user has no token plan"}})
             ),
             Err(MiniMaxError::NoTokenPlan)
         ));

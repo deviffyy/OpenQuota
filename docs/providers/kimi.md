@@ -1,19 +1,23 @@
 # Kimi
 
-OpenQuota tracks the Session (rolling five-hour) and Weekly quotas of a Kimi Code membership.
+OpenQuota tracks the five-hour Kimi Code limit and the weekly limit on legacy memberships.
 
 ## What it tracks
 
-| Metric  | Meaning                                      |
-| ------- | -------------------------------------------- |
-| Session | Usage remaining in the rolling 5-hour window |
-| Weekly  | Usage remaining in the rolling 7-day window  |
+| Metric  | Meaning                                            |
+| ------- | -------------------------------------------------- |
+| Session | Usage in the rolling five-hour window              |
+| Weekly  | Usage in the seven-day window on legacy plans      |
+
+New plans with Kimi Code access have no weekly limit. The shared monthly credit pool can also
+affect access. OpenQuota does not track that pool. See
+[Kimi's membership rules](https://www.kimi.com/en/help/membership/membership-update-rules).
 
 ## Setup
 
 Create a Kimi Code API key in the [Kimi Code Console](https://www.kimi.com/code/console), then add
 it in **Customize** in OpenQuota. Saved keys are stored in the operating system's credential store.
-OpenQuota also checks `KIMI_API_KEY` and `~/.config/openquota/kimi.json`; a key saved in the app
+OpenQuota also checks `KIMI_API_KEY` and `~/.config/openquota/kimi.json`. A key saved in the app
 takes priority.
 
 This provider uses the Kimi Code endpoint, `https://api.kimi.com/coding/v1`. Kimi Code keys are not

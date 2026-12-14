@@ -55,42 +55,60 @@ fn title_case(value: &str) -> String {
 }
 
 fn map_quotas(body: &Value) -> Result<Vec<QuotaWindow>, KimiError> {
-    // Convention: the short rolling window is the Session quota and the main usage quota is the
-    // Weekly quota. Session is shown first.
-    let mut quotas = Vec::new();
-    if let Ok(Some(session)) = session_quota(body) {
-        quotas.push(session);
+    let session = body["limits"]
+        .as_array()
+        .and_then(|limits| {
+            limits
+                .iter()
+                .find(|entry| window_period_seconds(entry) == Some(DEFAULT_WINDOW_PERIOD_SECONDS))
+        })
+        .map(|entry| &entry["detail"])
+        .unwrap_or(&Value::Null);
+    let summaries = &body["usages"];
+    let quotas: Vec<_> = [
+        quota(
+            "session",
+            "Session",
+            DEFAULT_WINDOW_PERIOD_SECONDS,
+            session,
+            &summaries["limit_5h"],
+        ),
+        quota(
+            "weekly",
+            "Weekly",
+            WEEKLY_PERIOD_SECONDS,
+            &body["usage"],
+            &summaries["limit_7d"],
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    if quotas.is_empty() {
+        return Err(KimiError::InvalidResponse);
     }
-    if let Ok(weekly) = weekly_quota(body) {
-        quotas.push(weekly);
-    }
-    (!quotas.is_empty())
-        .then_some(quotas)
-        .ok_or(KimiError::InvalidResponse)
+    Ok(quotas)
 }
 
-fn weekly_quota(body: &Value) -> Result<QuotaWindow, KimiError> {
-    let usage = body
-        .get("usage")
-        .and_then(Value::as_object)
-        .ok_or(KimiError::InvalidResponse)?;
-    let limit = number(usage.get("limit"))
-        .filter(|value| *value >= 0.0)
-        .ok_or(KimiError::InvalidResponse)?;
-    let used = number(usage.get("used"))
-        .filter(|value| *value >= 0.0)
-        .ok_or(KimiError::InvalidResponse)?;
-    let used_percent = if limit > 0.0 {
-        (used / limit * 100.0).clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
-    Ok(QuotaWindow {
-        id: "weekly".into(),
-        label: "Weekly".into(),
-        used_percent,
-        resets_at: iso_time(usage.get("resetTime")),
-        period_seconds: WEEKLY_PERIOD_SECONDS,
+fn quota(
+    id: &str,
+    label: &str,
+    period_seconds: u64,
+    detail: &Value,
+    summary: &Value,
+) -> Option<QuotaWindow> {
+    // Kimi can report a zero summary ratio even when the detailed window is exhausted.
+    let used_ratio = counter_ratio(detail).or_else(|| {
+        number(summary.get("used_ratio")).filter(|ratio| (0.0..=1.0).contains(ratio))
+    })?;
+    Some(QuotaWindow {
+        id: id.into(),
+        label: label.into(),
+        used_percent: used_ratio * 100.0,
+        resets_at: iso_time(detail.get("resetTime"))
+            .or_else(|| iso_time(summary.get("reset_time"))),
+        period_seconds,
         format: QuotaFormat::Percent,
         used_value: None,
         limit_value: None,
@@ -100,49 +118,14 @@ fn weekly_quota(body: &Value) -> Result<QuotaWindow, KimiError> {
     })
 }
 
-fn session_quota(body: &Value) -> Result<Option<QuotaWindow>, KimiError> {
-    let Some(entry) = body
-        .get("limits")
-        .and_then(Value::as_array)
-        .and_then(|limits| {
-            limits
-                .iter()
-                .find(|entry| window_period_seconds(entry) == Some(DEFAULT_WINDOW_PERIOD_SECONDS))
-        })
-    else {
-        return Ok(None);
-    };
-    let detail = entry
-        .get("detail")
-        .and_then(Value::as_object)
-        .ok_or(KimiError::InvalidResponse)?;
-    let limit = number(detail.get("limit"))
-        .filter(|value| *value >= 0.0)
-        .ok_or(KimiError::InvalidResponse)?;
-    let remaining = number(detail.get("remaining"))
-        .filter(|value| *value >= 0.0)
-        .ok_or(KimiError::InvalidResponse)?;
-    let used = (limit - remaining).max(0.0);
-    let used_percent = if limit > 0.0 {
-        (used / limit * 100.0).clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
-    let period_seconds = window_period_seconds(entry).unwrap_or(DEFAULT_WINDOW_PERIOD_SECONDS);
-
-    Ok(Some(QuotaWindow {
-        id: "session".into(),
-        label: "Session".into(),
-        used_percent,
-        resets_at: iso_time(detail.get("resetTime")),
-        period_seconds,
-        format: QuotaFormat::Percent,
-        used_value: None,
-        limit_value: None,
-        unit: None,
-        estimated: false,
-        source_note: None,
-    }))
+fn counter_ratio(detail: &Value) -> Option<f64> {
+    let limit = number(detail.get("limit")).filter(|limit| *limit > 0.0)?;
+    if let Some(used) = number(detail.get("used")).filter(|used| *used >= 0.0) {
+        return Some(used.min(limit) / limit);
+    }
+    let remaining =
+        number(detail.get("remaining")).filter(|value| (0.0..=limit).contains(value))?;
+    Some((limit - remaining) / limit)
 }
 
 fn window_period_seconds(entry: &Value) -> Option<u64> {
@@ -230,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_session_is_optional_but_weekly_is_required() {
+    fn weekly_quota_can_stand_alone() {
         let mapped = map_usage(&json!({
             "user": {"membership": {"level": "LEVEL_PRO"}},
             "usage": {"limit": "50", "used": "0", "resetTime": null}
@@ -244,6 +227,69 @@ mod tests {
         assert_eq!(mapped.quotas[0].resets_at, None);
 
         assert!(map_usage(&json!({"limits":[]})).is_err());
+    }
+
+    #[test]
+    fn exhausted_session_without_remaining_takes_precedence_over_stale_summary() {
+        let mapped = map_usage(&json!({
+            "limits": [{
+                "window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
+                "detail": {"limit": "100", "used": "100", "resetTime": "2026-09-18T18:33:41Z"}
+            }],
+            "usages": {
+                "limit_5h": {"used_ratio": 0},
+                "limit_month_total": {"used_ratio": 0.25}
+            }
+        }))
+        .unwrap();
+        assert_eq!(mapped.quotas.len(), 1);
+        assert_eq!(mapped.quotas[0].id, "session");
+        assert_eq!(mapped.quotas[0].used_percent, 100.0);
+        assert!(mapped.quotas[0].resets_at.is_some());
+    }
+
+    #[test]
+    fn over_limit_counters_stay_exhausted_despite_stale_summary_ratios() {
+        let mut body = captured();
+        body["usage"]["used"] = json!("101");
+        body["limits"][0]["detail"] = json!({"limit":"100","used":"101","remaining":"0"});
+        body["usages"] = json!({"limit_5h":{"used_ratio":0},"limit_7d":{"used_ratio":0}});
+
+        let mapped = map_usage(&body).unwrap();
+        assert_eq!(mapped.quotas.len(), 2);
+        assert_eq!(mapped.quotas[0].used_percent, 100.0);
+        assert_eq!(mapped.quotas[1].used_percent, 100.0);
+    }
+
+    #[test]
+    fn accepts_explicit_window_ratios_when_counts_are_missing() {
+        let mapped = map_usage(&json!({"usages":{
+            "limit_5h":{"used_ratio":0.25,"reset_time":"2026-08-07T06:17:43Z"},
+            "limit_7d":{"used_ratio":"0.5"}
+        }}))
+        .unwrap();
+        assert_eq!(mapped.quotas.len(), 2);
+        assert_eq!(mapped.quotas[0].used_percent, 25.0);
+        assert_eq!(
+            mapped.quotas[0].resets_at.unwrap(),
+            Utc.with_ymd_and_hms(2026, 8, 7, 6, 17, 43).unwrap()
+        );
+        assert_eq!(mapped.quotas[1].used_percent, 50.0);
+    }
+
+    #[test]
+    fn weekly_remaining_without_used_is_valid_but_zero_limits_are_not() {
+        let mut body = captured();
+        body["usage"] = json!({"limit":"100","remaining":"100"});
+        body["limits"][0]["detail"] = json!({"limit":"0","remaining":"0"});
+        let mapped = map_usage(&body).unwrap();
+        assert_eq!(mapped.quotas.len(), 1);
+        assert_eq!(mapped.quotas[0].id, "weekly");
+        assert_eq!(mapped.quotas[0].used_percent, 0.0);
+
+        body["usage"] = json!({"limit":"0","used":"0"});
+        body["usages"] = json!({"limit_5h":{"used_ratio":-1},"limit_7d":{"used_ratio":2}});
+        assert_eq!(map_usage(&body), Err(super::KimiError::InvalidResponse));
     }
 
     #[test]

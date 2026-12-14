@@ -329,11 +329,11 @@ mod tests {
             [
                 (
                     "Dashboard".into(),
-                    "https://platform.minimax.io/console/plan".into()
+                    "https://platform.minimax.io/console/usage".into()
                 ),
                 (
                     "API Keys".into(),
-                    "https://platform.minimax.io/console/access".into()
+                    "https://platform.minimax.io/console/plan".into()
                 ),
             ]
         );
