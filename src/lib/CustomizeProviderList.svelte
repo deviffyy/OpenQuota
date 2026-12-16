@@ -20,6 +20,9 @@
       ids: string[];
       usage: UsageViewState;
       add: () => void;
+      folder: () => void;
+      cancel: () => void;
+      signingIn: boolean;
       pending: boolean;
     };
   }
@@ -45,6 +48,7 @@
     const provider = accounts?.usage.providers[id];
     if (provider?.errorKind === 'authentication') return 'Sign-in required';
     if (provider?.error) return 'Needs attention';
+    if (catalog.isBrowserProfile(id)) return 'ChatGPT sign-in';
     return catalog.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
   }
   const providerDisplayName = (id: string) => catalog.displayName(id, settings.providerNames);
@@ -79,11 +83,21 @@
     >
       <Icon name="add" size={18} />
       <span
-        ><b>{accounts.pending ? 'Connecting…' : 'Add Codex account'}</b>
-        <small>Choose a signed-in Codex profile folder</small></span
+        ><b>{accounts.signingIn ? 'Waiting for sign-in…' : 'Add Codex account'}</b>
+        <small>Sign in with ChatGPT in your browser</small></span
       >
       <Icon name="chevron-right" size={13} strokeWidth={2.2} />
     </button>
+    {#if accounts.signingIn}
+      <button class="profile-action" type="button" onclick={accounts.cancel}>Cancel sign-in</button>
+    {:else}
+      <button
+        class="profile-action"
+        type="button"
+        disabled={accounts.pending}
+        onclick={accounts.folder}>Use an existing profile folder…</button
+      >
+    {/if}
     {#if !visible.length}
       <p class="empty-accounts">
         No accounts detected. Sign in with Claude Code or Codex, or add a Codex profile.
@@ -164,8 +178,21 @@
 
 <style>
   .add-account {
-    margin: 0 0 12px;
+    margin: 0;
     color: var(--meter-fill);
+  }
+  .profile-action {
+    display: block;
+    background: transparent;
+    color: var(--secondary);
+    border: 0;
+    font: inherit;
+    font-size: 12px;
+    padding: 8px 0;
+    margin: 0 auto 6px;
+  }
+  .profile-action:hover {
+    text-decoration: underline;
   }
   .add-account:disabled {
     opacity: 0.65;

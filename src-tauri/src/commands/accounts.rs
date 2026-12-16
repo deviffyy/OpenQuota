@@ -1,13 +1,87 @@
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::{
     commands::bootstrap::{get_bootstrap_state, BootstrapState},
-    providers::{codex::profiles::CodexProfiles, is_account_provider_id, provider_family},
+    providers::{
+        codex::{browser, profiles::CodexProfiles},
+        is_account_provider_id, provider_family, ProviderRefresh,
+    },
     service::ProviderService,
     settings::SettingsService,
     tray_presentation,
 };
+
+#[tauri::command]
+pub fn cancel_codex_sign_in(profiles: State<'_, Arc<CodexProfiles>>) {
+    profiles.cancel_login();
+}
+
+#[tauri::command]
+pub async fn sign_in_codex(
+    app: AppHandle,
+    popup: State<'_, crate::popup::PopupDismissGuard>,
+    profiles: State<'_, Arc<CodexProfiles>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: Option<String>,
+) -> Result<Option<BootstrapState>, String> {
+    let _dialog = popup.native_dialog();
+    let (home, mut cancel) = profiles.start_login()?;
+    let Some(mut reading) = browser::sign_in(home.path(), &mut cancel, |url| {
+        app.opener().open_url(url, None::<&str>).is_ok()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+
+    // Commit only after verifying the new session. A failed reconnect must
+    // leave the old session, card, pins and history intact.
+    let saved = {
+        let _scan = service.history_scan.lock().await;
+        let _guard = settings.lock_command_mutation().await;
+        (|| {
+            if cancel.try_recv().is_ok() {
+                return Ok(None);
+            }
+            let name = home
+                .path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("Invalid Codex folder.")?;
+            let runtime = profiles.prepare_browser(&reading, name, provider_id.as_deref())?;
+            let id = runtime.definition().id;
+            let old = profiles.browser_home(&id, &reading.identity)?;
+            reading.snapshot.provider_id.clone_from(&id);
+            let initial = ProviderRefresh {
+                snapshot: reading.snapshot,
+                source: crate::models::SnapshotSource::Live,
+                cache_identity: Some(reading.identity.clone()),
+                account: None,
+            };
+            service.change_profile(&id, &reading.identity, Some((runtime, name, initial)))?;
+            Ok::<_, String>(Some(old))
+        })()
+    };
+    match saved {
+        Ok(Some(previous)) => {
+            let _ = home.keep();
+            if let Some(path) = previous {
+                browser::disconnect(&path).await;
+            }
+        }
+        other => {
+            browser::disconnect(home.path()).await;
+            return other.map(|_| None);
+        }
+    }
+    service.refresh_shared_usage().await;
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(Some(get_bootstrap_state(app, service, settings)))
+}
 
 #[tauri::command]
 pub async fn add_codex_profile(
@@ -57,6 +131,7 @@ pub async fn add_codex_profile(
 #[tauri::command]
 pub async fn remove_codex_profile(
     app: AppHandle,
+    profiles: State<'_, Arc<CodexProfiles>>,
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
     provider_id: String,
@@ -64,13 +139,18 @@ pub async fn remove_codex_profile(
     if provider_family(&provider_id) != "codex" || !is_account_provider_id(&provider_id) {
         return Err("Only a connected Codex profile can be removed.".into());
     }
-    {
+    let previous = {
         let _scan = service.history_scan.lock().await;
         let _guard = settings.lock_command_mutation().await;
         let identity = settings
             .active_account_identity(&provider_id)
             .ok_or("Unknown account.")?;
+        let previous = profiles.browser_home(&provider_id, &identity)?;
         service.change_profile(&provider_id, &identity, None)?;
+        previous
+    };
+    if let Some(path) = previous {
+        browser::disconnect(&path).await;
     }
     if service
         .state()

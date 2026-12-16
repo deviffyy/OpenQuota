@@ -18,6 +18,8 @@
     onChange: (settings: AppSettings) => void;
     onNameChange: (settings: AppSettings) => void;
     onRemove?: () => void;
+    onReconnect?: () => void;
+    cancelSignIn?: () => void;
     onReorderStart: () => void;
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     reducedMotion: boolean;
@@ -30,6 +32,8 @@
     onChange,
     onNameChange,
     onRemove,
+    onReconnect,
+    cancelSignIn,
     onReorderStart,
     onReorderEnd,
     reducedMotion,
@@ -129,8 +133,14 @@
     {/if}
     {#if onRemove}
       <div class="profile-connection">
-        <span>Connected profile</span>
-        <button type="button" onclick={onRemove}>Remove account…</button>
+        {#if onReconnect}
+          <button class="reconnect" type="button" onclick={cancelSignIn ?? onReconnect}
+            >{cancelSignIn ? 'Cancel sign-in' : 'Sign in again'}</button
+          >
+        {:else}
+          <span>Connected profile</span>
+        {/if}
+        <button type="button" disabled={!!cancelSignIn} onclick={onRemove}>Remove account…</button>
       </div>
     {/if}
     {#if provider.metrics.some((metric) => catalog.isSharedMetric(metric.id))}
@@ -281,6 +291,9 @@
     color: var(--error);
     font: inherit;
     font-weight: 500;
+  }
+  .profile-connection .reconnect {
+    color: var(--meter-fill);
   }
   .profile-connection button:hover {
     text-decoration: underline;

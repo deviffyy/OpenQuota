@@ -172,6 +172,10 @@ pub trait UsageProvider: Send + Sync {
         false
     }
 
+    fn is_browser_profile(&self) -> bool {
+        false
+    }
+
     fn shared_history(&self, _enabled: &[String]) -> Option<crate::models::UsageHistory> {
         None
     }

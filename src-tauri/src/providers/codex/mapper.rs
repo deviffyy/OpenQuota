@@ -15,6 +15,67 @@ pub struct MappedUsage {
     pub value_metrics: Vec<ValueMetric>,
 }
 
+/// Normalize the CLI's minute-based windows before applying the same bucket
+/// classification, credit and reset rules as the automatic card.
+pub(super) fn map_server_usage(
+    result: &Value,
+    plan: &Value,
+    now: DateTime<Utc>,
+) -> Result<MappedUsage, CodexError> {
+    use serde_json::json;
+    let window = |w: &Value| {
+        json!({
+            "used_percent": w["usedPercent"],
+            "limit_window_seconds": w["windowDurationMins"].as_u64().and_then(|v| v.checked_mul(60)),
+            "reset_at": w["resetsAt"],
+        })
+    };
+    let windows = |bucket: &Value| {
+        json!({
+            "primary_window": window(&bucket["primary"]),
+            "secondary_window": window(&bucket["secondary"]),
+        })
+    };
+    let buckets = &result["rateLimitsByLimitId"];
+    let main = buckets.get("codex").unwrap_or(&result["rateLimits"]);
+    let extra = buckets
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, _)| id.to_ascii_lowercase().contains("spark"))
+        .map(|(id, b)| json!({"limit_name": id, "rate_limit": windows(b)}))
+        .collect::<Vec<_>>();
+    let limit = &main["individualLimit"];
+    let resets = &result["rateLimitResetCredits"];
+    let credits = resets["credits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| json!({"status": c["status"], "expires_at": c["expiresAt"]}))
+        .collect::<Vec<_>>();
+    let body = json!({
+        "plan_type": main["planType"].as_str().or_else(|| plan.as_str()),
+        "rate_limit": windows(main),
+        "additional_rate_limits": extra,
+        "spend_control": {"individual_limit": {
+            "used": limit["used"], "limit": limit["limit"], "reset_at": limit["resetsAt"]
+        }},
+        "credits": {
+            "balance": main["credits"]["balance"], "has_credits": main["credits"]["hasCredits"]
+        },
+        "rate_limit_reset_credits": {"available_count": resets["availableCount"], "credits": credits}
+    });
+    map_usage(
+        &UsageResponse {
+            status: reqwest::StatusCode::OK,
+            headers: Default::default(),
+            body,
+        },
+        None,
+        now,
+    )
+}
+
 pub fn map_usage(
     response: &UsageResponse,
     reset_credits: Option<&UsageResponse>,

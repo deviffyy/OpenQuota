@@ -1,0 +1,496 @@
+//! Each browser login belongs to its own Codex home. The CLI owns OAuth,
+//! credential storage and token rotation. Only hashed identities and quota
+//! data are returned to the account manager.
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
+use chrono::Utc;
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::oneshot,
+    time::timeout,
+};
+
+use super::{auth, mapper, CodexError};
+use crate::models::ProviderSnapshot;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(240);
+
+fn cli_path() -> Option<PathBuf> {
+    let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    #[cfg(unix)]
+    {
+        if let Some(home) = env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join(".local/bin"));
+        }
+        dirs.extend(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
+    }
+    #[cfg(windows)]
+    if let Some(appdata) = env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    for dir in dirs.into_iter().filter(|dir| dir.is_absolute()) {
+        let executable = dir.join(format!("codex{}", env::consts::EXE_SUFFIX));
+        if executable.is_file() {
+            return Some(executable);
+        }
+        // npm installs a .cmd shim. Invoke its native binary without a shell.
+        #[cfg(windows)]
+        {
+            let arch = if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x64"
+            };
+            let binary = format!(
+                "codex-win32-{arch}/vendor/{}-pc-windows-msvc/bin/codex.exe",
+                env::consts::ARCH
+            );
+            let packages = dir.join("node_modules/@openai");
+            for root in [packages.join("codex/node_modules/@openai"), packages] {
+                let native = root.join(&binary);
+                if native.is_file() {
+                    return Some(native);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn valid_name(name: &str) -> bool {
+    name.strip_prefix("login-").is_some_and(|suffix| {
+        suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+fn private_home(home: &Path) -> bool {
+    home.is_absolute()
+        && home
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(valid_name)
+        && [Some(home), home.parent()].into_iter().all(|p| {
+            p.and_then(|p| p.symlink_metadata().ok())
+                .is_some_and(|meta| {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        if meta.file_attributes() & 0x400 != 0 {
+                            return false;
+                        }
+                    }
+                    meta.is_dir()
+                })
+        })
+}
+
+struct Server {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    id: u32,
+}
+
+impl Server {
+    async fn start(home: &Path) -> Result<Self, CodexError> {
+        if !private_home(home) {
+            return Err(CodexError::SessionExpired);
+        }
+        let mut cmd =
+            crate::child_process::background_command(cli_path().ok_or(CodexError::CliUnavailable)?);
+        for (key, _) in env::vars_os() {
+            let name = key.to_string_lossy().to_ascii_uppercase();
+            if name.starts_with("CODEX_") || name.starts_with("OPENAI_") {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.current_dir(home)
+            .env("CODEX_HOME", home)
+            .args([
+                "-c",
+                r#"cli_auth_credentials_store="keyring""#,
+                "-c",
+                "check_for_update_on_startup=false",
+                "-c",
+                "analytics.enabled=false",
+                "app-server",
+                "--listen",
+                "stdio://",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = Command::from(cmd)
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| CodexError::CliUnavailable)?;
+        let mut server = Self {
+            stdin: child.stdin.take().ok_or(CodexError::CliUnavailable)?,
+            lines: BufReader::new(child.stdout.take().ok_or(CodexError::CliUnavailable)?).lines(),
+            child,
+            id: 0,
+        };
+        // Newer CLIs can include the selected workspace in account/read.
+        let params = json!({
+            "clientInfo": {"name":"openquota", "title":"OpenQuota", "version":env!("CARGO_PKG_VERSION")},
+            "capabilities": {"experimentalApi":true}
+        });
+        server
+            .call("initialize", params)
+            .await
+            .map_err(|_| CodexError::CliUnavailable)?;
+        server
+            .send(json!({"method":"initialized","params":{}}))
+            .await?;
+        Ok(server)
+    }
+
+    async fn send(&mut self, message: Value) -> Result<(), CodexError> {
+        self.stdin
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .map_err(|_| CodexError::ConnectionFailed)
+    }
+
+    async fn next(&mut self) -> Result<Value, CodexError> {
+        let line = self
+            .lines
+            .next_line()
+            .await
+            .ok()
+            .flatten()
+            .ok_or(CodexError::ConnectionFailed)?;
+        serde_json::from_str(&line).map_err(|_| CodexError::InvalidResponse)
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, CodexError> {
+        self.id += 1;
+        timeout(REQUEST_TIMEOUT, async {
+            self.send(json!({"id":self.id,"method":method,"params":params}))
+                .await?;
+            loop {
+                let mut response = self.next().await?;
+                if response["id"] == self.id && response.get("method").is_none() {
+                    // Never forward raw RPC errors, URLs or account metadata.
+                    return response
+                        .get_mut("result")
+                        .map(Value::take)
+                        .ok_or(CodexError::ConnectionFailed);
+                }
+            }
+        })
+        .await
+        .map_err(|_| CodexError::ConnectionFailed)?
+    }
+
+    async fn login(
+        &mut self,
+        cancel: &mut oneshot::Receiver<()>,
+        open: impl FnOnce(&str) -> bool,
+    ) -> Result<bool, CodexError> {
+        let result = self
+            .call("account/login/start", json!({"type":"chatgpt"}))
+            .await
+            .map_err(|_| CodexError::SignInFailed)?;
+        let id = result["loginId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(CodexError::SignInFailed)?;
+        let url = result["authUrl"]
+            .as_str()
+            .filter(|s| trusted_url(s))
+            .ok_or(CodexError::SignInFailed)?;
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel => Ok(false),
+            _ = tokio::time::sleep(LOGIN_TIMEOUT) => Err(CodexError::SignInTimeout),
+            result = async {
+                if !open(url) { return Err(CodexError::SignInFailed); }
+                loop {
+                    let event = self.next().await?;
+                    if let Some(success) = completion(&event, id) {
+                        return success.then_some(true).ok_or(CodexError::SignInFailed);
+                    }
+                }
+            } => result
+        };
+        if !matches!(outcome, Ok(true)) {
+            let _ = timeout(
+                Duration::from_secs(2),
+                self.call("account/login/cancel", json!({"loginId":id})),
+            )
+            .await;
+        }
+        outcome
+    }
+
+    async fn read(&mut self) -> Result<Reading, CodexError> {
+        let account = self
+            .call("account/read", json!({"refreshToken":false}))
+            .await?;
+        if account["account"]["type"] != "chatgpt" {
+            return Err(CodexError::SessionExpired);
+        }
+        let limits = self.call("account/rateLimits/read", json!({})).await?;
+        reading(&account, &limits)
+    }
+
+    async fn stop(mut self) {
+        drop(self.stdin);
+        if timeout(Duration::from_secs(1), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.kill().await;
+        }
+    }
+}
+
+fn trusted_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+            && matches!(url.host_str(), Some("auth.openai.com" | "chatgpt.com"))
+    })
+}
+
+fn completion(event: &Value, id: &str) -> Option<bool> {
+    (event["method"] == "account/login/completed" && event["params"]["loginId"] == id)
+        .then(|| event["params"]["success"] == true)
+}
+
+pub(crate) struct Reading {
+    pub identity: String,
+    pub workspace_key: String,
+    pub snapshot: ProviderSnapshot,
+}
+
+fn reading(account: &Value, limits: &Value) -> Result<Reading, CodexError> {
+    let required = |v: &Value| {
+        v.as_str()
+            .and_then(auth::nonempty_lowercase)
+            .ok_or(CodexError::UnverifiedAccount)
+    };
+    let user = required(&account["userId"])?;
+    let selected = &account["workspaceRouting"]["chatgptAccountId"];
+    let workspace = if limits["accountId"].is_null() {
+        required(selected)?
+    } else {
+        let reported = required(&limits["accountId"])?;
+        if !selected.is_null() && required(selected)? != reported {
+            return Err(CodexError::ProfileChanged);
+        }
+        reported
+    };
+    let now = Utc::now();
+    let mapped = mapper::map_server_usage(limits, &account["account"]["planType"], now)?;
+    if mapped.quotas.is_empty() && mapped.value_metrics.is_empty() {
+        return Err(CodexError::InvalidResponse);
+    }
+    Ok(Reading {
+        identity: auth::member_key_for(&workspace, &user),
+        workspace_key: crate::hashing::sha256_hex(workspace.as_bytes()),
+        snapshot: ProviderSnapshot {
+            provider_id: String::new(),
+            plan: mapped.plan,
+            quotas: mapped.quotas,
+            value_metrics: mapped.value_metrics,
+            status_metrics: vec![],
+            notices: vec![],
+            usage: Default::default(),
+            warnings: vec![],
+            refreshed_at: now,
+        },
+    })
+}
+
+pub(crate) async fn sign_in(
+    home: &Path,
+    cancel: &mut oneshot::Receiver<()>,
+    open: impl FnOnce(&str) -> bool,
+) -> Result<Option<Reading>, CodexError> {
+    let mut server = Server::start(home).await?;
+    let result = match server.login(cancel, open).await {
+        Ok(true) => tokio::select! {
+            biased;
+            _ = &mut *cancel => Ok(None),
+            reading = server.read() => reading.map(Some),
+        },
+        Ok(false) => Ok(None),
+        Err(e) => Err(e),
+    };
+    if !matches!(result, Ok(Some(_))) {
+        let _ = timeout(
+            Duration::from_secs(3),
+            server.call("account/logout", json!({})),
+        )
+        .await;
+    }
+    server.stop().await;
+    result
+}
+
+pub(super) async fn refresh(home: &Path, expected: &str) -> Result<ProviderSnapshot, CodexError> {
+    let mut server = Server::start(home).await?;
+    let result = server.read().await;
+    server.stop().await;
+    let reading = result?;
+    if reading.identity != expected {
+        return Err(CodexError::ProfileChanged);
+    }
+    Ok(reading.snapshot)
+}
+
+pub(crate) async fn disconnect(home: &Path) {
+    if !private_home(home) {
+        return;
+    }
+    let logout = async {
+        let mut server = Server::start(home).await.ok()?;
+        let result = server.call("account/logout", json!({})).await;
+        server.stop().await;
+        result.ok()
+    };
+    if !matches!(timeout(Duration::from_secs(6), logout).await, Ok(Some(_))) {
+        crate::app_warn!(
+            "auth:codex",
+            "Could not confirm sign-out for a disconnected profile"
+        );
+    }
+    if private_home(home) && fs::remove_dir_all(home).is_err() {
+        crate::app_warn!(
+            "auth:codex",
+            "Could not remove a disconnected profile directory"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_accepts_only_trusted_urls_and_matching_completions() {
+        assert!(trusted_url("https://auth.openai.com/oauth/authorize"));
+        for url in [
+            "http://auth.openai.com",
+            "https://auth.openai.com.example.org/",
+            "https://user@chatgpt.com",
+            "https://chatgpt.com:8000",
+            "file:///tmp/foo",
+        ] {
+            assert!(!trusted_url(url));
+        }
+        let event =
+            json!({"method":"account/login/completed","params":{"loginId":"two","success":true}});
+        assert_eq!(completion(&event, "one"), None);
+        assert_eq!(completion(&event, "two"), Some(true));
+        assert_eq!(
+            completion(&json!({"method":"account/updated"}), "two"),
+            None
+        );
+    }
+
+    #[test]
+    fn rejects_cross_workspace_usage_and_accepts_a_verified_selected_workspace() {
+        let account = json!({"userId":"u", "workspaceRouting":{"chatgptAccountId":"personal"}});
+        let mut limits = json!({"rateLimits":{"primary":{"usedPercent":15}}});
+        assert_eq!(
+            reading(&account, &limits).unwrap().identity,
+            auth::member_key_for("personal", "u")
+        );
+        limits["accountId"] = json!("work");
+        assert!(matches!(
+            reading(&account, &limits),
+            Err(CodexError::ProfileChanged)
+        ));
+    }
+
+    #[test]
+    fn cli_usage_matches_the_folder_identity_and_preserves_bucket_durations() {
+        let account =
+            json!({"userId":" User ", "account":{"type":"chatgpt","planType":"business"}});
+        let limits = json!({
+            "accountId":" Work ",
+            "rateLimitsByLimitId":{
+                "codex":{"primary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":1900000000},
+                    "individualLimit":{"used":"25","limit":"100","resetsAt":1900000000},
+                    "credits":{"hasCredits":true,"balance":"18.50"}},
+                "codex_spark":{"primary":{"usedPercent":10,"windowDurationMins":300}}
+            },
+            "rateLimitResetCredits":{"availableCount":1, "credits":[{"status":"available","expiresAt":1900000000}]}
+        });
+        let result = reading(&account, &limits).unwrap();
+        assert_eq!(result.identity, auth::member_key_for("work", "user"));
+        let snapshot = result.snapshot;
+        assert_eq!(
+            snapshot
+                .quotas
+                .iter()
+                .map(|q| q.id.as_str())
+                .collect::<Vec<_>>(),
+            ["weekly", "spark", "creditLimit"]
+        );
+        assert_eq!(snapshot.quotas[0].period_seconds, 604800);
+        assert_eq!(snapshot.quotas[0].used_percent, 40.0);
+        assert_eq!(
+            snapshot.quotas[0].resets_at.unwrap().timestamp(),
+            1900000000
+        );
+        assert_eq!(snapshot.value_metrics.len(), 2);
+        assert!(matches!(
+            reading(&account, &json!({})),
+            Err(CodexError::UnverifiedAccount)
+        ));
+        assert!(matches!(
+            reading(&json!({"userId":" "}), &limits),
+            Err(CodexError::UnverifiedAccount)
+        ));
+        assert!(matches!(
+            reading(&account, &json!({"accountId":"work"})),
+            Err(CodexError::InvalidResponse)
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires an installed Codex CLI and a free loopback callback port"]
+    fn installed_cli_cancels_without_opening_the_browser() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::Builder::new()
+            .prefix("login-")
+            .rand_bytes(16)
+            .tempdir_in(root.path())
+            .unwrap();
+        tauri::async_runtime::block_on(async {
+            let (send, mut receive) = oneshot::channel();
+            let result = sign_in(home.path(), &mut receive, |url| {
+                assert!(trusted_url(url));
+                send.send(()).unwrap();
+                true
+            })
+            .await
+            .unwrap();
+            assert!(result.is_none());
+            let mut server = Server::start(home.path()).await.unwrap();
+            let account = server
+                .call("account/read", json!({"refreshToken":false}))
+                .await
+                .unwrap();
+            assert!(account["account"].is_null());
+            server.stop().await;
+            assert!(!home.path().join("auth.json").exists());
+        });
+    }
+}

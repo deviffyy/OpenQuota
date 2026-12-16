@@ -6,6 +6,8 @@
     dismissMainWindow,
     getBootstrapState,
     addCodexProfile,
+    cancelCodexSignIn,
+    signInCodex,
     removeCodexProfile,
     getLogPath,
     getPanelHeightMode,
@@ -65,7 +67,8 @@
   let viewState = $state<UsageViewState>(emptyView);
   let catalog = $state<ProviderCatalogIndex>(emptyProviderCatalog);
   let screen = $state<Screen>('dashboard');
-  let accountPending = $state(false);
+  type AccountAction = 'browser' | 'folder' | 'remove';
+  let accountPending = $state<AccountAction | null>(null);
   let removeAccountId = $state<string | null>(null);
   let detailOrigin = $state<'accounts' | 'customize'>('customize');
   let now = $state(Date.now());
@@ -184,6 +187,7 @@
   }
   function navigate(next: Screen) {
     if (next === screen) return;
+    if (accountPending === 'browser') cancelSignIn();
     slidePageTransition = shouldSlideBetweenScreens(screen, next);
     slideDirection = screenRank(next) >= screenRank(screen) ? 1 : -1;
     screen = next;
@@ -200,24 +204,33 @@
     else if (screen !== 'dashboard') navigate('dashboard');
     else closeMainWindow();
   }
-  async function changeAccount(removeId?: string) {
+  function cancelSignIn() {
+    void cancelCodexSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
+  }
+  async function changeAccount(action: AccountAction, id?: string) {
     if (accountPending) return;
-    accountPending = true;
+    accountPending = action;
     settingsError = null;
     try {
-      const state = removeId ? await removeCodexProfile(removeId) : await addCodexProfile();
+      const state =
+        action === 'remove' && id
+          ? await removeCodexProfile(id)
+          : action === 'folder'
+            ? await addCodexProfile()
+            : await signInCodex(id);
+      accountPending = null;
       if (!state) return;
       const added = state.catalog.profileProviderIds?.find((id) => !catalog.provider(id));
       catalog = new ProviderCatalogIndex(state.catalog);
       viewState = state.usage;
       settingsController.acceptExternalState(state.settings);
       customizationHistory = [];
-      if (removeId && screen === `provider:${removeId}`) navigate(detailOrigin);
+      if (action === 'remove' && screen === `provider:${id}`) navigate(detailOrigin);
       if (added && screen === 'accounts') await openProviderCustomization(added, true);
     } catch (error) {
       settingsError = typeof error === 'string' ? error : 'Could not update the account.';
     } finally {
-      accountPending = false;
+      accountPending = null;
       removeAccountId = null;
     }
   }
@@ -785,6 +798,7 @@
       })
       .catch(() => (settingsError = 'OpenQuota backend is unavailable.'));
     return () => {
+      if (accountPending === 'browser') cancelSignIn();
       document.removeEventListener('keydown', handleKeydown);
       window.clearInterval(clock);
       windowController.dispose();
@@ -935,8 +949,11 @@
                   ? {
                       ids: settingsState.renamableProviderIds,
                       usage: viewState,
-                      add: () => void changeAccount(),
-                      pending: accountPending,
+                      add: () => void changeAccount('browser'),
+                      folder: () => void changeAccount('folder'),
+                      cancel: cancelSignIn,
+                      signingIn: accountPending === 'browser',
+                      pending: accountPending !== null,
                     }
                   : undefined}
                 settings={settingsState.settings}
@@ -950,6 +967,10 @@
               />
             {:else if screen.startsWith('provider:')}
               <CustomizeProviderDetail
+                onReconnect={catalog.isBrowserProfile(screen.slice(9))
+                  ? () => void changeAccount('browser', screen.slice(9))
+                  : undefined}
+                cancelSignIn={accountPending === 'browser' ? cancelSignIn : undefined}
                 onRemove={catalog.isConnectedProfile(screen.slice(9))
                   ? () => (removeAccountId = screen.slice(9))
                   : undefined}
@@ -1090,10 +1111,12 @@
     {#if removeAccountId}
       <ConfirmationSheet
         title={`Remove ${providerDisplayName(removeAccountId)}?`}
-        message="OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device."
+        message={catalog.isBrowserProfile(removeAccountId)
+          ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
+          : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.'}
         confirmLabel="Remove"
-        pending={accountPending}
-        onConfirm={() => removeAccountId && void changeAccount(removeAccountId)}
+        pending={accountPending !== null}
+        onConfirm={() => removeAccountId && void changeAccount('remove', removeAccountId)}
         onCancel={() => (removeAccountId = null)}
       />
     {/if}

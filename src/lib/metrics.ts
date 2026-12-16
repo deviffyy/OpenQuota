@@ -10,6 +10,7 @@ export class ProviderCatalogIndex {
   readonly providers: ProviderDefinition[];
   readonly #providersById: Map<string, ProviderDefinition>;
   readonly #profileIds: Set<string>;
+  readonly #browserIds: Set<string>;
   readonly sharedFamilies: ReadonlySet<string>;
   readonly #sharedMetrics = new Set<string>();
   readonly #metricsById: Map<string, MetricDefinition>;
@@ -18,6 +19,7 @@ export class ProviderCatalogIndex {
   constructor(catalog: ProviderCatalog) {
     this.providers = catalog.providers;
     this.#profileIds = new Set(catalog.profileProviderIds);
+    this.#browserIds = new Set(catalog.browserProfileIds);
     this.sharedFamilies = new Set([...this.#profileIds].map(providerFamily));
     this.#providersById = new Map();
     this.#metricsById = new Map();
@@ -48,6 +50,10 @@ export class ProviderCatalogIndex {
 
   isConnectedProfile(id: string) {
     return this.#profileIds.has(id);
+  }
+
+  isBrowserProfile(id: string) {
+    return this.#browserIds.has(id);
   }
 
   metric(id: string) {

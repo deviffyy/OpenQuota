@@ -215,7 +215,15 @@ impl SettingsService {
         let mut detected = detected_provider_set(&next);
         let mut retained = persisted_account_provider_ids(&self.storage)?;
         if let Some(path) = home {
-            payload["profileHome"] = Value::String(path.to_owned());
+            let source = if next_registry
+                .runtime(id)
+                .is_some_and(|p| p.is_browser_profile())
+            {
+                "codexLogin"
+            } else {
+                "profileHome"
+            };
+            payload[source] = Value::String(path.to_owned());
             detected.insert(id.to_owned());
             if let Some(name) = account_custom_name(&payload) {
                 next.provider_names.insert(id.to_owned(), name);
@@ -223,6 +231,7 @@ impl SettingsService {
         } else {
             if let Some(data) = payload.as_object_mut() {
                 data.remove("profileHome");
+                data.remove("codexLogin");
             }
             detected.remove(id);
             retained.insert(id.to_owned());

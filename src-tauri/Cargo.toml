@@ -36,7 +36,7 @@ tauri-plugin-updater = "2.14.1"
 tempfile = "3"
 thiserror = "2"
 tiny-skia = { version = "0.12", default-features = false, features = ["simd", "std"] }
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["sync", "time", "io-util", "process", "macros"] }
 walkdir = "2"
 zeroize = "1.8"
 

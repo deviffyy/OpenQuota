@@ -160,10 +160,7 @@ impl CodexAuthState {
                 }
             }
         }
-        let user = member?;
-        Some(crate::hashing::sha256_hex(
-            format!("{workspace}\0{user}").as_bytes(),
-        ))
+        Some(member_key_for(workspace, &member?))
     }
 
     pub fn reload(&self) -> Result<Self, CodexError> {
@@ -278,7 +275,11 @@ fn jwt_payload(token: &str) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn nonempty_lowercase(value: &str) -> Option<String> {
+pub(super) fn member_key_for(workspace: &str, user: &str) -> String {
+    crate::hashing::sha256_hex(format!("{workspace}\0{user}").as_bytes())
+}
+
+pub(super) fn nonempty_lowercase(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_ascii_lowercase())
 }

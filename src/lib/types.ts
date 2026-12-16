@@ -181,6 +181,7 @@ export interface ProviderCatalog {
   providers: ProviderDefinition[];
   apiKeyProviderIds?: string[];
   profileProviderIds?: string[];
+  browserProfileIds?: string[];
 }
 
 export interface MetricLayout {

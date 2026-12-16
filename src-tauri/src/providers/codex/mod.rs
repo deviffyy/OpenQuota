@@ -1,4 +1,5 @@
 pub mod auth;
+pub(crate) mod browser;
 pub mod client;
 pub mod local_usage;
 pub mod mapper;
@@ -134,6 +135,16 @@ pub(crate) fn definition() -> ProviderDefinition {
 
 #[derive(Debug, Error)]
 pub enum CodexError {
+    #[error("Install or update the Codex CLI to sign in with ChatGPT.")]
+    CliUnavailable,
+    #[error("Codex sign-in failed. Check your system keyring and try again.")]
+    SignInFailed,
+    #[error("Sign-in timed out. Try again.")]
+    SignInTimeout,
+    #[error("This Codex session expired. Sign in again in Accounts.")]
+    SessionExpired,
+    #[error("Could not verify the user and workspace. Update the Codex CLI and try again.")]
+    UnverifiedAccount,
     #[error("Not logged in. Run `codex` to authenticate.")]
     NotLoggedIn,
     #[error(
@@ -202,6 +213,16 @@ impl CodexProvider {
     }
 
     fn refresh_with_identity(&self) -> Result<(ProviderSnapshot, Option<String>), CodexError> {
+        if let Some(profile) = self.profile.as_ref().filter(|p| p.browser) {
+            let identity = self
+                .account_identity
+                .as_deref()
+                .ok_or(CodexError::UnverifiedAccount)?;
+            let mut snapshot =
+                tauri::async_runtime::block_on(browser::refresh(&profile.home, identity))?;
+            snapshot.provider_id.clone_from(&profile.id);
+            return Ok((snapshot, self.account_identity.clone()));
+        }
         let now = Utc::now();
         let candidates = match &self.profile {
             Some(profile) => vec![profile.login(self.account_identity.as_deref())?],
@@ -321,7 +342,11 @@ fn provider_error(error: CodexError) -> crate::providers::ProviderError {
     use crate::models::ProviderErrorKind as Kind;
 
     let kind = match error {
-        CodexError::NotLoggedIn
+        CodexError::SignInFailed
+        | CodexError::SignInTimeout
+        | CodexError::SessionExpired
+        | CodexError::UnverifiedAccount
+        | CodexError::NotLoggedIn
         | CodexError::TokenExpired
         | CodexError::InvalidAuth
         | CodexError::AccountChanged
@@ -331,7 +356,7 @@ fn provider_error(error: CodexError) -> crate::providers::ProviderError {
         CodexError::RequestFailed(429) => Kind::RateLimited,
         CodexError::RequestFailed(_) | CodexError::ConnectionFailed => Kind::Network,
         CodexError::InvalidResponse => Kind::InvalidResponse,
-        CodexError::LocalUsage => Kind::LocalData,
+        CodexError::CliUnavailable | CodexError::LocalUsage => Kind::LocalData,
         CodexError::Storage => Kind::Storage,
     };
     match error {
@@ -354,6 +379,7 @@ impl crate::providers::UsageProvider for CodexProvider {
 
     fn has_local_credentials(&self) -> bool {
         match &self.profile {
+            Some(profile) if profile.browser => profile.home.is_dir(),
             Some(profile) => profile.login(self.account_identity.as_deref()).is_ok(),
             None => CodexAuthState::has_local_credentials(),
         }
@@ -374,10 +400,18 @@ impl crate::providers::UsageProvider for CodexProvider {
         self.profile.is_some()
     }
 
+    fn is_browser_profile(&self) -> bool {
+        self.profile.as_ref().is_some_and(|p| p.browser)
+    }
+
     fn shared_history(&self, enabled: &[String]) -> Option<crate::models::UsageHistory> {
         let homes = profiles::connected(&self.storage)
             .ok()?
             .into_iter()
+            .filter_map(|(key, source)| match source {
+                profiles::Connection::Folder(p) => Some((key, p)),
+                profiles::Connection::Browser { .. } => None,
+            })
             .filter(|(identity, profile)| {
                 enabled.contains(&profile.id) && profile.login(Some(identity)).is_ok()
             })

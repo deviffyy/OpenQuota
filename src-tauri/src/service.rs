@@ -176,19 +176,30 @@ impl ProviderService {
                     "This account is still on the automatic card. Refresh it first.".into(),
                 );
             }
-            if catalog.runtime(id).is_some()
-                || runtime.definition().id != id
-                || runtime.account_identity() != Some(identity)
-            {
+            if runtime.definition().id != id || runtime.account_identity() != Some(identity) {
                 return Err("This account is already connected.".into());
             }
-            let index = catalog
-                .catalog()
-                .providers
-                .iter()
-                .rposition(|p| crate::providers::provider_family(&p.id) == family)
-                .ok_or("Unknown provider.")?;
-            providers.insert(index + 1, runtime);
+            if let Some(previous) = catalog.runtime(id) {
+                if !previous.is_browser_profile()
+                    || !runtime.is_browser_profile()
+                    || previous.account_identity() != Some(identity)
+                {
+                    return Err("This account is already connected.".into());
+                }
+                let slot = providers
+                    .iter_mut()
+                    .find(|p| Arc::ptr_eq(p, &previous))
+                    .ok_or("Unknown account.")?;
+                *slot = runtime;
+            } else {
+                let index = catalog
+                    .catalog()
+                    .providers
+                    .iter()
+                    .rposition(|p| crate::providers::provider_family(&p.id) == family)
+                    .ok_or("Unknown provider.")?;
+                providers.insert(index + 1, runtime);
+            }
             initial = Some(reading);
             Some(path)
         } else {
@@ -219,13 +230,13 @@ impl ProviderService {
             .unwrap_or_else(|e| e.into_inner())
             .remove(provider_family(id));
         let mut states = self.states.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(flight) = flights.remove(id) {
+            flight.completed_tx.send_replace(u64::MAX);
+        }
         if home.is_some() {
             flights.insert(id.to_owned(), Arc::new(RefreshFlight::new()));
             states.insert(id.to_owned(), ProviderViewState::default());
         } else {
-            if let Some(flight) = flights.remove(id) {
-                flight.completed_tx.send_replace(u64::MAX);
-            }
             states.remove(id);
         }
         self.last_live_refresh
