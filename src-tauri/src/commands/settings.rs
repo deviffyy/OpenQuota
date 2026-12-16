@@ -213,6 +213,22 @@ async fn save_app_settings_inner(
         let state = service.state();
         let _ = app.emit("usage-state", &state);
         finish_refresh(&app, &state, &settings_service, &notifications);
+    } else if !settings_service
+        .registry()
+        .snapshot()
+        .catalog()
+        .profile_provider_ids
+        .is_empty()
+        && previous.providers.iter().any(|p| {
+            p.enabled
+                && updated
+                    .providers
+                    .iter()
+                    .any(|next| next.id == p.id && !next.enabled)
+        })
+    {
+        service.refresh_shared_usage().await;
+        let _ = app.emit("usage-state", service.state());
     }
     Ok((
         settings_view_state(&app, &settings_service),

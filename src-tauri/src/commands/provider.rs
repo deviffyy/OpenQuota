@@ -15,14 +15,14 @@ use crate::{
     tray_presentation,
 };
 
-fn resolve_provider_link<'a>(
-    registry: &'a ProviderRegistry,
+fn resolve_provider_link(
+    registry: &ProviderRegistry,
     provider_id: &str,
     link_index: usize,
-) -> Result<&'a ProviderLink, String> {
+) -> Result<ProviderLink, String> {
     registry
         .definition(provider_id)
-        .and_then(|provider| provider.links.get(link_index))
+        .and_then(|provider| provider.links.get(link_index).cloned())
         .ok_or_else(|| "That provider link is unavailable.".to_owned())
 }
 

@@ -116,7 +116,7 @@ impl CodexAuthState {
 
     /// A ChatGPT account ID can describe a workspace shared by multiple members.
     /// Never use a display name or an email to decide which member owns a login.
-    fn member_key(&self) -> Option<String> {
+    pub(super) fn member_key(&self) -> Option<String> {
         let workspace = self.account_identity()?;
         let user = ["access_token", "id_token"].into_iter().find_map(|field| {
             let claims = jwt_payload(self.document.get("tokens")?.get(field)?.as_str()?)?;

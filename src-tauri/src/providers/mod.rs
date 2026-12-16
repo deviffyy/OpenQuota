@@ -32,9 +32,11 @@ pub fn provider_family(provider_id: &str) -> &str {
         .unwrap_or(provider_id)
 }
 
-pub fn is_claude_account_provider_id(provider_id: &str) -> bool {
-    provider_id.strip_prefix("claude@").is_some_and(|suffix| {
-        suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+pub fn is_account_provider_id(provider_id: &str) -> bool {
+    provider_id.split_once('@').is_some_and(|(family, suffix)| {
+        matches!(family, "claude" | "codex")
+            && suffix.len() == 8
+            && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
 }
 
@@ -95,6 +97,7 @@ pub struct ProviderError {
     kind: ProviderErrorKind,
     message: String,
     discard_snapshot: bool,
+    pub(crate) covered: bool,
 }
 
 impl ProviderError {
@@ -103,6 +106,7 @@ impl ProviderError {
             kind,
             message: message.into(),
             discard_snapshot: false,
+            covered: false,
         }
     }
 
@@ -121,6 +125,11 @@ impl ProviderError {
 
     pub fn discards_snapshot(&self) -> bool {
         self.discard_snapshot
+    }
+
+    pub fn covered_by_another_account(mut self) -> Self {
+        self.covered = true;
+        self.without_snapshot()
     }
 }
 
@@ -157,6 +166,14 @@ pub trait UsageProvider: Send + Sync {
 
     fn supports_account_names(&self) -> bool {
         false
+    }
+
+    fn is_connected_profile(&self) -> bool {
+        false
+    }
+
+    fn shared_history(&self, _enabled: &[String]) -> Option<crate::models::UsageHistory> {
+        None
     }
 
     fn supports_api_key_configuration(&self) -> bool {

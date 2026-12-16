@@ -109,6 +109,7 @@ export type ProviderErrorKind =
   | 'internal';
 
 export interface ProviderViewState {
+  covered?: boolean;
   snapshot: ProviderSnapshot | null;
   source: 'none' | 'cache' | 'live';
   refreshing: boolean;
@@ -120,6 +121,7 @@ export interface ProviderViewState {
 
 export interface UsageViewState {
   providers: Record<string, ProviderViewState>;
+  sharedUsage?: Record<string, UsageHistory>;
   lastFullRefreshAt?: string | null;
 }
 
@@ -178,6 +180,7 @@ export interface ProviderDefinition {
 export interface ProviderCatalog {
   providers: ProviderDefinition[];
   apiKeyProviderIds?: string[];
+  profileProviderIds?: string[];
 }
 
 export interface MetricLayout {

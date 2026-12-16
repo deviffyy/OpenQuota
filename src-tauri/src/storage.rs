@@ -369,9 +369,26 @@ impl Storage {
         settings: &AppSettings,
         account_updates: &[ProviderAccountUpdate],
     ) -> Result<(), StorageError> {
+        self.save_account_changes(settings, account_updates, None)
+    }
+
+    pub(crate) fn save_account_changes(
+        &self,
+        settings: &AppSettings,
+        account_updates: &[ProviderAccountUpdate],
+        removed_provider: Option<&str>,
+    ) -> Result<(), StorageError> {
         let payload = serde_json::to_string(settings)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
+        if let Some(id) = removed_provider {
+            transaction.execute(
+                "DELETE FROM provider_snapshots WHERE provider_id = ?1",
+                [id],
+            )?;
+            transaction.execute("DELETE FROM daily_usage WHERE provider_id = ?1", [id])?;
+            transaction.execute("DELETE FROM log_file_cache WHERE provider_id = ?1", [id])?;
+        }
         for update in account_updates {
             transaction.execute(
                 "INSERT INTO provider_account_records(

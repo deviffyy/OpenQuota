@@ -230,6 +230,8 @@ pub enum ProviderErrorKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderViewState {
+    #[serde(default)]
+    pub covered: bool,
     pub snapshot: Option<ProviderSnapshot>,
     pub source: SnapshotSource,
     pub refreshing: bool,
@@ -242,6 +244,7 @@ pub struct ProviderViewState {
 impl Default for ProviderViewState {
     fn default() -> Self {
         Self {
+            covered: false,
             snapshot: None,
             source: SnapshotSource::None,
             refreshing: false,
@@ -559,6 +562,8 @@ pub struct ProviderCatalog {
     pub providers: Vec<ProviderDefinition>,
     #[serde(default)]
     pub api_key_provider_ids: Vec<String>,
+    #[serde(default)]
+    pub profile_provider_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

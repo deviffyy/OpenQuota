@@ -8,6 +8,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Default)]
 pub struct PopupDismissGuard {
     generation: AtomicU64,
+    dialogs: AtomicU64,
+}
+
+pub struct NativeDialog<'a>(&'a PopupDismissGuard);
+
+impl Drop for NativeDialog<'_> {
+    fn drop(&mut self) {
+        self.0.cancel_pending();
+        self.0.dialogs.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl PopupDismissGuard {
@@ -20,13 +30,29 @@ impl PopupDismissGuard {
     }
 
     pub fn is_current(&self, token: u64) -> bool {
-        self.token() == token
+        self.dialogs.load(Ordering::SeqCst) == 0 && self.token() == token
+    }
+
+    pub fn native_dialog(&self) -> NativeDialog<'_> {
+        self.dialogs.fetch_add(1, Ordering::SeqCst);
+        NativeDialog(self)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::PopupDismissGuard;
+
+    #[test]
+    fn native_picker_does_not_dismiss_the_popup_when_it_takes_focus() {
+        let guard = PopupDismissGuard::default();
+        let dialog = guard.native_dialog();
+        let pending = guard.token();
+        assert!(!guard.is_current(pending));
+        drop(dialog);
+        assert!(!guard.is_current(pending));
+        assert!(guard.is_current(guard.token()));
+    }
 
     #[test]
     fn tray_interaction_invalidates_a_pending_dismissal() {

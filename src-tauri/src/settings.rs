@@ -183,14 +183,69 @@ impl SettingsService {
     }
 
     fn activate_launch_accounts(&self) -> Result<(), StorageError> {
-        let identity = self
-            .registry
-            .cache_identity("codex")
-            .resolved_value()
-            .map(str::to_owned);
-        if let Some(identity) = identity {
-            self.activate_account("codex", "codex", &identity)?;
+        let catalog = self.registry.snapshot();
+        for provider in &catalog.catalog().providers {
+            let id = &provider.id;
+            if crate::providers::provider_family(id) != "codex" || catalog.covered_at_launch(id) {
+                continue;
+            }
+            if let Some(identity) = catalog.cache_identity(id).resolved_value() {
+                self.activate_account("codex", id, identity)?;
+            }
         }
+        Ok(())
+    }
+
+    pub(crate) fn apply_profile_change(
+        &self,
+        next_registry: ProviderRegistry,
+        id: &str,
+        identity: &str,
+        home: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let mut current = self.settings.write().map_err(|_| StorageError::Poisoned)?;
+        let mut active = self
+            .active_account_identities
+            .write()
+            .map_err(|_| StorageError::Poisoned)?;
+        let family = crate::providers::provider_family(id);
+        let records = self.storage.load_provider_account_records(family)?;
+        let (_, mut payload) = account_record(&records, family, identity);
+        let mut next = current.clone();
+        let mut detected = detected_provider_set(&next);
+        let mut retained = persisted_account_provider_ids(&self.storage)?;
+        if let Some(path) = home {
+            payload["profileHome"] = Value::String(path.to_owned());
+            detected.insert(id.to_owned());
+            if let Some(name) = account_custom_name(&payload) {
+                next.provider_names.insert(id.to_owned(), name);
+            }
+        } else {
+            if let Some(data) = payload.as_object_mut() {
+                data.remove("profileHome");
+            }
+            detected.remove(id);
+            retained.insert(id.to_owned());
+        }
+        normalize_with_persisted_accounts(&next_registry, &mut next, &detected, &retained);
+        let update = ProviderAccountUpdate {
+            provider_family: family.to_owned(),
+            identity_key: identity.to_owned(),
+            provider_id: id.to_owned(),
+            payload: serde_json::to_string(&payload)?,
+        };
+        self.storage
+            .save_account_changes(&next, &[update], home.is_none().then_some(id))?;
+        if home.is_some() {
+            active.insert(id.to_owned(), identity.to_owned());
+        } else {
+            active.remove(id);
+        }
+        self.registry.replace(next_registry);
+        *current = next;
+        self.account_revision.fetch_add(1, Ordering::SeqCst);
+        self.settings_revision.fetch_add(1, Ordering::SeqCst);
+        self.record_provider_credential_mutation();
         Ok(())
     }
 
@@ -567,7 +622,7 @@ impl SettingsService {
             .find(|provider| provider.id == provider_id)
             .ok_or_else(|| "Provider settings are unavailable.".to_owned())?;
         provider.expanded = false;
-        provider.metrics = default_provider(definition, provider.detected).metrics;
+        provider.metrics = default_provider(&definition, provider.detected).metrics;
         self.update_from_view(
             settings,
             expected_settings_revision,
@@ -619,7 +674,7 @@ impl SettingsService {
         default_settings(&self.registry, detected)
     }
 
-    pub fn catalog(&self) -> &ProviderCatalog {
+    pub fn catalog(&self) -> ProviderCatalog {
         self.registry.catalog()
     }
 
@@ -677,6 +732,7 @@ fn detected_provider_set(settings: &AppSettings) -> HashSet<String> {
 }
 
 pub fn default_settings(registry: &ProviderRegistry, detected: &HashSet<String>) -> AppSettings {
+    let registry = registry.snapshot();
     let catalog = registry.catalog();
     let mut settings = AppSettings {
         known_provider_ids: catalog
@@ -716,6 +772,7 @@ fn normalize_with_persisted_accounts(
     detected: &HashSet<String>,
     persisted_accounts: &HashSet<String>,
 ) {
+    let registry = registry.snapshot();
     let catalog = registry.catalog();
     let migrating_to_multi_provider = settings.schema_version < 3;
     settings.schema_version = 7;
@@ -789,7 +846,7 @@ fn normalize_with_persisted_accounts(
         let mut provider = default_provider(definition, is_detected);
         provider.enabled = !was_known && is_detected;
         settings.known_provider_ids.push(definition.id.clone());
-        if crate::providers::is_claude_account_provider_id(&provider.id) {
+        if crate::providers::is_account_provider_id(&provider.id) {
             let family = crate::providers::provider_family(&provider.id);
             let index = normalized
                 .iter()
@@ -846,7 +903,7 @@ fn account_record(
     (provider_id, Value::Object(Map::new()))
 }
 
-fn allocate_account_provider_id(
+pub(crate) fn allocate_account_provider_id(
     records: &[(String, String, String)],
     family: &str,
     identity: &str,

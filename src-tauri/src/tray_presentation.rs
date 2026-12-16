@@ -205,6 +205,7 @@ fn resolved_groups(
     settings: &AppSettings,
     registry: &ProviderRegistry,
 ) -> Vec<TrayGroup> {
+    let registry = registry.snapshot();
     settings
         .providers
         .iter()
@@ -620,7 +621,7 @@ mod tests {
         };
         let state = UsageViewState {
             providers: [("codex".into(), provider_state)].into_iter().collect(),
-            last_full_refresh_at: None,
+            ..Default::default()
         };
         let catalog = ProviderRegistry::from_definitions(vec![codex::definition()]).unwrap();
         let groups = resolved_groups(
@@ -694,6 +695,7 @@ mod tests {
             refreshed_at: Utc::now(),
         };
         let catalog = ProviderRegistry::from_definitions(vec![cursor::definition()]).unwrap();
+        let catalog = catalog.snapshot();
         let definition = catalog.metric("cursor.requests").unwrap();
 
         let left =
@@ -805,7 +807,7 @@ mod tests {
         };
         let catalog = ProviderRegistry::from_definitions(vec![codex::definition()]).unwrap();
         let metric = super::tray_metric(
-            catalog.metric("codex.credits").unwrap(),
+            catalog.snapshot().metric("codex.credits").unwrap(),
             &snapshot,
             crate::models::UsageDisplay::Left,
         )

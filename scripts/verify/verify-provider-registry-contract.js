@@ -71,9 +71,16 @@ if (/\.has_local_credentials\(\)/.test(compositionRoot)) {
 if (!/let mut providers\s*=\s*claude::runtimes\([^;]+\)\?;/.test(compositionRoot)) {
   throw new Error('Tauri setup must seed the provider registry with Claude account runtimes.');
 }
-const runtimeBlock = compositionRoot.match(/providers\.extend\(vec!\[([\s\S]*?)\]\);/)?.[1];
+const runtimeBlock = compositionRoot.match(
+  /let mut providers\s*=\s*claude::runtimes[^;]+;([\s\S]*?)ProviderRegistry::new\(providers\)/,
+)?.[1];
 if (!runtimeBlock) {
   throw new Error('Tauri setup does not expose the provider runtime list.');
+}
+if (
+  !/CodexProvider::new[^;]+;\s*providers\.extend\(codex_profiles\.saved\(\)\?\);/.test(runtimeBlock)
+) {
+  throw new Error('Saved profiles must follow the automatically detected Codex runtime.');
 }
 const runtimeOrder = [
   'ClaudeProvider',
