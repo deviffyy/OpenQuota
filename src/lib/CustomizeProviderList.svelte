@@ -92,6 +92,9 @@
   {/if}
   <div class="customize-list" role="list">
     {#each visible as provider (provider.id)}
+      {@const metricCount = provider.metrics.filter(
+        (metric) => !catalog.isSharedMetric(metric.id),
+      ).length}
       <div
         role="listitem"
         class:inactive={!provider.enabled}
@@ -125,9 +128,7 @@
         <button class="provider-list-main" type="button" onclick={() => onOpen(provider.id)}
           ><ProviderIcon providerId={provider.id} /><span
             ><b>{providerDisplayName(provider.id)}</b><small
-              >{accounts
-                ? connectionLabel(provider.id)
-                : `${provider.metrics.length} metrics`}</small
+              >{accounts ? connectionLabel(provider.id) : `${metricCount} metrics`}</small
             ></span
           ></button
         >

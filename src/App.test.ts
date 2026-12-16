@@ -168,6 +168,7 @@ describe('OpenQuota dashboard', () => {
     await openAccounts();
     await fireEvent.click(screen.getByRole('button', { name: /Add Codex account/ }));
     expect(await screen.findByRole('heading', { name: 'Codex — Work' })).toBeVisible();
+    expect(screen.getByText(/Local history is grouped/)).toBeVisible();
     await back();
     expect(screen.getByText('Connected profile')).toBeVisible();
     await back();
@@ -175,6 +176,10 @@ describe('OpenQuota dashboard', () => {
     expect(screen.getByText('Plus')).toBeVisible();
     expect(screen.getByText('Codex · Shared history')).toBeVisible();
     expect(screen.queryByText('Usage Trend')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByText('Options').closest('summary')!);
+    await fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
+    expect(screen.getAllByText('6 metrics')).toHaveLength(2);
+    await back();
     await openAccounts();
     await fireEvent.click(screen.getByRole('button', { name: 'Manage Codex — Work' }));
     await fireEvent.click(screen.getByText('Remove account…'));
@@ -187,6 +192,7 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByText('Codex — Work')).not.toBeInTheDocument();
     await back();
     expect(screen.getByText('Plus')).toBeVisible();
+    expect(screen.queryByText('Codex · Shared history')).not.toBeInTheDocument();
     expect(screen.queryByText('Business')).not.toBeInTheDocument();
   });
 
