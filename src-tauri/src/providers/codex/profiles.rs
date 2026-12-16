@@ -28,25 +28,48 @@ impl Profile {
     }
 
     pub fn login(&self, expected: Option<&str>) -> Result<CodexAuthState, CodexError> {
-        let auth = auth::load_from_path(&self.home.join("auth.json"))?;
-        if auth.identity_key().as_deref() != expected {
+        let auth = read_login(&self.home)?;
+        if expected.is_none() || auth.profile_key().as_deref() != expected {
             return Err(CodexError::ProfileChanged);
         }
         Ok(auth)
     }
 }
 
-pub(super) fn saved_home(payload: &str) -> Option<PathBuf> {
+fn read_login(home: &Path) -> Result<CodexAuthState, CodexError> {
+    let path = home.join("auth.json");
+    let file = path
+        .symlink_metadata()
+        .map_err(|_| CodexError::NotLoggedIn)?;
+    if !file.is_file() || file.len() > 1024 * 1024 {
+        return Err(CodexError::InvalidAuth);
+    }
+    auth::load_from_path(&path)
+}
+
+fn saved_home(payload: &str) -> Option<PathBuf> {
     let value: serde_json::Value = serde_json::from_str(payload).ok()?;
     let home = PathBuf::from(value.get("profileHome")?.as_str()?);
     home.is_absolute().then_some(home)
 }
 
-pub(super) fn linked(storage: &Storage, identity: &str) -> Result<bool, CodexError> {
+pub(super) fn connected(storage: &Storage) -> Result<Vec<(String, Profile)>, CodexError> {
     Ok(storage
         .load_provider_account_records("codex")?
-        .iter()
-        .any(|(key, _, data)| key == identity && saved_home(data).is_some()))
+        .into_iter()
+        .filter(|(_, id, _)| {
+            id.starts_with("codex@") && crate::providers::is_account_provider_id(id)
+        })
+        .filter_map(|(identity, id, data)| {
+            Some((
+                identity,
+                Profile {
+                    id,
+                    home: saved_home(&data)?,
+                },
+            ))
+        })
+        .collect())
 }
 
 pub(crate) struct CodexProfiles {
@@ -75,17 +98,9 @@ impl CodexProfiles {
     }
 
     pub fn saved(&self) -> Result<Vec<Arc<dyn UsageProvider>>, CodexError> {
-        Ok(self
-            .storage
-            .load_provider_account_records("codex")?
+        Ok(connected(&self.storage)?
             .into_iter()
-            .filter_map(|(identity, id, payload)| {
-                let home = saved_home(&payload)?;
-                if !id.starts_with("codex@") || !crate::providers::is_account_provider_id(&id) {
-                    return None;
-                }
-                Some(self.runtime(id, identity, home))
-            })
+            .map(|(identity, profile)| self.runtime(profile.id, identity, profile.home))
             .collect())
     }
 
@@ -98,9 +113,9 @@ impl CodexProfiles {
         home: &Path,
         primary: Option<&CodexAuthState>,
     ) -> Result<Arc<dyn UsageProvider>, String> {
-        let auth = auth::load_from_path(&home.join("auth.json"))
+        let auth = read_login(home)
             .map_err(|_| "Select a Codex home containing a ChatGPT login in auth.json.")?;
-        let identity = auth.member_key().ok_or(
+        let identity = auth.profile_key().ok_or(
             "Codex could not identify both the user and workspace. Sign in again with the CLI.",
         )?;
         if let Some(current) = primary {
@@ -190,6 +205,10 @@ mod tests {
         assert!(profiles.prepare_for(&home, None).is_err());
         login(&home, "owner", "personal");
         assert!(profiles.prepare_for(&home, Some(&main)).is_err());
+        let mut mismatched = main.document.clone();
+        mismatched["tokens"]["account_id"] = json!("different-workspace");
+        fs::write(home.join("auth.json"), mismatched.to_string()).unwrap();
+        assert!(profiles.prepare_for(&home, None).is_err());
         login(&home, "owner", "business");
         let work = profiles.prepare_for(&home, Some(&main)).unwrap();
         let definition = work.definition();
@@ -202,6 +221,11 @@ mod tests {
         let changed = work.refresh_for_service().err().unwrap();
         assert!(changed.discards_snapshot());
         assert_eq!(changed.kind(), ProviderErrorKind::Authentication);
+        let other = login(&home, "coworker", "business");
+        let mut mixed_tokens = other.document;
+        mixed_tokens["tokens"]["id_token"] = json!(login(&home, "owner", "business").access_token);
+        fs::write(home.join("auth.json"), mixed_tokens.to_string()).unwrap();
+        assert!(profiles.prepare_for(&home, None).is_err());
         fs::write(
             home.join("auth.json"),
             r#"{"tokens":{"account_id":"work","access_token":"unknown"}}"#,
@@ -211,6 +235,46 @@ mod tests {
         fs::write(home.join("auth.json"), r#"{"OPENAI_API_KEY":"test"}"#).unwrap();
         assert!(profiles.prepare_for(&home, None).is_err());
         assert!(profiles.saved().unwrap().is_empty());
+    }
+
+    #[test]
+    fn shared_history_only_scans_enabled_profiles_with_the_expected_login() {
+        let dir = tempdir().unwrap();
+        let profiles = profiles(dir.path());
+        let home = dir.path().join("Work account");
+        let login_a = login(&home, "alice", "workspace");
+        let login_b = login(&dir.path().join("second"), "bob", "workspace");
+        let profile = profiles.prepare_for(&home, Some(&login_b)).unwrap();
+        let id = profile.definition().id;
+        let metadata = json!({"profileHome": home});
+        profiles
+            .storage
+            .save_provider_account_record(
+                "codex",
+                &login_a.identity_key().unwrap(),
+                &id,
+                &metadata.to_string(),
+            )
+            .unwrap();
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        let event = json!({
+            "timestamp":chrono::Utc::now().to_rfc3339(), "type":"event_msg",
+            "payload":{"type":"token_count","model":"gpt-5.5","info":{
+                "last_token_usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}
+            }}
+        });
+        fs::write(home.join("sessions/rollout.jsonl"), event.to_string()).unwrap();
+        let tokens = |enabled: &[String]| {
+            profile
+                .shared_history(enabled)
+                .unwrap()
+                .last_30_days
+                .map_or(0, |period| period.tokens)
+        };
+        assert_eq!(tokens(&[]), 0);
+        assert_eq!(tokens(std::slice::from_ref(&id)), 110);
+        login(&home, "bob", "workspace");
+        assert_eq!(tokens(&[id]), 0);
     }
 
     #[test]
@@ -244,6 +308,24 @@ mod tests {
             (service, settings)
         };
         let (service, settings) = make_service(&profiles, &primary);
+        let mut original = settings.get();
+        let cli = original
+            .providers
+            .iter_mut()
+            .find(|p| p.id == "codex")
+            .unwrap();
+        cli.enabled = false;
+        cli.metrics[0].pinned = true;
+        original
+            .provider_names
+            .insert("codex".into(), "Personal".into());
+        settings
+            .update_from_view(
+                original,
+                settings.settings_revision(),
+                settings.account_revision(),
+            )
+            .unwrap();
         profiles.client = client(200);
         let runtime = profiles.prepare_for(&home, Some(&primary)).unwrap();
         let id = runtime.definition().id;
@@ -257,8 +339,12 @@ mod tests {
             )
             .unwrap();
         assert!(settings.enabled_provider_ids().contains(&id));
+        assert!(!settings
+            .enabled_provider_ids()
+            .iter()
+            .any(|id| id == "codex"));
         assert!(profiles.prepare_for(&home, None).is_err());
-        assert!(linked(&profiles.storage, &identity).unwrap());
+        assert_eq!(connected(&profiles.storage).unwrap()[0].0, identity);
         let mut preferences = settings.get();
         preferences
             .provider_names
@@ -293,6 +379,14 @@ mod tests {
         profiles.client = client(429);
         let (service, settings) = make_service(&profiles, &primary);
         assert!(!service.state().providers["codex"].covered);
+        assert_eq!(settings.get().provider_names["codex"], "Personal");
+        let restored = settings
+            .get()
+            .providers
+            .into_iter()
+            .find(|p| p.id == "codex")
+            .unwrap();
+        assert!(!restored.enabled && restored.metrics[0].pinned);
         assert_eq!(
             settings.active_account_identity("codex"),
             primary.identity_key()

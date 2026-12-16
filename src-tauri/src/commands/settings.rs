@@ -219,13 +219,7 @@ async fn save_app_settings_inner(
         .catalog()
         .profile_provider_ids
         .is_empty()
-        && previous.providers.iter().any(|p| {
-            p.enabled
-                && updated
-                    .providers
-                    .iter()
-                    .any(|next| next.id == p.id && !next.enabled)
-        })
+        && !newly_enabled_provider_ids(&updated, &previous).is_empty()
     {
         service.refresh_shared_usage().await;
         let _ = app.emit("usage-state", service.state());

@@ -83,8 +83,10 @@ pub async fn remove_codex_profile(
             .any(|id| id == "codex")
     {
         service.refresh("codex", true).await;
+        service.refresh_shared_usage().await;
+    } else {
+        service.refresh_family_history("codex").await;
     }
-    service.refresh_shared_usage().await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(get_bootstrap_state(app, service, settings))
 }

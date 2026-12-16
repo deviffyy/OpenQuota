@@ -117,15 +117,50 @@ impl CodexAuthState {
     /// A ChatGPT account ID can describe a workspace shared by multiple members.
     /// Never use a display name or an email to decide which member owns a login.
     pub(super) fn member_key(&self) -> Option<String> {
-        let workspace = self.account_identity()?;
-        let user = ["access_token", "id_token"].into_iter().find_map(|field| {
-            let claims = jwt_payload(self.document.get("tokens")?.get(field)?.as_str()?)?;
+        self.resolve_member(&self.account_identity()?, false)
+    }
+
+    /// A selected profile must identify the workspace sent with the usage
+    /// request. Don't bind an inferred or conflicting workspace to a card.
+    pub(super) fn profile_key(&self) -> Option<String> {
+        let workspace = nonempty_lowercase(self.account_id.as_deref()?)?;
+        self.resolve_member(&workspace, true)
+    }
+
+    fn resolve_member(&self, workspace: &str, require_consistency: bool) -> Option<String> {
+        let mut member = None;
+        for field in ["access_token", "id_token"] {
+            let Some(claims) = self.document["tokens"][field]
+                .as_str()
+                .and_then(jwt_payload)
+            else {
+                continue;
+            };
             let auth = claims.get("https://api.openai.com/auth").unwrap_or(&claims);
-            auth.get("chatgpt_user_id")
+            if require_consistency
+                && auth["chatgpt_account_id"]
+                    .as_str()
+                    .and_then(nonempty_lowercase)
+                    .is_some_and(|account| account != workspace)
+            {
+                return None;
+            }
+            if let Some(user) = auth
+                .get("chatgpt_user_id")
                 .or_else(|| auth.get("user_id"))
                 .and_then(Value::as_str)
                 .and_then(nonempty_lowercase)
-        })?;
+            {
+                if member.as_ref().is_some_and(|previous| previous != &user) {
+                    return None;
+                }
+                member = Some(user);
+                if !require_consistency {
+                    break;
+                }
+            }
+        }
+        let user = member?;
         Some(crate::hashing::sha256_hex(
             format!("{workspace}\0{user}").as_bytes(),
         ))

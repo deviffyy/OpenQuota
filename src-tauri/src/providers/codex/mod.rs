@@ -212,17 +212,22 @@ impl CodexProvider {
             "credential candidates loaded ({})",
             candidates.len()
         );
+        let connected = if self.profile.is_none() {
+            profiles::connected(&self.storage)?
+        } else {
+            Vec::new()
+        };
+        let single_account = self.profile.is_none() && connected.is_empty();
         let mut last_auth_error = None;
         for auth in candidates {
             let identity = auth.identity_key();
-            if self.profile.is_none() {
-                if let Some(key) = identity.as_deref() {
-                    if profiles::linked(&self.storage, key)? {
-                        return Err(CodexError::AlreadyLinked);
-                    }
-                }
+            if connected
+                .iter()
+                .any(|(key, _)| Some(key) == identity.as_ref())
+            {
+                return Err(CodexError::AlreadyLinked);
             }
-            match self.refresh_candidate(&auth, now, identity.as_deref()) {
+            match self.refresh_candidate(&auth, now, identity.as_deref(), single_account) {
                 Ok(snapshot) => return Ok((snapshot, identity)),
                 Err(error @ CodexError::TokenExpired) => last_auth_error = Some(error),
                 Err(error) => return Err(error),
@@ -252,6 +257,7 @@ impl CodexProvider {
         auth: &CodexAuthState,
         now: chrono::DateTime<Utc>,
         account_identity: Option<&str>,
+        single_account: bool,
     ) -> Result<ProviderSnapshot, CodexError> {
         let mut warnings = Vec::new();
 
@@ -269,9 +275,7 @@ impl CodexProvider {
         };
         let mapped = map_usage(&response, reset_credits.as_ref(), now)?;
         let id = self.profile.as_ref().map_or("codex", |p| p.id.as_str());
-        let usage = if self.profile.is_some() {
-            Default::default()
-        } else {
+        let usage = if single_account {
             scan_or_cached_usage(
                 &self.storage,
                 id,
@@ -282,8 +286,14 @@ impl CodexProvider {
                 || scan_local_usage(&self.storage, now, &self.pricing.current()),
                 &mut warnings,
             )
+        } else {
+            Default::default()
         };
-        Self::ensure_candidate_source_current(auth, account_identity)?;
+        if let Some(profile) = &self.profile {
+            profile.login(account_identity)?;
+        } else {
+            Self::ensure_candidate_source_current(auth, account_identity)?;
+        }
         Ok(ProviderSnapshot {
             provider_id: id.to_owned(),
             plan: mapped.plan,
@@ -365,13 +375,13 @@ impl crate::providers::UsageProvider for CodexProvider {
     }
 
     fn shared_history(&self, enabled: &[String]) -> Option<crate::models::UsageHistory> {
-        let homes = self
-            .storage
-            .load_provider_account_records("codex")
+        let homes = profiles::connected(&self.storage)
             .ok()?
             .into_iter()
-            .filter(|(_, id, _)| enabled.contains(id))
-            .filter_map(|(_, id, data)| Some((id, profiles::saved_home(&data)?)))
+            .filter(|(identity, profile)| {
+                enabled.contains(&profile.id) && profile.login(Some(identity)).is_ok()
+            })
+            .map(|(_, profile)| (profile.id, profile.home))
             .collect::<Vec<_>>();
         local_usage::scan_history(
             &self.storage,

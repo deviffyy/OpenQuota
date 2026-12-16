@@ -164,6 +164,15 @@ impl ProviderService {
         let mut providers = catalog.runtimes();
         let mut initial = None;
         let home = if let Some((runtime, path, reading)) = connection {
+            if settings
+                .active_account_identity(provider_family(id))
+                .as_deref()
+                == Some(identity)
+            {
+                return Err(
+                    "This account is still on the automatic card. Refresh it first.".into(),
+                );
+            }
             if catalog.runtime(id).is_some()
                 || runtime.definition().id != id
                 || runtime.account_identity() != Some(identity)
@@ -182,7 +191,8 @@ impl ProviderService {
             Some(path)
         } else {
             let runtime = catalog.runtime(id).ok_or("Unknown account.")?;
-            if !crate::providers::is_account_provider_id(id)
+            if !runtime.is_connected_profile()
+                || !crate::providers::is_account_provider_id(id)
                 || runtime.account_identity() != Some(identity)
             {
                 return Err("Account changed. Try again.".into());
@@ -238,35 +248,55 @@ impl ProviderService {
     // Local logs can predate a login. Read each connected family once per batch
     // and keep this data out of account snapshots, tray pins and notifications.
     pub(crate) async fn refresh_shared_usage(&self) {
-        let _guard = self.history_scan.lock().await;
         let catalog = self.registry.snapshot();
-        let profiles = &catalog.catalog().profile_provider_ids;
-        if profiles.is_empty() {
-            return;
-        }
-        let Some(settings) = &self.settings else {
-            return;
-        };
-        let enabled = settings.enabled_provider_ids();
-        let mut histories = BTreeMap::new();
-        for family in profiles
+        for family in catalog
+            .catalog()
+            .profile_provider_ids
             .iter()
             .map(|id| provider_family(id))
             .collect::<BTreeSet<_>>()
         {
-            if !enabled.iter().any(|id| provider_family(id) == family) {
-                continue;
-            }
-            if let Some(runtime) = catalog.runtime(family) {
-                let ids = enabled.clone();
-                if let Ok(Some(history)) =
-                    tauri::async_runtime::spawn_blocking(move || runtime.shared_history(&ids)).await
-                {
-                    histories.insert(family.to_owned(), history);
-                }
-            }
+            self.refresh_family_history(family).await;
         }
-        *self.shared_usage.write().unwrap_or_else(|e| e.into_inner()) = histories;
+    }
+
+    pub(crate) async fn refresh_family_history(&self, family: &str) {
+        let _guard = self.history_scan.lock().await;
+        let catalog = self.registry.snapshot();
+        let (Some(settings), Some(runtime)) = (&self.settings, catalog.runtime(family)) else {
+            return;
+        };
+        let enabled = settings.enabled_provider_ids();
+        if !enabled.iter().any(|id| provider_family(id) == family) {
+            self.shared_usage
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(family);
+            return;
+        }
+        let Ok(Some(history)) =
+            tauri::async_runtime::spawn_blocking(move || runtime.shared_history(&enabled)).await
+        else {
+            return;
+        };
+        if catalog
+            .catalog()
+            .profile_provider_ids
+            .iter()
+            .any(|id| provider_family(id) == family)
+        {
+            self.shared_usage
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(family.to_owned(), history);
+        } else {
+            // Removing the final profile restores local metrics without an extra quota request.
+            self.update_state(family, |state| {
+                if let Some(snapshot) = &mut state.snapshot {
+                    snapshot.usage = history;
+                }
+            });
+        }
     }
 
     pub fn state(&self) -> UsageViewState {
@@ -1010,6 +1040,14 @@ mod tests {
     }
 
     impl UsageProvider for GatedProvider {
+        fn is_connected_profile(&self) -> bool {
+            crate::providers::is_account_provider_id(self.id)
+        }
+
+        fn account_identity(&self) -> Option<&str> {
+            self.is_connected_profile().then_some("work")
+        }
+
         fn definition(&self) -> ProviderDefinition {
             test_definition(self.id)
         }
@@ -1235,6 +1273,74 @@ mod tests {
         let old_service = ProviderService::new(registry, storage);
         let old = old_service.state();
         assert!(old.providers.get("cached").unwrap().stale);
+    }
+
+    #[test]
+    fn removing_and_reconnecting_during_refresh_discards_the_old_result() {
+        let directory = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&directory.path().join("db")).unwrap());
+        let main = Arc::new(AccountSwitchProvider {
+            identity: "personal".into(),
+        });
+        let registry = Arc::new(ProviderRegistry::new(vec![main]).unwrap());
+        let (settings, _) =
+            SettingsService::new_deferred(storage.clone(), registry.clone()).unwrap();
+        let service = Arc::new(ProviderService::new_with_settings(
+            registry,
+            storage.clone(),
+            Arc::new(settings),
+        ));
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let id = "codex@aaaaaaaa";
+        let connect = |plan: &str| {
+            let runtime = Arc::new(GatedProvider {
+                id,
+                joins_active_refresh: false,
+                calls: calls.clone(),
+                active: Default::default(),
+                maximum: Default::default(),
+                gate: gate.clone(),
+            });
+            let mut snapshot = test_snapshot(id);
+            snapshot.plan = Some(plan.to_owned());
+            let reading = ProviderRefresh {
+                snapshot,
+                source: SnapshotSource::Live,
+                cache_identity: Some("work".into()),
+                account: None,
+            };
+            service
+                .change_profile(
+                    id,
+                    "work",
+                    Some((runtime, directory.path().to_str().unwrap(), reading)),
+                )
+                .unwrap();
+        };
+        connect("first");
+        let previous = service.refresh_flights.lock().unwrap()[id].clone();
+        let worker = service.clone();
+        let refresh = tauri::async_runtime::spawn(async move { worker.refresh(id, true).await });
+        wait_until("refresh did not start", || {
+            calls.load(Ordering::SeqCst) == 1
+        });
+        service.change_profile(id, "work", None).unwrap();
+        connect("second");
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        tauri::async_runtime::block_on(refresh).unwrap();
+        wait_until("old worker did not drain", || {
+            Arc::strong_count(&previous) == 1
+        });
+        let current = service.provider_state(id);
+        assert_eq!(current.snapshot.unwrap().plan.as_deref(), Some("second"));
+        assert!(!current.refreshing);
+        let cached = storage
+            .load_snapshot_for_identity(id, crate::providers::CacheIdentity::Resolved("work"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.plan.as_deref(), Some("second"));
     }
 
     #[test]
