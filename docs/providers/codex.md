@@ -27,21 +27,28 @@ Codex usage recorded by pi can also be included. OpenQuota does not upload these
 
 ## Track a second account
 
-OpenQuota follows the CLI login automatically. To keep a personal account and a work account
-visible together, use a separate Codex home for each login.
+OpenQuota follows your usual CLI login automatically. To track a personal and a work account
+together, install the latest Codex CLI and keep your system keyring unlocked.
 
-1. Sign in with ChatGPT using the Codex CLI in the second home. Keep your usual CLI home unchanged.
-2. Open **Options → Accounts → Add Codex account** and select the second home folder. It must
-   contain a regular `auth.json` file that identifies the user and workspace.
-3. Give the new card a name and choose its metrics and pins. Use the toggle to hide a card.
+1. Open **Options → Accounts → Add Codex account**.
+2. Sign in with ChatGPT in your browser and select the other account or workspace.
+3. Return to OpenQuota to name the new card and choose its metrics and pins.
+
+Codex handles sign-in and renewal in a separate home with keyring storage. Your usual CLI
+login stays in place. **Cancel sign-in** stops a pending request. If a session expires,
+open its card in **Accounts** and choose **Sign in again** with the same account and workspace.
+
+If you already use another Codex home, choose **Use an existing profile folder** instead.
+Select the folder containing its `auth.json`. This connection reads the file on refresh.
+Renew that login with the CLI in the same folder.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/codex-accounts-dark.png">
   <img src="../../assets/codex-accounts.png" width="320" alt="Accounts showing an auto-detected Personal account and a connected Work profile">
 </picture>
 
-OpenQuota checks the quota before adding a profile. It saves the folder location locally and reads
-credentials from that folder on refresh. It never copies the login into its own database. If your
+OpenQuota checks the user, workspace and quota before adding a profile. It saves the folder
+reference locally and keeps login tokens out of its database. If your
 CLI switches to the same account, the connected card keeps its name and pins and appears only once.
 Reset credits on connected cards are read-only.
 
@@ -49,14 +56,18 @@ While a profile is connected, **Total Spend** groups local estimates under **Cod
 Logs can span several logins, so the individual cards show subscription limits and credits. Removing
 the last profile restores the usual history metrics.
 
-To disconnect a profile, open it in **Accounts** and choose **Remove account**. This clears its
-connection and cached usage in OpenQuota. The CLI stays signed in and the files stay in place.
+To disconnect a profile, open it in **Accounts** and choose **Remove account**. OpenQuota clears
+its cached usage. For browser sign-ins, it asks Codex to sign out and removes the private home.
+Your usual CLI login and folders you selected yourself stay in place.
 
 ## Troubleshooting
 
 - **Not logged in** — run `codex`, sign in with ChatGPT, then refresh OpenQuota.
 - **Subscription usage unavailable** — replace an API-key-only login with a ChatGPT login.
-- **Session expired or revoked** — sign in again with `codex`.
+- **Browser sign-in unavailable** — check that OpenQuota can find a recent Codex CLI and that
+  your system keyring is available. You can also connect an existing profile folder.
+- **Session expired or revoked** — use **Sign in again** for browser connections or renew the
+  affected CLI login with `codex`.
 - **Profile changed** — sign back in to the original account in that folder, or remove the
   connection and add the folder again for the new account.
 - **No local history** — check the active Codex data directory and the value of `CODEX_HOME`.
