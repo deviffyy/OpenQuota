@@ -79,6 +79,8 @@ pub struct ProviderRefresh {
     pub snapshot: ProviderSnapshot,
     pub source: crate::models::SnapshotSource,
     pub cache_identity: Option<String>,
+    /// Display hint for the current session. Never use it to identify a cache entry.
+    pub account_label: Option<String>,
     pub account: Option<AccountRefresh>,
 }
 
@@ -156,6 +158,7 @@ pub trait UsageProvider: Send + Sync {
             snapshot,
             source: crate::models::SnapshotSource::Live,
             cache_identity: self.cache_identity().resolved_value().map(str::to_owned),
+            account_label: None,
             account: None,
         })
     }

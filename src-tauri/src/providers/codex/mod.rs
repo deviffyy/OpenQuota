@@ -209,19 +209,18 @@ impl CodexProvider {
     }
 
     pub fn refresh(&self) -> Result<ProviderSnapshot, CodexError> {
-        self.refresh_with_identity().map(|(snapshot, _)| snapshot)
+        self.refresh_with_identity().map(|refresh| refresh.snapshot)
     }
 
-    fn refresh_with_identity(&self) -> Result<(ProviderSnapshot, Option<String>), CodexError> {
+    fn refresh_with_identity(&self) -> Result<crate::providers::ProviderRefresh, CodexError> {
         if let Some(profile) = self.profile.as_ref().filter(|p| p.browser) {
             let identity = self
                 .account_identity
                 .as_deref()
                 .ok_or(CodexError::UnverifiedAccount)?;
-            let mut snapshot =
+            let reading =
                 tauri::async_runtime::block_on(browser::refresh(&profile.home, identity))?;
-            snapshot.provider_id.clone_from(&profile.id);
-            return Ok((snapshot, self.account_identity.clone()));
+            return Ok(reading.into_refresh(&profile.id));
         }
         let now = Utc::now();
         let candidates = match &self.profile {
@@ -249,7 +248,21 @@ impl CodexProvider {
                 return Err(CodexError::AlreadyLinked);
             }
             match self.refresh_candidate(&auth, now, identity.as_deref(), single_account) {
-                Ok(snapshot) => return Ok((snapshot, identity)),
+                Ok(snapshot) => {
+                    return Ok(crate::providers::ProviderRefresh {
+                        snapshot,
+                        source: crate::models::SnapshotSource::Live,
+                        cache_identity: identity.clone(),
+                        account_label: auth.account_label(),
+                        account: identity.filter(|_| self.profile.is_none()).map(|identity| {
+                            crate::providers::AccountRefresh {
+                                family: "codex",
+                                provider_id: "codex",
+                                identity,
+                            }
+                        }),
+                    })
+                }
                 Err(error @ CodexError::TokenExpired) => last_auth_error = Some(error),
                 Err(error) => return Err(error),
             }
@@ -438,19 +451,7 @@ impl crate::providers::UsageProvider for CodexProvider {
     fn refresh_for_service(
         &self,
     ) -> Result<crate::providers::ProviderRefresh, crate::providers::ProviderError> {
-        let (snapshot, identity) = self.refresh_with_identity().map_err(provider_error)?;
-        Ok(crate::providers::ProviderRefresh {
-            snapshot,
-            source: crate::models::SnapshotSource::Live,
-            cache_identity: identity.clone(),
-            account: identity.filter(|_| self.profile.is_none()).map(|identity| {
-                crate::providers::AccountRefresh {
-                    family: "codex",
-                    provider_id: "codex",
-                    identity,
-                }
-            }),
-        })
+        self.refresh_with_identity().map_err(provider_error)
     }
 }
 

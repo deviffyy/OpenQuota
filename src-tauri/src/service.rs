@@ -944,6 +944,7 @@ fn merge_refresh_result(
                 && (!refresh.snapshot.quotas.is_empty()
                     || !refresh.snapshot.value_metrics.is_empty());
             state.snapshot = Some(refresh.snapshot);
+            state.account_label = refresh.account_label;
             state.source = refresh.source;
             state.error = None;
             state.error_kind = None;
@@ -951,6 +952,7 @@ fn merge_refresh_result(
         Err(error) => {
             if error.discards_snapshot() {
                 state.snapshot = None;
+                state.account_label = None;
                 state.source = SnapshotSource::None;
                 state.stale = false;
             }
@@ -1170,6 +1172,7 @@ mod tests {
                 snapshot: test_snapshot("codex"),
                 source: SnapshotSource::Live,
                 cache_identity: Some(self.identity.clone()),
+                account_label: None,
                 account: Some(AccountRefresh {
                     family: "codex",
                     provider_id: "codex",
@@ -1263,6 +1266,7 @@ mod tests {
         };
         let mut state = ProviderViewState {
             snapshot: Some(snapshot.clone()),
+            account_label: Some("test@example.invalid".into()),
             ..ProviderViewState::default()
         };
         merge_refresh_result(
@@ -1273,6 +1277,15 @@ mod tests {
         assert!(!state.stale);
         assert_eq!(state.error.as_deref(), Some("offline"));
         assert_eq!(state.error_kind, Some(ProviderErrorKind::Network));
+        assert!(state.account_label.is_some());
+        merge_refresh_result(
+            &mut state,
+            Err(
+                ProviderError::new(ProviderErrorKind::Authentication, "changed account")
+                    .without_snapshot(),
+            ),
+        );
+        assert!(state.account_label.is_none());
     }
 
     #[test]
@@ -1336,6 +1349,7 @@ mod tests {
                 snapshot,
                 source: SnapshotSource::Live,
                 cache_identity: Some("work".into()),
+                account_label: None,
                 account: None,
             };
             service
@@ -1353,6 +1367,7 @@ mod tests {
                 snapshot: test_snapshot("codex"),
                 source: SnapshotSource::Live,
                 cache_identity: Some("work".into()),
+                account_label: Some("work@example.invalid".into()),
                 account: Some(AccountRefresh {
                     family: "codex",
                     provider_id: "codex",
@@ -1361,6 +1376,7 @@ mod tests {
             }),
         );
         assert!(late_automatic.covered && late_automatic.snapshot.is_none());
+        assert!(late_automatic.account_label.is_none());
         let previous = service.refresh_flights.lock().unwrap()[id].clone();
         let worker = service.clone();
         let refresh = tauri::async_runtime::spawn(async move { worker.refresh(id, true).await });

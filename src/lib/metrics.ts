@@ -4,6 +4,7 @@ import type {
   ProviderCatalog,
   ProviderDefinition,
   ProviderSnapshot,
+  UsageViewState,
 } from './types';
 
 export class ProviderCatalogIndex {
@@ -67,11 +68,41 @@ export class ProviderCatalogIndex {
   displayName(id: string, providerNames?: Record<string, string>) {
     if (id.endsWith('@shared')) {
       const family = providerFamily(id);
-      return `${this.provider(family)?.displayName ?? family} · Shared history`;
+      return this.provider(family)?.displayName ?? family;
     }
     const customName = providerNames?.[id]?.trim();
     if (customName) return customName;
     return this.provider(id)?.displayName ?? id;
+  }
+
+  // Session labels are for the local UI. Share cards use displayName directly.
+  accountTitle(id: string, view: UsageViewState, names?: Record<string, string>) {
+    const family = providerFamily(id);
+    const state = view.providers[id];
+    const plan = state?.snapshot?.plan ?? null;
+    const email = state?.accountLabel?.trim();
+    if (names?.[id]?.trim() || !email || !this.sharedFamilies.has(family)) {
+      return { name: this.displayName(id, names), plan };
+    }
+    const base = this.displayName(family);
+    const matches = this.providers.filter(
+      ({ id: key }) =>
+        providerFamily(key) === family &&
+        !view.providers[key]?.covered &&
+        view.providers[key]?.accountLabel?.trim().toLowerCase() === email.toLowerCase(),
+    );
+    if (matches.length < 2) return { name: `${base} · ${email}`, plan };
+
+    // Personal and work logins can share an email. Show the plan once, up
+    // front, so the distinction survives truncation in the narrow panel.
+    if (
+      plan &&
+      !matches.some(({ id: key }) => key !== id && view.providers[key]?.snapshot?.plan === plan)
+    ) {
+      return { name: `${base} ${plan} · ${email}`, plan: null };
+    }
+    const position = matches.findIndex((provider) => provider.id === id) + 1;
+    return { name: `${base} Account ${position} · ${email}`, plan };
   }
 
   supportsSpend(id: string) {

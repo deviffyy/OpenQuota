@@ -208,6 +208,7 @@ describe('pointer reorder integrations', () => {
     const onReorderEnd = vi.fn();
     render(CustomizeProviderList, {
       settings,
+      viewState: { providers: {} },
       catalog: providerCatalogIndex,
       onOpen: vi.fn(),
       onChange,
@@ -235,6 +236,7 @@ describe('pointer reorder integrations', () => {
     const onReorderEnd = vi.fn();
     render(CustomizeProviderList, {
       settings,
+      viewState: { providers: {} },
       catalog: providerCatalogIndex,
       onOpen: vi.fn(),
       onChange,

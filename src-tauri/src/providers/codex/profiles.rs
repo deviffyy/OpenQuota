@@ -20,7 +20,7 @@ impl Profile {
     pub fn definition(&self) -> ProviderDefinition {
         let mut definition = super::definition();
         definition.id.clone_from(&self.id);
-        definition.display_name = format!("Codex — {}", self.id.trim_start_matches("codex@"));
+        definition.display_name = "Codex Account".into();
         definition.fallback_enabled = false;
         for metric in &mut definition.metrics {
             metric.id = metric.id.replacen("codex.", &format!("{}.", self.id), 1);
@@ -335,6 +335,7 @@ mod tests {
         let work = profiles.prepare_for(&home, Some(&main)).unwrap();
         let definition = work.definition();
         assert!(definition.id.starts_with("codex@"));
+        assert_eq!(definition.display_name, "Codex Account");
         assert!(definition
             .metrics
             .iter()
@@ -450,27 +451,20 @@ mod tests {
         profiles.client = client(200);
         let profile = profiles.prepare_for(&home, Some(&primary)).unwrap();
         let id = profile.definition().id;
-        let mut data = browser::Reading {
+        let snapshot = profile.refresh().unwrap();
+        let reading = || browser::Reading {
+            account_label: Some("work@example.invalid".into()),
             identity: identity.clone(),
             workspace_key: work.workspace_key().unwrap(),
-            snapshot: profile.refresh().unwrap(),
+            snapshot: snapshot.clone(),
         };
         let (service, settings) = make_service(&profiles, &primary);
-        let commit = |runtime, name: &str, snapshot| {
+        let commit = |runtime, name: &str, data: browser::Reading| {
             service
                 .change_profile(
                     &id,
                     &identity,
-                    Some((
-                        runtime,
-                        name,
-                        crate::providers::ProviderRefresh {
-                            snapshot,
-                            source: crate::models::SnapshotSource::Live,
-                            cache_identity: Some(identity.clone()),
-                            account: None,
-                        },
-                    )),
+                    Some((runtime, name, data.into_refresh(&id))),
                 )
                 .unwrap();
         };
@@ -483,7 +477,18 @@ mod tests {
                 name: first.into(),
             },
         );
-        commit(runtime, first, data.snapshot.clone());
+        commit(runtime, first, reading());
+        assert_eq!(
+            service.state().providers[&id].account_label.as_deref(),
+            Some("work@example.invalid")
+        );
+        assert!(!settings.get().provider_names.contains_key(&id));
+        assert!(profiles
+            .storage
+            .load_provider_account_records("codex")
+            .unwrap()
+            .iter()
+            .all(|(_, _, data)| !data.contains("@example.invalid")));
         assert!(profiles.prepare_for(&home, Some(&primary)).is_err());
         let mut prefs = settings.get();
         prefs.provider_names.insert(id.clone(), "Work".into());
@@ -501,6 +506,7 @@ mod tests {
                 settings.account_revision(),
             )
             .unwrap();
+        let mut data = reading();
         data.identity = auth::member_key_for("work", "coworker");
         assert!(profiles.prepare_browser(&data, second, Some(&id)).is_err());
         assert_eq!(
@@ -509,7 +515,7 @@ mod tests {
         );
         data.identity.clone_from(&identity);
         let runtime = profiles.prepare_browser(&data, second, Some(&id)).unwrap();
-        commit(runtime, second, data.snapshot);
+        commit(runtime, second, data);
         assert_eq!(
             settings.catalog().browser_profile_ids,
             std::slice::from_ref(&id)
@@ -568,6 +574,10 @@ mod tests {
         let id = runtime.definition().id;
         let reading = runtime.refresh_for_service().unwrap();
         assert_eq!(reading.snapshot.quotas[0].used_percent, 19.0);
+        assert_eq!(
+            reading.account_label.as_deref(),
+            Some("same@example.invalid")
+        );
         service
             .change_profile(
                 &id,

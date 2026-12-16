@@ -13,6 +13,7 @@
   interface Props {
     settings: AppSettings;
     providerId: string;
+    suggestedName?: string;
     catalog: ProviderCatalogIndex;
     renamableProviderIds: string[];
     onChange: (settings: AppSettings) => void;
@@ -27,6 +28,7 @@
   let {
     settings,
     providerId,
+    suggestedName,
     catalog,
     renamableProviderIds,
     onChange,
@@ -39,7 +41,8 @@
     reducedMotion,
   }: Props = $props();
   const metricDefinition = (id: string) => catalog.metric(id);
-  const providerDisplayName = (id: string) => catalog.displayName(id, settings.providerNames);
+  const defaultName = $derived(suggestedName ?? catalog.displayName(providerId));
+  const displayName = $derived(settings.providerNames[providerId]?.trim() || defaultName);
   let message = $state('');
   let messageKind = $state<'success' | 'denied'>('success');
   let messageTimer: ReturnType<typeof setTimeout> | undefined;
@@ -124,12 +127,9 @@
 </script>
 
 {#if provider}
-  <section
-    class="screen customize-detail"
-    aria-label={`Customize ${providerDisplayName(provider.id)}`}
-  >
+  <section class="screen customize-detail" aria-label={`Customize ${displayName}`}>
     {#if canRenameProvider(provider.id, renamableProviderIds)}
-      <ProviderNameSection {settings} {provider} {catalog} onChange={onNameChange} />
+      <ProviderNameSection {settings} {provider} {defaultName} onChange={onNameChange} />
     {/if}
     {#if onRemove}
       <div class="profile-connection">
@@ -245,10 +245,7 @@
         </div>
       </div>
     {/each}
-    <ProviderApiKeySection
-      providerId={provider.id}
-      providerName={providerDisplayName(provider.id)}
-    />
+    <ProviderApiKeySection providerId={provider.id} providerName={displayName} />
     {#if message}
       <div class:denied={messageKind === 'denied'} class="customization-pill" role="status">
         <Icon

@@ -109,6 +109,7 @@ export type ProviderErrorKind =
   | 'internal';
 
 export interface ProviderViewState {
+  accountLabel?: string | null;
   covered?: boolean;
   snapshot: ProviderSnapshot | null;
   source: 'none' | 'cache' | 'live';

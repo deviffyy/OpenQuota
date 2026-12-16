@@ -108,7 +108,7 @@
       (!settingsState.trayAvailable || settingsState.settings.windowMode === 'floating'),
   );
   const providerDisplayName = (id: string) =>
-    catalog.displayName(id, settingsState?.settings.providerNames);
+    catalog.accountTitle(id, viewState, settingsState?.settings.providerNames).name;
   const updates = new UpdateController();
   let resizeEdge = $state<PanelResizeEdge>(platform === 'windows' ? 'top' : 'bottom');
   const renderedResizeEdge = $derived(floatingWindow ? 'bottom' : resizeEdge);
@@ -466,12 +466,16 @@
   async function shareProvider(providerId: string) {
     const current = settingsState;
     if (!current) return;
-    const card = document.querySelector<HTMLElement>(`[data-provider-id="${providerId}"]`);
+    const card = document.querySelector<HTMLElement>(
+      `[data-provider-id="${providerId}"] .provider-card`,
+    );
     if (!card) return;
     const provider = viewState.providers[providerId]?.snapshot;
     const layout = current.settings.providers.find((item) => item.id === providerId);
     if (!provider || !layout) return;
-    const snapshot = [providerDisplayName(providerId), card.innerText.trim()].join('\n');
+    // Keep the sign-in email out of both the image and the text fallback.
+    const shareName = catalog.displayName(providerId, current.settings.providerNames);
+    const snapshot = [shareName, provider.plan, card.innerText.trim()].filter(Boolean).join('\n');
     try {
       const rows = buildProviderShareRows(catalog, provider, layout, current.settings, now);
       const canvas = renderProviderShareCard(catalog, {
@@ -856,7 +860,7 @@
         <button type="button" onclick={back} aria-label="Back" data-tooltip="Back">
           <Icon name="back" size={16} strokeWidth={2.2} />
         </button>
-        <h1>{topBarTitle()}</h1>
+        <h1 title={topBarTitle()}>{topBarTitle()}</h1>
         {#if screen === 'customize'}
           <button
             class="text-button"
@@ -945,10 +949,10 @@
               />
             {:else if screen === 'customize' || screen === 'accounts'}
               <CustomizeProviderList
+                {viewState}
                 accounts={screen === 'accounts'
                   ? {
                       ids: settingsState.renamableProviderIds,
-                      usage: viewState,
                       add: () => void changeAccount('browser'),
                       folder: () => void changeAccount('folder'),
                       cancel: cancelSignIn,
@@ -967,6 +971,7 @@
               />
             {:else if screen.startsWith('provider:')}
               <CustomizeProviderDetail
+                suggestedName={catalog.accountTitle(screen.slice(9), viewState).name}
                 onReconnect={catalog.isBrowserProfile(screen.slice(9))
                   ? () => void changeAccount('browser', screen.slice(9))
                   : undefined}
@@ -1073,7 +1078,10 @@
                   <div>
                     {#if shareMenuOpen}
                       {#each settingsState.settings.providers.filter((provider) => provider.enabled && catalog.provider(provider.id)) as provider (provider.id)}
-                        <button type="button" onclick={() => shareProvider(provider.id)}
+                        <button
+                          type="button"
+                          title={providerDisplayName(provider.id)}
+                          onclick={() => shareProvider(provider.id)}
                           >{providerDisplayName(provider.id)}</button
                         >
                       {/each}
@@ -1429,6 +1437,10 @@
 
     .screen-header h1 {
       margin: 0;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       font-size: 14px;
       text-align: center;
     }
@@ -1751,6 +1763,9 @@
 
     .share-menu button {
       width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       min-height: 30px;
       padding: 7px 9px;
       border: 0;

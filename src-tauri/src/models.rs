@@ -230,6 +230,8 @@ pub enum ProviderErrorKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderViewState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
     #[serde(default)]
     pub covered: bool,
     pub snapshot: Option<ProviderSnapshot>,
@@ -244,6 +246,7 @@ pub struct ProviderViewState {
 impl Default for ProviderViewState {
     fn default() -> Self {
         Self {
+            account_label: None,
             covered: false,
             snapshot: None,
             source: SnapshotSource::None,

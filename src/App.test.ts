@@ -122,17 +122,20 @@ describe('OpenQuota dashboard', () => {
       const id = 'codex@1234abcd';
       const extra = structuredClone(providerCatalog.providers.find((p) => p.id === 'codex')!);
       extra.id = id;
-      extra.displayName = 'Codex — Work';
+      extra.displayName = 'Codex Account';
+      const email = 'work@example.invalid';
+      const label = source === 'browser' ? `Codex · ${email}` : 'Work';
       for (const metric of extra.metrics) metric.id = metric.id.replace('codex.', `${id}.`);
       const saved = structuredClone(settingsState);
       const layout = structuredClone(saved.settings.providers.find((p) => p.id === 'codex')!);
       layout.id = id;
       for (const metric of layout.metrics) metric.id = metric.id.replace('codex.', `${id}.`);
       saved.settings.providers.push(layout);
+      if (source === 'folder') saved.settings.providerNames[id] = 'Work';
       saved.renamableProviderIds.push(id);
       saved.settingsRevision++;
       saved.accountRevision++;
-      const state = structuredClone(codexState);
+      const state = { ...structuredClone(codexState), accountLabel: email };
       state.snapshot!.providerId = id;
       state.snapshot!.plan = 'Business';
       mockInvoke((command, args) => {
@@ -140,7 +143,11 @@ describe('OpenQuota dashboard', () => {
           return Promise.resolve({
             settings: saved,
             usage: {
-              providers: { ...liveState.providers, [id]: state },
+              providers: {
+                ...liveState.providers,
+                codex: { ...codexState, accountLabel: 'me@example.invalid' },
+                [id]: state,
+              },
               sharedUsage: { codex: state.snapshot!.usage },
             },
             catalog: {
@@ -174,7 +181,8 @@ describe('OpenQuota dashboard', () => {
           name: source === 'browser' ? /Add Codex account/ : /Use an existing profile folder/,
         }),
       );
-      expect(await screen.findByRole('heading', { name: 'Codex — Work' })).toBeVisible();
+      expect(await screen.findByRole('heading', { name: label })).toBeVisible();
+      expect(screen.getByPlaceholderText('Codex · work@example.invalid')).toBeVisible();
       expect(screen.getByText(/Local history is grouped/)).toBeVisible();
       if (source === 'browser') {
         expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', { providerId: null });
@@ -188,14 +196,22 @@ describe('OpenQuota dashboard', () => {
       await back();
       expect(await screen.findByText('Business')).toBeVisible();
       expect(screen.getByText('Plus')).toBeVisible();
-      expect(screen.getByText('Codex · Shared history')).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Codex · me@example.invalid' })).toBeVisible();
+      expect(screen.getByRole('heading', { name: label })).toBeVisible();
+      const spend = within(screen.getByRole('region', { name: 'Total Spend' }));
+      expect(spend.getByText('Codex')).toBeVisible();
+      expect(spend.queryByText(/Shared history|@example/)).not.toBeInTheDocument();
+      expect(spend.getByRole('img', { name: /Codex totals use local logs/ })).toHaveAttribute(
+        'data-tooltip',
+        expect.stringContaining('multiple accounts'),
+      );
       expect(screen.queryByText('Usage Trend')).not.toBeInTheDocument();
       await fireEvent.click(screen.getByText('Options').closest('summary')!);
       await fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
       expect(screen.getAllByText('6 metrics')).toHaveLength(2);
       await back();
       await openAccounts();
-      await fireEvent.click(screen.getByRole('button', { name: 'Manage Codex — Work' }));
+      await fireEvent.click(screen.getByRole('button', { name: `Manage ${label}` }));
       await fireEvent.click(screen.getByText('Remove account…'));
       await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
@@ -203,10 +219,13 @@ describe('OpenQuota dashboard', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
       await waitFor(() => expect(screen.getByRole('heading', { name: 'Accounts' })).toBeVisible());
       expect(mocks.invoke).toHaveBeenCalledWith('remove_codex_profile', { providerId: id });
-      expect(screen.queryByText('Codex — Work')).not.toBeInTheDocument();
+      expect(screen.queryByText(label)).not.toBeInTheDocument();
       await back();
       expect(screen.getByText('Plus')).toBeVisible();
-      expect(screen.queryByText('Codex · Shared history')).not.toBeInTheDocument();
+      expect(screen.queryByText(/@example.invalid/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('img', { name: /Codex totals use local logs/ }),
+      ).not.toBeInTheDocument();
       expect(screen.queryByText('Business')).not.toBeInTheDocument();
     },
   );

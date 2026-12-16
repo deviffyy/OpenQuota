@@ -86,6 +86,17 @@ impl CodexAuthState {
             .find(|state| state.account_identity().is_some())
     }
 
+    pub(super) fn account_label(&self) -> Option<String> {
+        ["id_token", "access_token"]
+            .into_iter()
+            .find_map(|field| {
+                let claims = jwt_payload(self.document["tokens"][field].as_str()?)?;
+                display_email(&claims["email"])
+                    .or_else(|| display_email(&claims["https://api.openai.com/profile"]["email"]))
+            })
+            .or_else(|| display_email(&self.document["email"]))
+    }
+
     pub(super) fn account_identity(&self) -> Option<String> {
         self.account_id
             .as_deref()
@@ -275,6 +286,20 @@ fn jwt_payload(token: &str) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+pub(super) fn display_email(value: &Value) -> Option<String> {
+    let email = value.as_str()?.trim();
+    let (local, domain) = email.split_once('@')?;
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || email.len() > 254
+        || email.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    Some(email.to_owned())
+}
+
 pub(super) fn member_key_for(workspace: &str, user: &str) -> String {
     crate::hashing::sha256_hex(format!("{workspace}\0{user}").as_bytes())
 }
@@ -310,6 +335,45 @@ mod tests {
         auth_document_has_credentials, candidate_paths, parse_auth_document, AuthSource,
         CodexAuthState,
     };
+
+    #[test]
+    fn labels_prefer_the_sign_in_email_and_never_replace_identity() {
+        let token = |claims: serde_json::Value| {
+            format!(
+                "header.{}.signature",
+                URL_SAFE_NO_PAD.encode(claims.to_string())
+            )
+        };
+        let access =
+            token(json!({"https://api.openai.com/profile":{"email":"member@example.invalid"}}));
+        let mut login = CodexAuthState {
+            source: AuthSource::File("auth.json".into()),
+            document: json!({"tokens":{
+                "id_token":token(json!({"email":" Test@example.invalid "})),
+                "access_token":access
+            }}),
+            access_token: access,
+            account_id: None,
+        };
+        assert_eq!(
+            login.account_label().as_deref(),
+            Some("Test@example.invalid")
+        );
+        assert!(login.identity_key().is_none());
+        login.document["tokens"]["id_token"] = json!("invalid");
+        assert_eq!(
+            login.account_label().as_deref(),
+            Some("member@example.invalid")
+        );
+        login.document = json!({"email":"example@example.invalid"});
+        assert_eq!(
+            login.account_label().as_deref(),
+            Some("example@example.invalid")
+        );
+        for value in ["", "anonymous", "broken@@example.com", "a@b\nother"] {
+            assert!(super::display_email(&json!(value)).is_none());
+        }
+    }
 
     #[test]
     fn login_keys_follow_members_and_workspaces_across_token_rotations() {

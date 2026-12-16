@@ -1,6 +1,6 @@
 //! Each browser login belongs to its own Codex home. The CLI owns OAuth,
-//! credential storage and token rotation. Only hashed identities and quota
-//! data are returned to the account manager.
+//! credential storage and token rotation. The session label stays separate
+//! from the identity hash and the cached quota data.
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -283,7 +283,21 @@ fn completion(event: &Value, id: &str) -> Option<bool> {
 pub(crate) struct Reading {
     pub identity: String,
     pub workspace_key: String,
+    pub account_label: Option<String>,
     pub snapshot: ProviderSnapshot,
+}
+
+impl Reading {
+    pub fn into_refresh(mut self, id: &str) -> crate::providers::ProviderRefresh {
+        self.snapshot.provider_id = id.to_owned();
+        crate::providers::ProviderRefresh {
+            snapshot: self.snapshot,
+            source: crate::models::SnapshotSource::Live,
+            cache_identity: Some(self.identity),
+            account_label: self.account_label,
+            account: None,
+        }
+    }
 }
 
 fn active_session(result: &Value) -> Result<&Value, CodexError> {
@@ -326,6 +340,7 @@ fn reading(account: &Value, limits: &Value) -> Result<Reading, CodexError> {
     }
     Ok(Reading {
         identity: auth::member_key_for(&workspace, &user),
+        account_label: auth::display_email(&account["email"]),
         workspace_key: crate::hashing::sha256_hex(workspace.as_bytes()),
         snapshot: ProviderSnapshot {
             provider_id: String::new(),
@@ -367,7 +382,7 @@ pub(crate) async fn sign_in(
     result
 }
 
-pub(super) async fn refresh(home: &Path, expected: &str) -> Result<ProviderSnapshot, CodexError> {
+pub(super) async fn refresh(home: &Path, expected: &str) -> Result<Reading, CodexError> {
     let mut server = Server::start(home).await?;
     let result = server.read().await;
     server.stop().await;
@@ -375,7 +390,7 @@ pub(super) async fn refresh(home: &Path, expected: &str) -> Result<ProviderSnaps
     if reading.identity != expected {
         return Err(CodexError::ProfileChanged);
     }
-    Ok(reading.snapshot)
+    Ok(reading)
 }
 
 pub(crate) async fn disconnect(home: &Path) {
@@ -461,7 +476,7 @@ mod tests {
 
     #[test]
     fn cli_usage_matches_the_folder_identity_and_preserves_bucket_durations() {
-        let account = json!({"userId":" User "});
+        let account = json!({"userId":" User ", "email":"Member@example.invalid"});
         let limits = json!({
             "accountId":" Work ",
             "rateLimitsByLimitId":{
@@ -474,6 +489,13 @@ mod tests {
         });
         let result = reading(&account, &limits).unwrap();
         assert_eq!(result.identity, auth::member_key_for("work", "user"));
+        assert_eq!(
+            result.account_label.as_deref(),
+            Some("Member@example.invalid")
+        );
+        assert!(!serde_json::to_string(&result.snapshot)
+            .unwrap()
+            .contains("@example.invalid"));
         let snapshot = result.snapshot;
         assert_eq!(
             snapshot

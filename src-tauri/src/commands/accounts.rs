@@ -6,7 +6,7 @@ use crate::{
     commands::bootstrap::{get_bootstrap_state, BootstrapState},
     providers::{
         codex::{browser, profiles::CodexProfiles},
-        is_account_provider_id, provider_family, ProviderRefresh,
+        is_account_provider_id, provider_family,
     },
     service::ProviderService,
     settings::SettingsService,
@@ -29,7 +29,7 @@ pub async fn sign_in_codex(
 ) -> Result<Option<BootstrapState>, String> {
     let _dialog = popup.native_dialog();
     let (home, mut cancel) = profiles.start_login()?;
-    let Some(mut reading) = browser::sign_in(home.path(), &mut cancel, |url| {
+    let Some(reading) = browser::sign_in(home.path(), &mut cancel, |url| {
         app.opener().open_url(url, None::<&str>).is_ok()
     })
     .await
@@ -54,15 +54,13 @@ pub async fn sign_in_codex(
                 .ok_or("Invalid Codex folder.")?;
             let runtime = profiles.prepare_browser(&reading, name, provider_id.as_deref())?;
             let id = runtime.definition().id;
-            let old = profiles.browser_home(&id, &reading.identity)?;
-            reading.snapshot.provider_id.clone_from(&id);
-            let initial = ProviderRefresh {
-                snapshot: reading.snapshot,
-                source: crate::models::SnapshotSource::Live,
-                cache_identity: Some(reading.identity.clone()),
-                account: None,
-            };
-            service.change_profile(&id, &reading.identity, Some((runtime, name, initial)))?;
+            let identity = reading.identity.clone();
+            let old = profiles.browser_home(&id, &identity)?;
+            service.change_profile(
+                &id,
+                &identity,
+                Some((runtime, name, reading.into_refresh(&id))),
+            )?;
             Ok::<_, String>(Some(old))
         })()
     };

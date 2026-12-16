@@ -32,7 +32,12 @@ together, install the latest Codex CLI and keep your system keyring unlocked.
 
 1. Open **Options → Accounts → Add Codex account**.
 2. Sign in with ChatGPT in your browser and select the other account or workspace.
-3. Return to OpenQuota to name the new card and choose its metrics and pins.
+3. Return to OpenQuota to choose the new card's metrics and pins. You can set a name in **Accounts**.
+
+With multiple accounts, cards use the sign-in email when available. If two accounts share an
+email, their plan or a number distinguishes them. A name you choose takes priority.
+Clear it to restore the automatic label. OpenQuota keeps the detected email out of
+saved settings, cached quota readings and shared images.
 
 Codex handles sign-in and renewal in a separate home with keyring storage. Your usual CLI
 login stays in place. **Cancel sign-in** stops a pending request. If a session expires,
@@ -52,9 +57,9 @@ reference locally and keeps login tokens out of its database. If your
 CLI switches to the same account, the connected card keeps its name and pins and appears only once.
 Reset credits on connected cards are read-only.
 
-While a profile is connected, **Total Spend** groups local estimates under **Codex · Shared history**.
-Logs can span several logins, so the individual cards show subscription limits and credits. Removing
-the last profile restores the usual history metrics.
+While a profile is connected, **Total Spend** lists local estimates once under **Codex**.
+The info icon explains why logs can span several accounts. Individual cards show subscription limits
+and credits. Removing the last profile restores the usual history metrics.
 
 To disconnect a profile, open it in **Accounts** and choose **Remove account**. OpenQuota clears
 its cached usage. For browser sign-ins, it asks Codex to sign out and removes the private home.
