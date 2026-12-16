@@ -1,6 +1,8 @@
 <script lang="ts">
   type IconName =
     | 'about'
+    | 'accounts'
+    | 'add'
     | 'back'
     | 'check'
     | 'clear-filled'
@@ -52,6 +54,12 @@
 >
   {#if name === 'back'}
     <path d="m14.5 5-7 7 7 7" />
+  {:else if name === 'accounts'}
+    <circle cx="9" cy="8" r="3.5" /><path
+      d="M2.5 20v-1a6.5 5 0 0 1 13 0v1M16 5a3.5 3.5 0 0 1 0 6.5M18 14a5 5 0 0 1 3.5 5v1"
+    />
+  {:else if name === 'add'}
+    <path d="M5 12h14M12 5v14" />
   {:else if name === 'chevron-left'}
     <path d="m14.5 5-7 7 7 7" />
   {:else if name === 'chevron-right'}

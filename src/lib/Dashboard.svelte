@@ -115,7 +115,12 @@
   let demandMorphing = $state(false);
   let demandMorphTimer: ReturnType<typeof setTimeout> | undefined;
   const enabledProviders = $derived(
-    settings.providers.filter((provider) => provider.enabled && catalog.provider(provider.id)),
+    settings.providers.filter(
+      (provider) =>
+        provider.enabled &&
+        catalog.provider(provider.id) &&
+        !viewState.providers[provider.id]?.covered,
+    ),
   );
   const dashboardProviders = $derived(
     enabledProviders.map((provider) => {
@@ -125,23 +130,30 @@
         state,
         snapshot: state?.snapshot ?? emptyProviderSnapshot(provider.id),
         alwaysMetrics: provider.metrics.filter(
-          (metric) => metric.enabled && metric.section === 'alwaysVisible',
+          (metric) =>
+            metric.enabled &&
+            metric.section === 'alwaysVisible' &&
+            !catalog.isSharedMetric(metric.id),
         ),
         demandMetrics: provider.metrics.filter(
-          (metric) => metric.enabled && metric.section === 'onDemand',
+          (metric) =>
+            metric.enabled && metric.section === 'onDemand' && !catalog.isSharedMetric(metric.id),
         ),
         links: catalog.provider(provider.id)?.links ?? [],
       };
     }),
   );
-  const providerUsage = $derived(
-    enabledProviders
+  const providerUsage = $derived([
+    ...enabledProviders
       .filter((provider) => providerSupportsSpend(provider.id))
       .map((provider) => ({
         id: provider.id,
         usage: viewState.providers[provider.id]?.snapshot?.usage ?? emptyUsage,
       })),
-  );
+    ...Object.entries(viewState.sharedUsage ?? {})
+      .filter(([family]) => catalog.sharedFamilies.has(family))
+      .map(([family, usage]) => ({ id: `${family}@shared`, usage })),
+  ]);
 
   function updateProvider(next: ProviderLayout, customization = true) {
     const changed = {

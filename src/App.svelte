@@ -5,6 +5,8 @@
     beginPanelResize,
     dismissMainWindow,
     getBootstrapState,
+    addCodexProfile,
+    removeCodexProfile,
     getLogPath,
     getPanelHeightMode,
     getPanelResizeEdge,
@@ -63,6 +65,9 @@
   let viewState = $state<UsageViewState>(emptyView);
   let catalog = $state<ProviderCatalogIndex>(emptyProviderCatalog);
   let screen = $state<Screen>('dashboard');
+  let accountPending = $state(false);
+  let removeAccountId = $state<string | null>(null);
+  let detailOrigin = $state<'accounts' | 'customize'>('customize');
   let now = $state(Date.now());
   let settingsError = $state<string | null>(null);
   let automaticUpdatesReady = $state(false);
@@ -161,6 +166,7 @@
     resetConfirmationOpen = false;
     settingsResetConfirmationOpen = false;
     renameCard = null;
+    removeAccountId = null;
     resettingCustomization = false;
     resettingAllSettings = false;
     resettingProviderId = null;
@@ -183,15 +189,37 @@
     screen = next;
   }
   async function openProviderCustomization(providerId: string, focusBack = false) {
+    detailOrigin = screen === 'accounts' ? 'accounts' : 'customize';
     navigate(`provider:${providerId}`);
     if (!focusBack) return;
     await tick();
     document.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Back"]')?.focus();
   }
   function back() {
-    if (screen.startsWith('provider:')) navigate('customize');
+    if (screen.startsWith('provider:')) navigate(detailOrigin);
     else if (screen !== 'dashboard') navigate('dashboard');
     else closeMainWindow();
+  }
+  async function changeAccount(removeId?: string) {
+    if (accountPending) return;
+    accountPending = true;
+    settingsError = null;
+    try {
+      const state = removeId ? await removeCodexProfile(removeId) : await addCodexProfile();
+      if (!state) return;
+      const added = state.catalog.profileProviderIds?.find((id) => !catalog.provider(id));
+      catalog = new ProviderCatalogIndex(state.catalog);
+      viewState = state.usage;
+      settingsController.acceptExternalState(state.settings);
+      customizationHistory = [];
+      if (removeId && screen === `provider:${removeId}`) navigate(detailOrigin);
+      if (added && screen === 'accounts') await openProviderCustomization(added, true);
+    } catch (error) {
+      settingsError = typeof error === 'string' ? error : 'Could not update the account.';
+    } finally {
+      accountPending = false;
+      removeAccountId = null;
+    }
   }
   function saveSettings(next: AppSettings) {
     settingsError = null;
@@ -473,6 +501,7 @@
   }
   function topBarTitle() {
     if (screen.startsWith('provider:')) return providerDisplayName(screen.slice(9));
+    if (screen === 'accounts') return 'Accounts';
     return screen === 'settings' ? 'Settings' : 'Customize';
   }
   async function openAbout() {
@@ -900,8 +929,16 @@
                 onOpenLogFolder={openLogFolder}
                 onResetAllSettings={() => (settingsResetConfirmationOpen = true)}
               />
-            {:else if screen === 'customize'}
+            {:else if screen === 'customize' || screen === 'accounts'}
               <CustomizeProviderList
+                accounts={screen === 'accounts'
+                  ? {
+                      ids: settingsState.renamableProviderIds,
+                      usage: viewState,
+                      add: () => void changeAccount(),
+                      pending: accountPending,
+                    }
+                  : undefined}
                 settings={settingsState.settings}
                 {catalog}
                 onOpen={(id) => void openProviderCustomization(id)}
@@ -913,6 +950,9 @@
               />
             {:else if screen.startsWith('provider:')}
               <CustomizeProviderDetail
+                onRemove={catalog.isConnectedProfile(screen.slice(9))
+                  ? () => (removeAccountId = screen.slice(9))
+                  : undefined}
                 settings={settingsState.settings}
                 providerId={screen.slice(9)}
                 {catalog}
@@ -987,6 +1027,13 @@
                 <button
                   class="menu-item"
                   type="button"
+                  aria-label="Accounts"
+                  onclick={() => navigate('accounts')}
+                  ><Icon name="accounts" /><span>Accounts</span></button
+                >
+                <button
+                  class="menu-item"
+                  type="button"
                   aria-label="Settings"
                   onclick={() => navigate('settings')}
                   ><Icon name="gear" /><span>Settings</span><kbd>{shortcuts.settings}</kbd></button
@@ -1040,6 +1087,16 @@
       </div>
     {/if}
 
+    {#if removeAccountId}
+      <ConfirmationSheet
+        title={`Remove ${providerDisplayName(removeAccountId)}?`}
+        message="OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device."
+        confirmLabel="Remove"
+        pending={accountPending}
+        onConfirm={() => removeAccountId && void changeAccount(removeAccountId)}
+        onCancel={() => (removeAccountId = null)}
+      />
+    {/if}
     {#if resetConfirmationOpen}
       <ConfirmationSheet
         title="Reset All Customization?"

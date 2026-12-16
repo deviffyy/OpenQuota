@@ -17,6 +17,7 @@
     renamableProviderIds: string[];
     onChange: (settings: AppSettings) => void;
     onNameChange: (settings: AppSettings) => void;
+    onRemove?: () => void;
     onReorderStart: () => void;
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     reducedMotion: boolean;
@@ -28,6 +29,7 @@
     renamableProviderIds,
     onChange,
     onNameChange,
+    onRemove,
     onReorderStart,
     onReorderEnd,
     reducedMotion,
@@ -125,8 +127,16 @@
     {#if canRenameProvider(provider.id, renamableProviderIds)}
       <ProviderNameSection {settings} {provider} {catalog} onChange={onNameChange} />
     {/if}
+    {#if onRemove}
+      <div class="profile-connection">
+        <span>Connected profile</span>
+        <button type="button" onclick={onRemove}>Remove account…</button>
+      </div>
+    {/if}
     {#each ['alwaysVisible', 'onDemand'] as section (section)}
-      {@const sectionMetrics = provider.metrics.filter((metric) => metric.section === section)}
+      {@const sectionMetrics = provider.metrics.filter(
+        (metric) => metric.section === section && !catalog.isSharedMetric(metric.id),
+      )}
       <div
         class="metric-section"
         role="group"
@@ -232,6 +242,26 @@
 {/if}
 
 <style>
+  .profile-connection {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 8px 16px;
+    font-size: 12px;
+    color: var(--secondary);
+  }
+  .profile-connection button {
+    border: 0;
+    padding: 4px 0;
+    background: transparent;
+    color: var(--error);
+    font: inherit;
+    font-weight: 500;
+  }
+  .profile-connection button:hover {
+    text-decoration: underline;
+  }
   :global {
     .customize-metric-row {
       display: flex;

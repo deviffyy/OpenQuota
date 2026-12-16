@@ -1,3 +1,4 @@
+import { providerFamily } from './providerIconPaths';
 import type {
   MetricDefinition,
   ProviderCatalog,
@@ -8,11 +9,16 @@ import type {
 export class ProviderCatalogIndex {
   readonly providers: ProviderDefinition[];
   readonly #providersById: Map<string, ProviderDefinition>;
+  readonly #profileIds: Set<string>;
+  readonly sharedFamilies: ReadonlySet<string>;
+  readonly #sharedMetrics = new Set<string>();
   readonly #metricsById: Map<string, MetricDefinition>;
   readonly #apiKeyProviderIds: Set<string>;
 
   constructor(catalog: ProviderCatalog) {
     this.providers = catalog.providers;
+    this.#profileIds = new Set(catalog.profileProviderIds);
+    this.sharedFamilies = new Set([...this.#profileIds].map(providerFamily));
     this.#providersById = new Map();
     this.#metricsById = new Map();
     this.#apiKeyProviderIds = new Set(catalog.apiKeyProviderIds ?? []);
@@ -27,6 +33,11 @@ export class ProviderCatalogIndex {
           throw new Error(`Duplicate metric definition: ${metric.id}`);
         }
         this.#metricsById.set(metric.id, metric);
+        if (
+          this.sharedFamilies.has(providerFamily(provider.id)) &&
+          (metric.source.kind === 'usage' || metric.source.kind === 'trend')
+        )
+          this.#sharedMetrics.add(metric.id);
       }
     }
   }
@@ -35,17 +46,30 @@ export class ProviderCatalogIndex {
     return this.#providersById.get(id);
   }
 
+  isConnectedProfile(id: string) {
+    return this.#profileIds.has(id);
+  }
+
   metric(id: string) {
     return this.#metricsById.get(id);
   }
 
+  isSharedMetric(id: string) {
+    return this.#sharedMetrics.has(id);
+  }
+
   displayName(id: string, providerNames?: Record<string, string>) {
+    if (id.endsWith('@shared')) {
+      const family = providerFamily(id);
+      return `${this.provider(family)?.displayName ?? family} · Shared history`;
+    }
     const customName = providerNames?.[id]?.trim();
     if (customName) return customName;
     return this.provider(id)?.displayName ?? id;
   }
 
   supportsSpend(id: string) {
+    if (this.sharedFamilies.has(providerFamily(id))) return false;
     return this.provider(id)?.metrics.some((metric) => metric.source.kind === 'usage') ?? false;
   }
 
