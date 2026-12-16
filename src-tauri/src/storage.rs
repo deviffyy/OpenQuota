@@ -477,6 +477,23 @@ impl Storage {
         Ok(provider_ids)
     }
 
+    /// Preserve a legacy card's layout and name, but never reassign cached readings.
+    pub(crate) fn upgrade_account_record(
+        &self,
+        family: &str,
+        legacy: &str,
+        identity: &str,
+    ) -> Result<(), StorageError> {
+        self.connection()?.execute(
+            "UPDATE provider_account_records SET identity_key = ?3
+             WHERE provider_family = ?1 AND identity_key = ?2
+             AND NOT EXISTS (SELECT 1 FROM provider_account_records
+               WHERE provider_family = ?1 AND identity_key = ?3)",
+            params![family, legacy, identity],
+        )?;
+        Ok(())
+    }
+
     pub fn save_provider_account_record(
         &self,
         provider_family: &str,
@@ -659,6 +676,23 @@ mod tests {
                 .unwrap(),
             Some(snapshot)
         );
+    }
+
+    #[test]
+    fn upgrading_an_account_preserves_metadata_without_overwriting_an_existing_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(&dir.path().join("test.db")).unwrap();
+        db.save_provider_account_record("codex", "old", "codex", "name-a")
+            .unwrap();
+        db.upgrade_account_record("codex", "old", "new").unwrap();
+        assert_eq!(
+            db.load_provider_account_records("codex").unwrap(),
+            [("new".into(), "codex".into(), "name-a".into())]
+        );
+        db.save_provider_account_record("codex", "other", "codex@abcd1234", "name-b")
+            .unwrap();
+        db.upgrade_account_record("codex", "other", "new").unwrap();
+        assert_eq!(db.load_provider_account_records("codex").unwrap().len(), 2);
     }
 
     #[test]

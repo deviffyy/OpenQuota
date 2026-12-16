@@ -18,7 +18,7 @@ pub enum ResetClaimOutcome {
 
 pub struct CodexResetClaimService {
     client: CodexClient,
-    matched_credit_ids: Mutex<HashMap<String, String>>,
+    matched_credit_ids: Mutex<HashMap<(String, String), String>>,
 }
 
 impl CodexResetClaimService {
@@ -29,7 +29,12 @@ impl CodexResetClaimService {
         })
     }
 
-    pub fn claim(&self, expiry: DateTime<Utc>, redeem_request_id: &str) -> ResetClaimOutcome {
+    pub fn claim(
+        &self,
+        expiry: DateTime<Utc>,
+        redeem_request_id: &str,
+        identity: &str,
+    ) -> ResetClaimOutcome {
         let redeem_request_id = redeem_request_id.trim();
         if redeem_request_id.is_empty() || redeem_request_id.len() > 128 {
             return ResetClaimOutcome::Failed;
@@ -42,11 +47,16 @@ impl CodexResetClaimService {
             }
         };
 
+        let candidates = candidates
+            .into_iter()
+            .filter(|candidate| candidate.identity_key().as_deref() == Some(identity))
+            .collect::<Vec<_>>();
+        let cache_key = (identity.to_owned(), redeem_request_id.to_owned());
         let cached_credit_id = self
             .matched_credit_ids
             .lock()
             .ok()
-            .and_then(|cache| cache.get(redeem_request_id).cloned());
+            .and_then(|cache| cache.get(&cache_key).cloned());
         let (credit_id, preferred_index) = if let Some(credit_id) = cached_credit_id {
             (credit_id, None)
         } else {
@@ -89,7 +99,7 @@ impl CodexResetClaimService {
                 if cache.len() >= 256 {
                     cache.clear();
                 }
-                cache.insert(redeem_request_id.to_owned(), credit_id.clone());
+                cache.insert(cache_key, credit_id.clone());
             }
             (credit_id, Some(index))
         };
@@ -99,6 +109,12 @@ impl CodexResetClaimService {
             .chain((0..candidates.len()).filter(|index| Some(*index) != preferred_index));
         for index in indexes {
             let candidate = &candidates[index];
+            if !candidate
+                .reload()
+                .is_ok_and(|current| current.identity_key().as_deref() == Some(identity))
+            {
+                return ResetClaimOutcome::Failed;
+            }
             let response = match self.client.consume_reset_credit(
                 &candidate.access_token,
                 candidate.account_id.as_deref(),

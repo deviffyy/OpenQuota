@@ -10,7 +10,6 @@ use chrono::Utc;
 use thiserror::Error;
 
 use crate::{
-    hashing::sha256_hex,
     models::{
         MetricDefinition, MetricSection, ProviderDefinition, ProviderLink, ProviderSnapshot,
         UsagePeriodSelection,
@@ -173,9 +172,14 @@ pub struct CodexProvider {
 
 impl CodexProvider {
     pub fn new(storage: Arc<Storage>, pricing: Arc<PricingStore>) -> Result<Self, CodexError> {
-        let account_identity = CodexAuthState::observed_account_identity()
-            .map(|identity| account_identity_key(&identity));
+        let login = CodexAuthState::observed_login();
+        let account_identity = login.as_ref().and_then(CodexAuthState::identity_key);
         if let Some(identity) = account_identity.as_deref() {
+            if let Some(legacy) = login.as_ref().and_then(CodexAuthState::workspace_key) {
+                if legacy != identity {
+                    storage.upgrade_account_record("codex", &legacy, identity)?;
+                }
+            }
             crate::providers::remember_default_account(&storage, "codex", identity)?;
         }
         Ok(Self {
@@ -200,9 +204,7 @@ impl CodexProvider {
         );
         let mut last_auth_error = None;
         for auth in candidates {
-            let identity = auth
-                .account_identity()
-                .map(|identity| account_identity_key(&identity));
+            let identity = auth.identity_key();
             match self.refresh_candidate(&auth, now, identity.as_deref()) {
                 Ok(snapshot) => return Ok((snapshot, identity)),
                 Err(error @ CodexError::TokenExpired) => last_auth_error = Some(error),
@@ -216,9 +218,7 @@ impl CodexProvider {
         auth: &CodexAuthState,
         expected: Option<&str>,
     ) -> Result<(), CodexError> {
-        let observed = auth
-            .account_identity()
-            .map(|identity| account_identity_key(&identity));
+        let observed = auth.identity_key();
         validate_account_identity(expected, observed.as_deref())
     }
 
@@ -275,10 +275,6 @@ impl CodexProvider {
             refreshed_at: now,
         })
     }
-}
-
-fn account_identity_key(identity: &str) -> String {
-    sha256_hex(identity.as_bytes())
 }
 
 fn validate_account_identity(

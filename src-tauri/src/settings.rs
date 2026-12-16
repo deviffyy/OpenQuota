@@ -278,6 +278,10 @@ impl SettingsService {
         self.account_revision.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn active_account_identity(&self, id: &str) -> Option<String> {
+        self.active_account_identities.read().ok()?.get(id).cloned()
+    }
+
     fn active_account_name_updates(
         &self,
         settings: &AppSettings,
