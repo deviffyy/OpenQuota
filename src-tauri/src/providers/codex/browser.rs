@@ -123,6 +123,10 @@ impl Server {
                 "check_for_update_on_startup=false",
                 "-c",
                 "analytics.enabled=false",
+                "-c",
+                "features.plugins=false",
+                "-c",
+                "features.apps=false",
                 "app-server",
                 "--listen",
                 "stdio://",
@@ -140,7 +144,8 @@ impl Server {
             child,
             id: 0,
         };
-        // Newer CLIs can include the selected workspace in account/read.
+        // accountSession/list exposes the active member and selected workspace
+        // without requiring a successful workspace metadata request.
         let params = json!({
             "clientInfo": {"name":"openquota", "title":"OpenQuota", "version":env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi":true}
@@ -181,6 +186,9 @@ impl Server {
             loop {
                 let mut response = self.next().await?;
                 if response["id"] == self.id && response.get("method").is_none() {
+                    if response["error"]["code"] == -32601 {
+                        return Err(CodexError::CliUnavailable);
+                    }
                     // Never forward raw RPC errors, URLs or account metadata.
                     return response
                         .get_mut("result")
@@ -235,14 +243,15 @@ impl Server {
     }
 
     async fn read(&mut self) -> Result<Reading, CodexError> {
-        let account = self
-            .call("account/read", json!({"refreshToken":false}))
+        let sessions = self
+            .call(
+                "accountSession/list",
+                json!({"refreshWorkspaceMetadata":false}),
+            )
             .await?;
-        if account["account"]["type"] != "chatgpt" {
-            return Err(CodexError::SessionExpired);
-        }
+        let account = active_session(&sessions)?;
         let limits = self.call("account/rateLimits/read", json!({})).await?;
-        reading(&account, &limits)
+        reading(account, &limits)
     }
 
     async fn stop(mut self) {
@@ -277,6 +286,22 @@ pub(crate) struct Reading {
     pub snapshot: ProviderSnapshot,
 }
 
+fn active_session(result: &Value) -> Result<&Value, CodexError> {
+    let mut active = result["sessions"]
+        .as_array()
+        .ok_or(CodexError::UnverifiedAccount)?
+        .iter()
+        .filter(|session| session["isActive"] == true);
+    let session = active.next().ok_or(CodexError::SessionExpired)?;
+    if active.next().is_some()
+        || (!result["activeSessionId"].is_null()
+            && result["activeSessionId"] != session["sessionId"])
+    {
+        return Err(CodexError::UnverifiedAccount);
+    }
+    Ok(session)
+}
+
 fn reading(account: &Value, limits: &Value) -> Result<Reading, CodexError> {
     let required = |v: &Value| {
         v.as_str()
@@ -284,7 +309,7 @@ fn reading(account: &Value, limits: &Value) -> Result<Reading, CodexError> {
             .ok_or(CodexError::UnverifiedAccount)
     };
     let user = required(&account["userId"])?;
-    let selected = &account["workspaceRouting"]["chatgptAccountId"];
+    let selected = &account["selectedWorkspaceAccountId"];
     let workspace = if limits["accountId"].is_null() {
         required(selected)?
     } else {
@@ -295,7 +320,7 @@ fn reading(account: &Value, limits: &Value) -> Result<Reading, CodexError> {
         reported
     };
     let now = Utc::now();
-    let mapped = mapper::map_server_usage(limits, &account["account"]["planType"], now)?;
+    let mapped = mapper::map_server_usage(limits, now)?;
     if mapped.quotas.is_empty() && mapped.value_metrics.is_empty() {
         return Err(CodexError::InvalidResponse);
     }
@@ -404,8 +429,24 @@ mod tests {
     }
 
     #[test]
+    fn uses_only_a_single_consistent_active_session() {
+        let mut list = json!({"activeSessionId":"b","sessions":[
+            {"isActive":false,"sessionId":"a"},{"isActive":true,"sessionId":"b"}
+        ]});
+        assert_eq!(active_session(&list).unwrap()["sessionId"], "b");
+        list["sessions"][0]["isActive"] = json!(true);
+        assert!(active_session(&list).is_err());
+        list["sessions"][1]["isActive"] = json!(false);
+        assert!(active_session(&list).is_err());
+        assert!(matches!(
+            active_session(&json!({"sessions":[]})),
+            Err(CodexError::SessionExpired)
+        ));
+    }
+
+    #[test]
     fn rejects_cross_workspace_usage_and_accepts_a_verified_selected_workspace() {
-        let account = json!({"userId":"u", "workspaceRouting":{"chatgptAccountId":"personal"}});
+        let account = json!({"userId":"u", "selectedWorkspaceAccountId":"personal"});
         let mut limits = json!({"rateLimits":{"primary":{"usedPercent":15}}});
         assert_eq!(
             reading(&account, &limits).unwrap().identity,
@@ -420,12 +461,11 @@ mod tests {
 
     #[test]
     fn cli_usage_matches_the_folder_identity_and_preserves_bucket_durations() {
-        let account =
-            json!({"userId":" User ", "account":{"type":"chatgpt","planType":"business"}});
+        let account = json!({"userId":" User "});
         let limits = json!({
             "accountId":" Work ",
             "rateLimitsByLimitId":{
-                "codex":{"primary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":1900000000},
+                "codex":{"planType":"business","primary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":1900000000},
                     "individualLimit":{"used":"25","limit":"100","resetsAt":1900000000},
                     "credits":{"hasCredits":true,"balance":"18.50"}},
                 "codex_spark":{"primary":{"usedPercent":10,"windowDurationMins":300}}
@@ -484,11 +524,10 @@ mod tests {
             .unwrap();
             assert!(result.is_none());
             let mut server = Server::start(home.path()).await.unwrap();
-            let account = server
-                .call("account/read", json!({"refreshToken":false}))
-                .await
-                .unwrap();
-            assert!(account["account"].is_null());
+            assert!(matches!(
+                server.read().await,
+                Err(CodexError::SessionExpired)
+            ));
             server.stop().await;
             assert!(!home.path().join("auth.json").exists());
         });

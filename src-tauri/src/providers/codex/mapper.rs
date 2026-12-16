@@ -19,7 +19,6 @@ pub struct MappedUsage {
 /// classification, credit and reset rules as the automatic card.
 pub(super) fn map_server_usage(
     result: &Value,
-    plan: &Value,
     now: DateTime<Utc>,
 ) -> Result<MappedUsage, CodexError> {
     use serde_json::json;
@@ -54,7 +53,7 @@ pub(super) fn map_server_usage(
         .map(|c| json!({"status": c["status"], "expires_at": c["expiresAt"]}))
         .collect::<Vec<_>>();
     let body = json!({
-        "plan_type": main["planType"].as_str().or_else(|| plan.as_str()),
+        "plan_type": main["planType"].as_str().or_else(|| result["rateLimits"]["planType"].as_str()),
         "rate_limit": windows(main),
         "additional_rate_limits": extra,
         "spend_control": {"individual_limit": {
