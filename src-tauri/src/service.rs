@@ -164,10 +164,13 @@ impl ProviderService {
         let mut providers = catalog.runtimes();
         let mut initial = None;
         let home = if let Some((runtime, path, reading)) = connection {
-            if settings
-                .active_account_identity(provider_family(id))
-                .as_deref()
-                == Some(identity)
+            let family = provider_family(id);
+            if settings.active_account_identity(family).as_deref() == Some(identity)
+                && !self.provider_state(family).covered
+                && settings
+                    .enabled_provider_ids()
+                    .iter()
+                    .any(|id| id == family)
             {
                 return Err(
                     "This account is still on the automatic card. Refresh it first.".into(),
@@ -179,7 +182,6 @@ impl ProviderService {
             {
                 return Err("This account is already connected.".into());
             }
-            let family = crate::providers::provider_family(id);
             let index = catalog
                 .catalog()
                 .providers
@@ -692,6 +694,21 @@ impl ProviderService {
         provider_id: &str,
         result: Result<ProviderRefresh, ProviderError>,
     ) -> ProviderViewState {
+        // A profile may have been attached while the automatic request was in flight.
+        let result = result.and_then(|refresh| {
+            if refresh.account.as_ref().is_some_and(|account| {
+                self.registry
+                    .snapshot()
+                    .has_profile(account.provider_id, &account.identity)
+            }) {
+                return Err(ProviderError::new(
+                    ProviderErrorKind::Authentication,
+                    "Already tracked by a connected profile.",
+                )
+                .covered_by_another_account());
+            }
+            Ok(refresh)
+        });
         let account_error = result
             .as_ref()
             .ok()
@@ -1319,6 +1336,20 @@ mod tests {
                 .unwrap();
         };
         connect("first");
+        let late_automatic = service.apply_refresh_result(
+            "codex",
+            Ok(ProviderRefresh {
+                snapshot: test_snapshot("codex"),
+                source: SnapshotSource::Live,
+                cache_identity: Some("work".into()),
+                account: Some(AccountRefresh {
+                    family: "codex",
+                    provider_id: "codex",
+                    identity: "work".into(),
+                }),
+            }),
+        );
+        assert!(late_automatic.covered && late_automatic.snapshot.is_none());
         let previous = service.refresh_flights.lock().unwrap()[id].clone();
         let worker = service.clone();
         let refresh = tauri::async_runtime::spawn(async move { worker.refresh(id, true).await });
@@ -1326,7 +1357,14 @@ mod tests {
             calls.load(Ordering::SeqCst) == 1
         });
         service.change_profile(id, "work", None).unwrap();
+        let settings = service.settings.as_ref().unwrap();
+        settings.activate_account("codex", "codex", "work").unwrap();
         connect("second");
+        assert!(settings.active_account_identity("codex").is_none());
+        assert_eq!(
+            settings.active_account_identity(id).as_deref(),
+            Some("work")
+        );
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
         tauri::async_runtime::block_on(refresh).unwrap();

@@ -237,6 +237,14 @@ impl SettingsService {
         self.storage
             .save_account_changes(&next, &[update], home.is_none().then_some(id))?;
         if home.is_some() {
+            // The CLI may have switched to a connected profile since its last
+            // successful reading. Only the new card should write this name.
+            if active
+                .get(family)
+                .is_some_and(|previous| previous == identity)
+            {
+                active.remove(family);
+            }
             active.insert(id.to_owned(), identity.to_owned());
         } else {
             active.remove(id);

@@ -119,12 +119,17 @@ impl ProviderRegistry {
 
 impl RegistrySnapshot {
     pub(crate) fn covered_at_launch(&self, id: &str) -> bool {
-        let Some(identity) = self.cache_identity(id).resolved_value() else {
-            return false;
-        };
+        self.cache_identity(id)
+            .resolved_value()
+            .is_some_and(|identity| self.has_profile(id, identity))
+    }
+
+    pub(crate) fn has_profile(&self, id: &str, identity: &str) -> bool {
         self.catalog.profile_provider_ids.iter().any(|profile| {
             super::provider_family(profile) == id
-                && self.cache_identity(profile).resolved_value() == Some(identity)
+                && self
+                    .runtime(profile)
+                    .is_some_and(|runtime| runtime.account_identity() == Some(identity))
         })
     }
 
