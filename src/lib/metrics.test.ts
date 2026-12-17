@@ -25,6 +25,15 @@ describe('provider catalog index', () => {
     });
     const work = { ...codexState, accountLabel: email };
 
+    it('keeps group and account order without modifying the stored layout', () => {
+      const items = [id, 'claude', 'codex'].map((key) => ({ provider: { id: key } }));
+      expect(catalog.groupAccounts(items)).toEqual([
+        ['codex', [items[0], items[2]]],
+        ['claude', [items[1]]],
+      ]);
+      expect(catalog.accountTitle(id, { providers: { [id]: work } }, {}, true).name).toBe(email);
+    });
+
     it('hides missing credits for Codex accounts but keeps a measured zero', () => {
       const snapshot = { ...work.snapshot!, providerId: id, valueMetrics: [] };
       expect(catalog.showsAccountMetric(`${id}.credits`, snapshot)).toBe(false);

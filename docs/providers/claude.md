@@ -22,7 +22,7 @@ then refresh OpenQuota.
 ## Multiple accounts
 
 OpenQuota discovers separate Claude Code logins that use custom `CLAUDE_CONFIG_DIR` homes and shows
-each account as its own card with independent limits, plan, and local usage history. Logins belonging
+each account under Claude with independent limits, plan, and local usage history. Logins belonging
 to the same Claude account are combined automatically.
 
 Account cards can be renamed from Customize or from the dashboard. If a login is removed, its card

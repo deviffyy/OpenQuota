@@ -202,7 +202,7 @@ describe('OpenQuota dashboard', () => {
       );
       expect(await screen.findByRole('heading', { name: label })).toBeVisible();
       expect(screen.getByPlaceholderText('Codex · work@example.invalid')).toBeVisible();
-      expect(screen.getByText(/Local history is grouped/)).toBeVisible();
+      expect(screen.getByText('Local usage')).toBeVisible();
       if (source === 'browser') {
         expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', { providerId: null });
         await fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
@@ -215,8 +215,12 @@ describe('OpenQuota dashboard', () => {
       await back();
       expect(await screen.findByText('Business')).toBeVisible();
       expect(screen.getByText('Plus')).toBeVisible();
-      expect(screen.getByRole('heading', { name: 'Codex · me@example.invalid' })).toBeVisible();
-      expect(screen.getByRole('heading', { name: label })).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Codex' })).toBeVisible();
+      expect(screen.getByText('2 accounts')).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'me@example.invalid' })).toBeVisible();
+      expect(
+        screen.getByRole('heading', { name: source === 'browser' ? email : label }),
+      ).toBeVisible();
       const spend = within(screen.getByRole('region', { name: 'Total Spend' }));
       expect(spend.getByText('Codex')).toBeVisible();
       expect(spend.queryByText(/Shared history|@example/)).not.toBeInTheDocument();
@@ -225,6 +229,12 @@ describe('OpenQuota dashboard', () => {
         expect.stringContaining('multiple accounts'),
       );
       expect(screen.queryByText('Usage Trend')).not.toBeInTheDocument();
+      const local = within(screen.getByRole('region', { name: 'Codex local usage' }));
+      await fireEvent.click(local.getByRole('button', { name: 'Local usage' }));
+      expect(screen.getAllByText('Usage Trend')).toHaveLength(1);
+      expect(local.getByText('Today')).toBeVisible();
+      expect(local.getByText('Last 30 Days')).toBeVisible();
+      expect(local.queryByText(/@example/)).not.toBeInTheDocument();
       await fireEvent.click(screen.getByText('Options').closest('summary')!);
       await fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
       expect(screen.getAllByText('6 metrics')).toHaveLength(2);

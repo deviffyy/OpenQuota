@@ -57,9 +57,15 @@ reference locally and keeps login tokens out of its database. If your
 CLI switches to the same account, the connected card keeps its name and pins and appears only once.
 Reset credits on connected cards are read-only.
 
-While a profile is connected, **Total Spend** lists local estimates once under **Codex**.
-The info icon explains why logs can span several accounts. Individual cards show subscription limits
-and credits. Removing the last profile restores the usual history metrics.
+With multiple accounts, one Codex card lists each account's limits and credits separately. Drag the
+heading to move the whole card or an account name to change the order inside it.
+
+Expand **Local usage** to see the trend, token counts and estimated costs for this device.
+Hover over a period's reading for the model breakdown when available. The readings use local logs
+from enabled CLI and folder connections. A browser login supplies quotas and credits only.
+Local logs can span accounts, so **Total Spend** counts them once under **Codex**. Choose which
+readings to show under **Local usage** in Customize. Removing the last profile restores the usual
+history metrics.
 
 To disconnect a profile, open it in **Accounts** and choose **Remove account**. OpenQuota clears
 its cached usage. For browser sign-ins, it asks Codex to sign out and removes the private home.

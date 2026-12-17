@@ -145,7 +145,7 @@ fn reconcile_accounts(
         .values()
         .map(|record| record.provider_id.clone())
         .collect::<HashSet<_>>();
-    let default_account = discovery
+    let mut default_account = discovery
         .default_account
         .map(|account| reconcile_account(storage, account, &records, &mut occupied, true))
         .transpose()?;
@@ -155,6 +155,14 @@ fn reconcile_accounts(
         .map(|account| reconcile_account(storage, account, &records, &mut occupied, false))
         .collect::<Result<Vec<_>, _>>()?;
     accounts.sort_by(|left, right| left.id.cmp(&right.id));
+    for (index, account) in default_account
+        .iter_mut()
+        .chain(&mut accounts)
+        .filter(|a| a.id != "claude" && a.label.as_deref().is_none_or(|s| s.trim().is_empty()))
+        .enumerate()
+    {
+        account.display_name = format!("Claude Account {}", index + 1);
+    }
     Ok(ClaudeAccountDiscovery {
         default_account,
         accounts,
@@ -410,9 +418,9 @@ fn parse_identity(bytes: &[u8]) -> Option<(String, Option<String>)> {
     Some((identity, label))
 }
 
-fn account_display_name(label: Option<&str>, id: &str) -> String {
+fn account_display_name(label: Option<&str>) -> String {
     let Some(label) = label.map(str::trim).filter(|value| !value.is_empty()) else {
-        return id.to_owned();
+        return "Claude Account".into();
     };
     if let Some(organization) = label
         .strip_suffix(')')
@@ -430,7 +438,7 @@ fn account_display_name_for_id(label: Option<&str>, id: &str) -> String {
     if id == "claude" {
         "Claude".to_owned()
     } else {
-        account_display_name(label, id)
+        account_display_name(label)
     }
 }
 
@@ -711,6 +719,8 @@ mod tests {
             accounts: vec![account],
         };
 
+        let unnamed = reconcile_accounts(&storage, discovery(account(""))).unwrap();
+        assert_eq!(unnamed.accounts[0].display_name, "Claude Account 1");
         let first = reconcile_accounts(&storage, discovery(account("First"))).unwrap();
         let second = reconcile_accounts(&storage, discovery(account("Updated"))).unwrap();
         assert_eq!(first.accounts[0].id, second.accounts[0].id);

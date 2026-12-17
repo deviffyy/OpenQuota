@@ -53,6 +53,22 @@ export class ProviderCatalogIndex {
     return this.#profileIds.has(id);
   }
 
+  groupId(id: string) {
+    const family = providerFamily(id);
+    return this.provider(family) ? family : id;
+  }
+
+  groupAccounts<T extends { provider: { id: string } }>(accounts: T[]) {
+    const groups = new Map<string, T[]>();
+    for (const account of accounts) {
+      const id = this.groupId(account.provider.id);
+      const group = groups.get(id);
+      if (group) group.push(account);
+      else groups.set(id, [account]);
+    }
+    return [...groups];
+  }
+
   isBrowserProfile(id: string) {
     return this.#browserIds.has(id);
   }
@@ -86,22 +102,27 @@ export class ProviderCatalogIndex {
   }
 
   // Session labels are for the local UI. Share cards use displayName directly.
-  accountTitle(id: string, view: UsageViewState, names?: Record<string, string>) {
+  accountTitle(id: string, view: UsageViewState, names?: Record<string, string>, grouped = false) {
     const family = providerFamily(id);
     const state = view.providers[id];
     const plan = state?.snapshot?.plan ?? null;
     const email = state?.accountLabel?.trim();
-    if (names?.[id]?.trim() || !email || !this.sharedFamilies.has(family)) {
-      return { name: this.displayName(id, names), plan };
-    }
     const base = this.displayName(family);
+    const name = this.displayName(id, names);
+    if (names?.[id]?.trim()) return { name, plan };
+    if (!email || !this.sharedFamilies.has(family)) {
+      if (!grouped) return { name, plan };
+      if (id === family) return { name: 'Default', plan };
+      return { name: name.replace(`${base} — `, '').replace(`${base} `, ''), plan };
+    }
     const matches = this.providers.filter(
       ({ id: key }) =>
         providerFamily(key) === family &&
         !view.providers[key]?.covered &&
         view.providers[key]?.accountLabel?.trim().toLowerCase() === email.toLowerCase(),
     );
-    if (matches.length < 2) return { name: `${base} · ${email}`, plan };
+    const prefix = grouped ? '' : base + ' ';
+    if (matches.length < 2) return { name: grouped ? email : `${base} · ${email}`, plan };
 
     // Personal and work logins can share an email. Show the plan once, up
     // front, so the distinction survives truncation in the narrow panel.
@@ -109,10 +130,10 @@ export class ProviderCatalogIndex {
       plan &&
       !matches.some(({ id: key }) => key !== id && view.providers[key]?.snapshot?.plan === plan)
     ) {
-      return { name: `${base} ${plan} · ${email}`, plan: null };
+      return { name: `${prefix}${plan} · ${email}`, plan: null };
     }
     const position = matches.findIndex((provider) => provider.id === id) + 1;
-    return { name: `${base} Account ${position} · ${email}`, plan };
+    return { name: `${prefix}Account ${position} · ${email}`, plan };
   }
 
   supportsSpend(id: string) {
