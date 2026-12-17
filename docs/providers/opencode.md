@@ -31,9 +31,22 @@ message database and counts migrated messages once. It respects `OPENCODE_DATA_D
 
 ## Multiple workspaces
 
-Open **Options → Accounts → Add account → OpenCode Go** and enter a Go API key for the
-workspace. OpenQuota checks the key against the usage endpoint before saving it in the system
-keyring. Choose a name to distinguish it from your other workspaces.
+Open **Options → Accounts → Add account → OpenCode Go**. Each workspace can use either a
+Console sign-in or a Go API key. OpenQuota checks the quota before saving the connection in the
+system keyring. Choose a name to distinguish it from your other workspaces.
+
+### Sign in with OpenCode
+
+Choose **Sign in with OpenCode CLI** with the native OpenCode CLI 2.6 or later on your PATH.
+Enter the device code on the OpenCode page and select the workspace. The CLI signs in using a
+temporary profile. Your existing CLI session and its active workspace stay in place.
+
+OpenQuota uses the selected workspace for both the Go quota and plan. The quota can still appear
+if the plan is unavailable. Use **Sign in again** on the card to reconnect the same member and
+workspace. To track another workspace, use **Add account**. Removing a card deletes its local
+session from the keyring.
+
+### Use a Go API key
 
 Use one key per workspace. The same key cannot be added twice. The quota response does not
 identify the workspace, so two different keys for one workspace can show the same limits.
@@ -44,6 +57,12 @@ OpenQuota checks the new key before replacing the old one. The workspace keeps i
 and pins. You can also restore a missing keyring entry here. Your CLI files and environment
 variables stay in place. Use a key from the same workspace because the Go endpoint cannot
 verify that the new key belongs to it.
+
+To keep a key-based card and use Console instead, choose **Replace Go key… → Switch to
+OpenCode sign-in**. Select the same workspace in the browser. OpenQuota checks the saved key's
+workspace with the [Console management API](https://opencode.ai/docs/console/api/management/).
+The key stays in place until the workspace matches and the new connection returns a valid quota.
+If the old key has expired, restore it or use **Add account** to sign in separately.
 
 Each workspace has separate quota readings. When the automatic connection is enabled, **Usage
 Trend** and the daily and 30-day readings appear once below the workspaces. **Total Spend**

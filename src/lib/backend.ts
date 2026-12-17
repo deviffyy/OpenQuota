@@ -30,7 +30,9 @@ export function signInCodex(providerId?: string) {
 }
 
 export function onAccountDeviceCode(handler: PayloadHandler<string>) {
-  return listen<string>('account-device-code', (event) => handler(event.payload), { target: 'main' });
+  return listen<string>('account-device-code', (event) => handler(event.payload), {
+    target: 'main',
+  });
 }
 
 export function signInCodexWithDevice(providerId?: string) {
@@ -53,6 +55,13 @@ export function saveOpenCodeWorkspace(key: string, providerId?: string) {
     'add_opencode_workspace',
     providerId ? { key, providerId } : { key },
   );
+}
+
+export function signInOpenCode(providerId?: string) {
+  return invoke<BootstrapState | null>('add_opencode_workspace', {
+    key: null,
+    providerId: providerId ?? null,
+  });
 }
 
 export function removeOpenCodeWorkspace(providerId: string) {
