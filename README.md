@@ -83,6 +83,8 @@ available in API-key-only sessions.
 - **Usage history.** Review today, yesterday, and the last 30 days of token usage and estimated
   spend.
 - **Pacing alerts.** See whether your current usage is likely to last until the next reset.
+- **Unused quota reminders.** Enable this in Settings to get a reminder when a multi-day quota
+  enters its last 24 hours with more than half left. Spending caps and estimates are excluded.
 - **Custom layouts.** Reorder providers and metrics, hide rows, and choose what stays visible.
 - **Desktop integration.** Launch at login, use a global shortcut, and follow the system theme.
 - **Fast refresh.** Cached values appear immediately and providers refresh automatically in the

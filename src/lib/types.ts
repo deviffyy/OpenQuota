@@ -204,6 +204,7 @@ export interface ProviderLayout {
 }
 
 export interface NotificationPreferences {
+  unusedQuota?: boolean;
   almostOut: boolean;
   cuttingItClose: boolean;
   willRunOut: boolean;

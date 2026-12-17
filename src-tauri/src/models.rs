@@ -712,6 +712,8 @@ pub enum WindowMode {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotificationPreferences {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unused_quota: bool,
     pub almost_out: bool,
     pub cutting_it_close: bool,
     pub will_run_out: bool,

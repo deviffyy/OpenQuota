@@ -55,7 +55,8 @@
   const anyNotificationEnabled = $derived(
     settings.notifications.almostOut ||
       settings.notifications.cuttingItClose ||
-      settings.notifications.willRunOut,
+      settings.notifications.willRunOut ||
+      settings.notifications.unusedQuota,
   );
   const notificationsNeedAttention = $derived(
     anyNotificationEnabled && settingsView.notificationPermission !== 'granted',
@@ -359,6 +360,21 @@
         onchange={(event) => patchNotification('willRunOut', event.currentTarget.checked)}
       /></label
     >
+    <label class="setting-row">
+      <span
+        ><b>Unused Quota</b><i
+          class="setting-info"
+          data-tooltip="Alert when more than half a multi-day quota remains in its last 24 hours. Spending caps are excluded."
+          aria-label="Alert when more than half a multi-day quota remains in its last 24 hours. Spending caps are excluded."
+          ><Icon name="about" size={12} strokeWidth={1.8} /></i
+        ></span
+      >
+      <input
+        type="checkbox"
+        checked={settings.notifications.unusedQuota ?? false}
+        onchange={(event) => patchNotification('unusedQuota', event.currentTarget.checked)}
+      />
+    </label>
     {#if notificationsNeedAttention}
       <div class="notification-actions">
         <div class="notification-attention" role="status">
