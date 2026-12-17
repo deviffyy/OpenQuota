@@ -1,4 +1,5 @@
 mod child_process;
+mod cli;
 mod commands;
 mod desktop_integration;
 mod hashing;
@@ -336,6 +337,9 @@ pub(crate) fn autostart_is_enabled(app: &AppHandle) -> Result<bool, ()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(code) = cli::run() {
+        std::process::exit(code);
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("claude-statusline")) {
         if !claude::statusline::run() {
             eprintln!("OpenQuota could not read the Claude Code profile or its status line.");

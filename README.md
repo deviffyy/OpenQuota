@@ -90,6 +90,29 @@ available in API-key-only sessions.
 
 OpenQuota runs locally and has no account, cloud backend, analytics, or usage telemetry of its own.
 
+## Command line
+
+Run the app once to fetch usage. Use the executable from your installation to read the last
+saved limits without opening the panel or making provider requests.
+
+```sh
+openquota usage
+openquota usage codex --json
+openquota usage --help
+```
+
+In Windows PowerShell, use `& "$env:LOCALAPPDATA\OpenQuota\openquota.exe" usage --json | ConvertFrom-Json`.
+On macOS the executable is in `OpenQuota.app/Contents/MacOS/`.
+
+JSON schema version 1 lists enabled accounts in `accounts`. Each entry contains a provider,
+an account number in panel order, the last measurement time, a stale flag, quotas and numeric
+values. Account numbers can change when you reorder accounts. Names, login IDs, local history
+and free-form text stay private. A missing measurement has a null `refreshedAt`. Readings ten
+minutes or older are marked stale. Expired limits are omitted.
+
+Exit codes are 0 for available data, 2 for invalid arguments, 3 for no measurements and 4 for
+a read or output error. An empty JSON report is still printed for exit code 3.
+
 ## Development
 
 Requirements:

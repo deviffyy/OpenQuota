@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
+dirs = "7"
 notify-rust = "4.18.0"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls"] }
 regex = "1"
@@ -50,7 +51,7 @@ security-framework = "3.7"
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.39"
 windows = "0.62"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "5.1", default-features = false, features = ["rt-async-io-crypto-rust"] }
