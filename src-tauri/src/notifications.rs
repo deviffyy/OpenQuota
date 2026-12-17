@@ -43,7 +43,11 @@ pub fn finish_refresh(
             settings.registry(),
             chrono::Utc::now(),
         );
-        let failed = deliver(app, &alerts);
+        let failed = deliver(
+            app,
+            &alerts,
+            preferences.quota_thresholds.map(|limits| limits.critical),
+        );
         if !failed.is_empty() {
             notifications.rollback(&failed);
         }
@@ -64,7 +68,7 @@ fn notification_snapshot(state: &ProviderViewState) -> Option<&ProviderSnapshot>
     state.snapshot.as_ref()
 }
 
-fn deliver(app: &AppHandle, alerts: &[PaceAlert]) -> Vec<PaceAlert> {
+fn deliver(app: &AppHandle, alerts: &[PaceAlert], critical: Option<u8>) -> Vec<PaceAlert> {
     if permission(app) != "granted" {
         if !alerts.is_empty() {
             crate::app_debug!(
@@ -85,7 +89,7 @@ fn deliver(app: &AppHandle, alerts: &[PaceAlert]) -> Vec<PaceAlert> {
                     "{} · {}\n{}",
                     alert.provider,
                     alert.metric,
-                    alert.milestone.body()
+                    alert.milestone.body(critical)
                 ),
             );
             if result.is_ok() {

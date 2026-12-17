@@ -719,6 +719,20 @@ pub struct NotificationPreferences {
     pub will_run_out: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuotaThresholds {
+    pub warning: u8,
+    pub critical: u8,
+}
+
+impl QuotaThresholds {
+    pub fn normalize(&mut self) {
+        self.warning = (self.warning.clamp(15, 70) + 2) / 5 * 5;
+        self.critical = (self.critical.clamp(5, 25) + 2) / 5 * 5;
+        self.critical = self.critical.min(self.warning - 5);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -744,6 +758,8 @@ pub struct AppSettings {
     pub global_shortcut: Option<String>,
     pub log_level: LogLevel,
     pub notifications: NotificationPreferences,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_thresholds: Option<QuotaThresholds>,
     pub total_spend_metric: TotalSpendMetric,
     pub total_spend_period: UsagePeriodSelection,
     pub detection_notice_dismissed: bool,
@@ -774,6 +790,7 @@ impl Default for AppSettings {
             global_shortcut: None,
             log_level: LogLevel::Info,
             notifications: NotificationPreferences::default(),
+            quota_thresholds: None,
             total_spend_metric: TotalSpendMetric::Cost,
             total_spend_period: UsagePeriodSelection::Today,
             detection_notice_dismissed: false,
@@ -816,9 +833,43 @@ pub struct SettingsViewState {
 mod tests {
     use super::{
         ApiKeyMutationOutcome, ApiKeyStatus, AppSettings, LogLevel, ProviderApiKeyState,
-        ProviderErrorKind, ProviderLink, ProviderSnapshot, ProviderViewState, UsagePeriod,
-        WindowMode,
+        ProviderErrorKind, ProviderLink, ProviderSnapshot, ProviderViewState, QuotaThresholds,
+        UsagePeriod, WindowMode,
     };
+
+    #[test]
+    fn thresholds_keep_old_settings_automatic_and_normalize_invalid_levels() {
+        let old: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.quota_thresholds, None);
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("quotaThresholds")
+            .is_none());
+        let mut custom = QuotaThresholds {
+            warning: 0,
+            critical: 250,
+        };
+        custom.normalize();
+        assert_eq!(
+            custom,
+            QuotaThresholds {
+                warning: 15,
+                critical: 10
+            }
+        );
+        let mut custom = QuotaThresholds {
+            warning: 255,
+            critical: 16,
+        };
+        custom.normalize();
+        assert_eq!(
+            custom,
+            QuotaThresholds {
+                warning: 70,
+                critical: 15
+            }
+        );
+    }
 
     #[test]
     fn older_settings_default_new_update_state_fields() {

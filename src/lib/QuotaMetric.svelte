@@ -7,7 +7,8 @@
     paceTooltip,
     projectPace,
   } from './pacing';
-  import type { QuotaWindow } from './types';
+  import { thresholdTone } from './quotaThresholds';
+  import type { QuotaThresholds, QuotaWindow } from './types';
 
   interface Props {
     quota: QuotaWindow;
@@ -16,6 +17,7 @@
     resetDisplay: 'countdown' | 'exact';
     timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
     alwaysShowPacing: boolean;
+    quotaThresholds?: QuotaThresholds | null;
     isSessionWindow?: boolean;
     onToggleUsage: () => void;
     onToggleReset: () => void;
@@ -28,6 +30,7 @@
     resetDisplay,
     timeFormat,
     alwaysShowPacing,
+    quotaThresholds,
     isSessionWindow = false,
     onToggleUsage,
     onToggleReset,
@@ -87,17 +90,19 @@
   const paceDetail = $derived(paceTooltip(pace));
   const roundedUsed = $derived(Math.round(used));
   const severity = $derived(
-    pace.severity === 'level'
-      ? roundedUsed >= 90
-        ? 'critical'
-        : roundedUsed >= 80
-          ? 'warning'
-          : 'normal'
-      : pace.severity === 'healthy'
-        ? 'normal'
-        : pace.severity === 'close'
-          ? 'warning'
-          : 'critical',
+    quotaThresholds
+      ? thresholdTone(used, quotaThresholds)
+      : pace.severity === 'level'
+        ? roundedUsed >= 90
+          ? 'critical'
+          : roundedUsed >= 80
+            ? 'warning'
+            : 'normal'
+        : pace.severity === 'healthy'
+          ? 'normal'
+          : pace.severity === 'close'
+            ? 'warning'
+            : 'critical',
   );
   const showPace = $derived(
     pace.severity === 'close' ||

@@ -53,6 +53,27 @@ function showAlways(value: QuotaWindow) {
   });
 }
 
+it.each([
+  [64.5, 'normal'],
+  [64.6, 'warning'],
+  [84.5, 'warning'],
+  [84.6, 'critical'],
+])('uses rounded remaining quota for custom levels at %s%% used', (used, tone) => {
+  const { container } = render(QuotaMetric, {
+    quota: quota(used),
+    now,
+    usageDisplay: 'used',
+    resetDisplay: 'countdown',
+    timeFormat: 'system',
+    alwaysShowPacing: false,
+    quotaThresholds: { warning: 35, critical: 15 },
+    onToggleUsage: vi.fn(),
+    onToggleReset: vi.fn(),
+  });
+  expect(container.querySelector('.meter')).toHaveClass('meter--' + tone);
+  expect(container.querySelector('.pace-warning')).toBeInTheDocument();
+});
+
 describe('quota pacing presentation', () => {
   it('shows the flame, run-out time, and projection tooltip', async () => {
     const onToggleReset = vi.fn();

@@ -31,15 +31,23 @@ struct GaugePaths {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn render_gauge(display_fraction: f64, remaining_fraction: f64) -> Image<'static> {
+pub(crate) fn render_gauge(
+    display_fraction: f64,
+    remaining_fraction: f64,
+    thresholds: Option<crate::models::QuotaThresholds>,
+) -> Image<'static> {
     Image::new_owned(
-        render_rgba(display_fraction, remaining_fraction),
+        render_rgba(display_fraction, remaining_fraction, thresholds),
         ICON_SIZE,
         ICON_SIZE,
     )
 }
 
-fn render_rgba(display_fraction: f64, remaining_fraction: f64) -> Vec<u8> {
+fn render_rgba(
+    display_fraction: f64,
+    remaining_fraction: f64,
+    thresholds: Option<crate::models::QuotaThresholds>,
+) -> Vec<u8> {
     let paths = gauge_paths();
     let mut pixmap = Pixmap::new(ICON_SIZE, ICON_SIZE).expect("tray icon dimensions are valid");
     let transform = Transform::from_scale(
@@ -48,7 +56,7 @@ fn render_rgba(display_fraction: f64, remaining_fraction: f64) -> Vec<u8> {
     );
 
     let display_fraction = sanitized_fraction(display_fraction);
-    let quota_color = quota_color(remaining_fraction);
+    let quota_color = quota_color(remaining_fraction, thresholds);
     draw_paths(&mut pixmap, &paths.track, TRACK_COLOR, transform);
     if display_fraction >= 1.0 {
         draw_paths(&mut pixmap, &paths.fill, quota_color, transform);
@@ -128,8 +136,21 @@ fn sanitized_fraction(fraction: f64) -> f64 {
     }
 }
 
-fn quota_color(remaining_fraction: f64) -> Rgba {
+fn quota_color(
+    remaining_fraction: f64,
+    thresholds: Option<crate::models::QuotaThresholds>,
+) -> Rgba {
     let remaining = sanitized_fraction(remaining_fraction);
+    if let Some(limits) = thresholds {
+        let left = (remaining * 100.0).round();
+        return if left <= f64::from(limits.critical) {
+            CRITICAL_COLOR
+        } else if left <= f64::from(limits.warning) {
+            CAUTION_COLOR
+        } else {
+            HEALTHY_COLOR
+        };
+    }
     if remaining >= HEALTHY_THRESHOLD {
         HEALTHY_COLOR
     } else if remaining > CRITICAL_THRESHOLD {
@@ -271,18 +292,30 @@ mod tests {
 
     #[test]
     fn remaining_quota_uses_three_status_colors() {
-        assert_eq!(quota_color(f64::NAN), CRITICAL_COLOR);
-        assert_eq!(quota_color(0.0), CRITICAL_COLOR);
-        assert_eq!(quota_color(0.2), CRITICAL_COLOR);
-        assert_eq!(quota_color(0.21), CAUTION_COLOR);
-        assert_eq!(quota_color(0.59), CAUTION_COLOR);
-        assert_eq!(quota_color(0.6), HEALTHY_COLOR);
-        assert_eq!(quota_color(1.0), HEALTHY_COLOR);
+        assert_eq!(quota_color(f64::NAN, None), CRITICAL_COLOR);
+        assert_eq!(quota_color(0.0, None), CRITICAL_COLOR);
+        assert_eq!(quota_color(0.2, None), CRITICAL_COLOR);
+        assert_eq!(quota_color(0.21, None), CAUTION_COLOR);
+        assert_eq!(quota_color(0.59, None), CAUTION_COLOR);
+        assert_eq!(quota_color(0.6, None), HEALTHY_COLOR);
+        assert_eq!(quota_color(1.0, None), HEALTHY_COLOR);
+    }
+
+    #[test]
+    fn custom_thresholds_compare_rounded_quota_left() {
+        let limits = Some(crate::models::QuotaThresholds {
+            warning: 40,
+            critical: 15,
+        });
+        assert_eq!(quota_color(0.154, limits), CRITICAL_COLOR);
+        assert_eq!(quota_color(0.16, limits), CAUTION_COLOR);
+        assert_eq!(quota_color(0.40, limits), CAUTION_COLOR);
+        assert_eq!(quota_color(0.41, limits), HEALTHY_COLOR);
     }
 
     #[test]
     fn renderer_produces_a_transparent_owned_rgba_icon() {
-        let rgba = render_rgba(0.5, 0.5);
+        let rgba = render_rgba(0.5, 0.5, None);
         assert_eq!(rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
         assert_eq!(&rgba[..4], &[0, 0, 0, 0]);
         assert!(rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
@@ -290,11 +323,11 @@ mod tests {
 
     #[test]
     fn renderer_uses_display_fraction_for_fill_and_remaining_fraction_for_color() {
-        let empty = render_rgba(0.0, 1.0);
-        let quarter = render_rgba(0.25, 1.0);
-        let half = render_rgba(0.5, 1.0);
-        let full = render_rgba(1.0, 1.0);
-        let depleted = render_rgba(1.0, 0.0);
+        let empty = render_rgba(0.0, 1.0, None);
+        let quarter = render_rgba(0.25, 1.0, None);
+        let half = render_rgba(0.5, 1.0, None);
+        let full = render_rgba(1.0, 1.0, None);
+        let depleted = render_rgba(1.0, 0.0, None);
         let alpha_weight = |rgba: &[u8]| {
             rgba.as_chunks::<4>()
                 .0

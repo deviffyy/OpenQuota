@@ -1194,6 +1194,37 @@ describe('OpenQuota dashboard', () => {
     expect(screen.getByRole('checkbox', { name: /Almost Out/ })).toBeChecked();
   });
 
+  it('opts into remaining quota thresholds and keeps critical below warning', async () => {
+    render(App);
+    await screen.findByText('Plus');
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const toggle = screen.getByRole('checkbox', { name: /Custom Thresholds/ });
+    expect(toggle).not.toBeChecked();
+    await fireEvent.click(toggle);
+    const warning = () => screen.getByRole('combobox', { name: 'Warning threshold' });
+    const critical = () => screen.getByRole('combobox', { name: 'Critical threshold' });
+    expect(warning()).toHaveTextContent('20%');
+    expect(critical()).toHaveTextContent('10%');
+    await fireEvent.click(critical());
+    await fireEvent.click(screen.getByRole('option', { name: '25%' }));
+    expect(warning()).toHaveTextContent('30%');
+    await fireEvent.click(warning());
+    await fireEvent.click(screen.getByRole('option', { name: '15%' }));
+    expect(critical()).toHaveTextContent('10%');
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        'save_app_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({ quotaThresholds: { warning: 15, critical: 10 } }),
+        }),
+      ),
+    );
+    await fireEvent.click(toggle);
+    expect(screen.queryByRole('combobox', { name: 'Critical threshold' })).not.toBeInTheDocument();
+    expect(mocks.invoke).not.toHaveBeenCalledWith('request_notification_permission');
+  });
+
   it('keeps unused quota reminders off until selected and requests permission', async () => {
     render(App);
     await screen.findByText('Plus');

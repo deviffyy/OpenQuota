@@ -3,6 +3,7 @@
   import Icon from './Icon.svelte';
   import type { DesktopPlatform } from './platform';
   import SelectMenu from './SelectMenu.svelte';
+  import { defaultThresholds } from './quotaThresholds';
   import type {
     AppSettings,
     NotificationPreferences,
@@ -45,6 +46,21 @@
   let recording = $state(false);
   let logActionError = $state<string | null>(null);
   const settings = $derived(settingsView.settings);
+  const thresholds = $derived(settings.quotaThresholds);
+  const almostOutHint = $derived(
+    thresholds
+      ? `Alert at ${thresholds.critical}% remaining or less.`
+      : 'Alert when a limit drops below 10% remaining.',
+  );
+
+  function percentageOptions(min: number, max: number) {
+    return Array.from({ length: (max - min) / 5 + 1 }, (_, i) => {
+      const value = String(min + i * 5);
+      return { value, label: value + '%' };
+    });
+  }
+  const warningOptions = percentageOptions(15, 70);
+  const criticalOptions = percentageOptions(5, 25);
   const revealLogLabel = $derived(
     platform === 'macos'
       ? 'Reveal in Finder'
@@ -312,6 +328,55 @@
         onchange={(event) => patch({ alwaysShowPacing: event.currentTarget.checked })}
       /></label
     >
+    <label class="setting-row">
+      <span
+        ><b>Custom Thresholds</b><i
+          class="setting-info"
+          data-tooltip="Set colors and low quota alerts by percentage remaining."
+          aria-label="Set colors and low quota alerts by percentage remaining."
+          ><Icon name="about" size={12} strokeWidth={1.8} /></i
+        ></span
+      >
+      <input
+        type="checkbox"
+        checked={!!thresholds}
+        onchange={(event) =>
+          patch({ quotaThresholds: event.currentTarget.checked ? defaultThresholds : null })}
+      />
+    </label>
+    {#if thresholds}
+      {@const { warning, critical } = thresholds}
+      <div class="setting-row">
+        <span><b>Warning</b></span>
+        <SelectMenu
+          label="Warning threshold"
+          value={String(warning)}
+          options={warningOptions}
+          onChange={(value) =>
+            patch({
+              quotaThresholds: {
+                warning: Number(value),
+                critical: Math.min(critical, Number(value) - 5),
+              },
+            })}
+        />
+      </div>
+      <div class="setting-row">
+        <span><b>Critical</b></span>
+        <SelectMenu
+          label="Critical threshold"
+          value={String(critical)}
+          options={criticalOptions}
+          onChange={(value) =>
+            patch({
+              quotaThresholds: {
+                critical: Number(value),
+                warning: Math.max(warning, Number(value) + 5),
+              },
+            })}
+        />
+      </div>
+    {/if}
   </div>
 
   <div class="settings-section">
@@ -322,9 +387,8 @@
       ><span
         ><b>Almost Out</b><i
           class="setting-info"
-          data-tooltip="Alert when a limit drops below 10% remaining."
-          aria-label="Alert when a limit drops below 10% remaining."
-          ><Icon name="about" size={12} strokeWidth={1.8} /></i
+          data-tooltip={almostOutHint}
+          aria-label={almostOutHint}><Icon name="about" size={12} strokeWidth={1.8} /></i
         ></span
       ><input
         type="checkbox"

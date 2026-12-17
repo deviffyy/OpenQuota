@@ -81,7 +81,13 @@ pub fn update(
     #[cfg(not(target_os = "macos"))]
     {
         let icon = primary_gauge(&groups)
-            .map(|gauge| tray_icon::render_gauge(gauge.display_fraction, gauge.remaining_fraction))
+            .map(|gauge| {
+                tray_icon::render_gauge(
+                    gauge.display_fraction,
+                    gauge.remaining_fraction,
+                    settings.quota_thresholds,
+                )
+            })
             .unwrap_or_else(mark_icon);
         if tray.set_icon(Some(icon)).is_err() {
             crate::app_warn!("tray", "tray icon update failed");
