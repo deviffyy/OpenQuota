@@ -8,9 +8,9 @@
     addCodexProfile,
     saveOpenCodeWorkspace,
     removeOpenCodeWorkspace,
-    cancelCodexSignIn,
+    cancelAccountSignIn,
     signInCodex,
-    onCodexDeviceCode,
+    onAccountDeviceCode,
     signInCodexWithDevice,
     removeCodexProfile,
     getLogPath,
@@ -222,7 +222,7 @@
   }
   function cancelSignIn() {
     deviceCode = null;
-    void cancelCodexSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
+    void cancelAccountSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
   }
   async function changeAccount(action: AccountAction, id?: string, key = '') {
     if (accountPending) return false;
@@ -799,7 +799,7 @@
     });
     listeners.add(onUsageState((state) => (viewState = state)));
     listeners.add(
-      onCodexDeviceCode((code) => {
+      onAccountDeviceCode((code) => {
         if (accountPending === 'device') deviceCode = code;
       }),
     );

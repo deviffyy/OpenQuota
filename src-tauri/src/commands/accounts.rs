@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::{
@@ -135,8 +135,20 @@ pub async fn remove_opencode_workspace(
 }
 
 #[tauri::command]
-pub fn cancel_codex_sign_in(profiles: State<'_, Arc<CodexProfiles>>) {
-    profiles.cancel_login();
+pub fn cancel_account_sign_in(pending: State<'_, crate::providers::AccountSignIn>) {
+    pending.cancel();
+}
+
+fn show_login(app: &AppHandle, url: &str, code: Option<&str>) -> bool {
+    if let Some(code) = code {
+        if app
+            .emit_to(crate::window::MAIN_WINDOW, "account-device-code", code)
+            .is_err()
+        {
+            return false;
+        }
+    }
+    app.opener().open_url(url, None::<&str>).is_ok()
 }
 
 #[tauri::command]
@@ -150,22 +162,13 @@ pub async fn sign_in_codex(
     device_code: Option<bool>,
 ) -> Result<Option<BootstrapState>, String> {
     let _dialog = popup.native_dialog();
-    let (home, mut cancel) = profiles.start_login()?;
+    let mut cancel = app.state::<crate::providers::AccountSignIn>().begin()?;
+    let home = profiles.login_home()?;
     let Some(reading) = browser::sign_in(
         home.path(),
         &mut cancel,
         device_code.unwrap_or_default(),
-        |url, code| {
-            if let Some(code) = code {
-                if app
-                    .emit_to(crate::window::MAIN_WINDOW, "codex-device-code", code)
-                    .is_err()
-                {
-                    return false;
-                }
-            }
-            app.opener().open_url(url, None::<&str>).is_ok()
-        },
+        |url, code| show_login(&app, url, code),
     )
     .await
     .map_err(|e| e.to_string())?

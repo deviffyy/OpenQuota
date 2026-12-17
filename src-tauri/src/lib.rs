@@ -352,6 +352,7 @@ pub fn run() {
             None,
         ))
         .manage(PopupDismissGuard::default())
+        .manage(providers::AccountSignIn::default())
         .manage(updates::UpdateCoordinator::default())
         .setup(|app| {
             logging::init(logging::default_log_path(), models::LogLevel::Info);
@@ -510,7 +511,7 @@ pub fn run() {
             commands::accounts::add_opencode_workspace,
             commands::accounts::remove_opencode_workspace,
             commands::accounts::sign_in_codex,
-            commands::accounts::cancel_codex_sign_in,
+            commands::accounts::cancel_account_sign_in,
             commands::accounts::remove_codex_profile,
             commands::provider::open_provider_link,
             commands::provider::get_provider_api_key_state,

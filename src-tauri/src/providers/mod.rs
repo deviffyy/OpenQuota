@@ -26,6 +26,32 @@ pub use registry::ProviderRegistry;
 
 use crate::models::{ApiKeyStatus, ProviderDefinition, ProviderErrorKind, ProviderSnapshot};
 
+use std::sync::Mutex;
+use tokio::sync::oneshot;
+
+#[derive(Default)]
+pub(crate) struct AccountSignIn(Mutex<Option<oneshot::Sender<()>>>);
+
+impl AccountSignIn {
+    pub fn begin(&self) -> Result<oneshot::Receiver<()>, String> {
+        let mut pending = self.0.lock().map_err(|_| "Sign-in unavailable.")?;
+        if pending.as_ref().is_some_and(|tx| !tx.is_closed()) {
+            return Err("Another sign-in is in progress.".into());
+        }
+        let (send, receive) = oneshot::channel();
+        *pending = Some(send);
+        Ok(receive)
+    }
+
+    pub fn cancel(&self) {
+        if let Ok(mut pending) = self.0.lock() {
+            if let Some(send) = pending.take() {
+                let _ = send.send(());
+            }
+        }
+    }
+}
+
 pub fn provider_family(provider_id: &str) -> &str {
     provider_id
         .split_once('@')

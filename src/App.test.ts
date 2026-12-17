@@ -240,10 +240,10 @@ describe('OpenQuota dashboard', () => {
       );
       if (source === 'browser') {
         await fireEvent.blur(window);
-        expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_codex_sign_in');
+        expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_account_sign_in');
         const hidden = mocks.listen.mock.calls.find(([name]) => name === 'main-window-hidden')!;
         hidden[1]({ payload: undefined });
-        expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_codex_sign_in');
+        expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_account_sign_in');
       }
       finishLogin();
       expect(await screen.findByRole('heading', { name: label })).toBeVisible();
@@ -432,7 +432,7 @@ describe('OpenQuota dashboard', () => {
         });
       if (command === 'sign_in_codex')
         return new Promise((resolve) => (cancel = () => resolve(null)));
-      if (command === 'cancel_codex_sign_in') {
+      if (command === 'cancel_account_sign_in') {
         cancel();
         return Promise.resolve();
       }
@@ -442,7 +442,7 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(await screen.findByLabelText('Open options'));
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
-    const listener = mocks.listen.mock.calls.find(([event]) => event === 'codex-device-code')!;
+    const listener = mocks.listen.mock.calls.find(([event]) => event === 'account-device-code')!;
     expect(listener[2]).toEqual({ target: 'main' });
     await fireEvent.click(screen.getByRole('button', { name: 'Use device code' }));
     expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', {
@@ -455,7 +455,7 @@ describe('OpenQuota dashboard', () => {
     expect(mocks.invoke).toHaveBeenCalledWith('dismiss_main_window');
     const hidden = mocks.listen.mock.calls.find(([name]) => name === 'main-window-hidden')!;
     hidden[1]({ payload: undefined });
-    expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_codex_sign_in');
+    expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_account_sign_in');
     expect(screen.getByText('EXAM-PLE1')).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
     await waitFor(() => expect(screen.queryByText('EXAM-PLE1')).not.toBeInTheDocument());
@@ -470,7 +470,7 @@ describe('OpenQuota dashboard', () => {
     mockInvoke((command, args) => {
       if (command === 'sign_in_codex')
         return new Promise((resolve) => (cancel = () => resolve(null)));
-      if (command === 'cancel_codex_sign_in') {
+      if (command === 'cancel_account_sign_in') {
         cancel();
         return Promise.resolve();
       }
@@ -483,7 +483,7 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: /Add Codex account/ }));
     expect(screen.getByRole('button', { name: /Waiting for sign-in/ })).toBeDisabled();
     await fireEvent.click(screen.getByRole('button', { name: action }));
-    expect(mocks.invoke).toHaveBeenCalledWith('cancel_codex_sign_in');
+    expect(mocks.invoke).toHaveBeenCalledWith('cancel_account_sign_in');
     if (action === 'Back') {
       expect(await screen.findByText('Plus')).toBeVisible();
     } else {
