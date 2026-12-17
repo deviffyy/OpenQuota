@@ -133,7 +133,7 @@ function formatDuration(milliseconds: number) {
   return `${remainder}m`;
 }
 
-function level(): PaceProjection {
+export function level(): PaceProjection {
   return { severity: 'level', projectedUsedPercent: null, evenPacePercent: null, runOutAt: null };
 }
 

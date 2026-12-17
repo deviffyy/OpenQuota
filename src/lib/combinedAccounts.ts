@@ -1,0 +1,131 @@
+import type { ProviderCatalogIndex } from './metrics';
+import type {
+  MetricLayout,
+  ProviderSnapshot,
+  ProviderViewState,
+  QuotaWindow,
+  ValueMetric,
+} from './types';
+
+export interface AccountReading {
+  state?: ProviderViewState;
+  snapshot: ProviderSnapshot;
+  alwaysMetrics: MetricLayout[];
+  demandMetrics: MetricLayout[];
+}
+
+type Limit = { kind: 'quota'; data: QuotaWindow } | { kind: 'value'; data: ValueMetric };
+
+type Row = Limit & { key: string; count: number; always: boolean };
+
+export function combinedPlan(accounts: AccountReading[]) {
+  const plans = new Set(accounts.map((a) => a.snapshot.plan).filter(Boolean));
+  return plans.size > 1 ? 'Multiple plans' : ([...plans][0] ?? null);
+}
+
+function resetTime(iso: string | null) {
+  const time = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(time) ? time : Infinity;
+}
+
+function usable(q: QuotaWindow, now: number) {
+  if (resetTime(q.resetsAt) <= now) return false;
+  if (q.format === 'percent') return Number.isFinite(q.usedPercent);
+  return (
+    q.limitValue !== null &&
+    Number.isFinite(q.limitValue) &&
+    q.limitValue > 0 &&
+    Number.isFinite(q.usedValue)
+  );
+}
+
+// A percentage is an equal share. A measured allowance contributes its own
+// capacity. Overage counts as spend but cannot consume another account's balance.
+function combineQuotas(windows: QuotaWindow[]): QuotaWindow {
+  const first = windows[0];
+  const percent = first.format === 'percent';
+  let used = 0,
+    consumed = 0,
+    limit = 0;
+  let resetsAt: string | null = null;
+  for (const q of windows) {
+    const cap = percent ? 100 : q.limitValue!;
+    const amount = Math.max(0, percent ? q.usedPercent : q.usedValue!);
+    used += amount;
+    consumed += Math.min(cap, amount);
+    limit += cap;
+    if (resetTime(q.resetsAt) < resetTime(resetsAt)) resetsAt = q.resetsAt;
+  }
+  return {
+    ...first,
+    usedPercent: (consumed / limit) * 100,
+    usedValue: percent ? null : used,
+    limitValue: percent ? null : limit,
+    resetsAt,
+    estimated: windows.some((q) => q.estimated),
+    sourceNote: windows.find((q) => q.estimated)?.sourceNote,
+  };
+}
+
+function combineValues(metrics: ValueMetric[]): ValueMetric {
+  const values: ValueMetric['values'] = [];
+  for (const metric of metrics) {
+    for (const value of metric.values) {
+      const same = values.find((v) => v.kind === value.kind && v.label === value.label);
+      if (same) {
+        same.number += value.number;
+        same.estimated ||= value.estimated;
+      } else values.push({ ...value });
+    }
+  }
+  return {
+    ...metrics[0],
+    values,
+    expiriesAt: metrics.flatMap((m) => m.expiriesAt).sort((a, b) => resetTime(a) - resetTime(b)),
+  };
+}
+
+export function combinedLimits(
+  accounts: AccountReading[],
+  catalog: ProviderCatalogIndex,
+  now: number,
+): Row[] {
+  type Group = { always: boolean } & (
+    { kind: 'quota'; items: QuotaWindow[] } | { kind: 'value'; items: ValueMetric[] }
+  );
+  const groups = new Map<string, Group>();
+  for (const { snapshot, alwaysMetrics, demandMetrics } of accounts) {
+    for (const layout of [...alwaysMetrics, ...demandMetrics]) {
+      const source = catalog.metric(layout.id)?.source;
+      if (!source || !('sourceId' in source) || source.kind === 'status') continue;
+      const always = layout.section === 'alwaysVisible';
+      const quota =
+        source.kind !== 'value' && snapshot.quotas.find((q) => q.id === source.sourceId);
+      if (quota) {
+        if (!usable(quota, now)) continue;
+        // Never pool different periods, currencies or count units.
+        const key = JSON.stringify([quota.id, quota.format, quota.unit, quota.periodSeconds]);
+        const group = groups.get(key);
+        if (group?.kind === 'quota') {
+          group.always ||= always;
+          group.items.push(quota);
+        } else groups.set(key, { kind: 'quota', always, items: [quota] });
+      } else if (source.kind !== 'quota') {
+        const metric = snapshot.valueMetrics.find((m) => m.id === source.sourceId);
+        if (!metric?.values.length) continue;
+        const key = 'value:' + metric.id;
+        const group = groups.get(key);
+        if (group?.kind === 'value') {
+          group.always ||= always;
+          group.items.push(metric);
+        } else groups.set(key, { kind: 'value', always, items: [metric] });
+      }
+    }
+  }
+  return [...groups].map(([key, group]) => {
+    const common = { key, always: group.always, count: group.items.length };
+    return group.kind === 'quota'
+      ? { ...common, kind: 'quota', data: combineQuotas(group.items) }
+      : { ...common, kind: 'value', data: combineValues(group.items) };
+  });
+}

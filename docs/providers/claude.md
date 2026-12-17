@@ -28,6 +28,11 @@ to the same Claude account are combined automatically.
 Account cards can be renamed from Customize or from the dashboard. If a login is removed, its card
 is hidden and returns with its previous customization when the login is detected again.
 
+Turn on **Combine Claude accounts** in **Options → Accounts** for a single overview. Each
+percentage averages accounts reporting the same limit and period. The reset time is the next
+known reset. Extra usage adds each account's remaining budget separately and keeps uncapped
+spending on its own row. Expand the account count to see individual limits and local history.
+
 Live subscription limits currently require a Claude Code login. On macOS, OpenQuota can recognize
 that Claude Desktop is installed, but it does not reuse Desktop's encrypted session. Run `claude`
 and sign in once if Desktop is your only Claude login.

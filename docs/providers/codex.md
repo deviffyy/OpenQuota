@@ -69,6 +69,11 @@ Reset credits on connected cards are read-only.
 With multiple accounts, one Codex card lists each account's limits and credits separately. Drag the
 heading to move the whole card or an account name to change the order inside it.
 
+For a single overview, turn on **Combine Codex accounts** in **Options → Accounts**. Each
+percentage averages the accounts reporting that limit. A count such as **1/2** means only one
+account contributed. The reset time is the next known reset, and a reset credit total is
+read-only. Expand **2 accounts** to see individual limits, actions and pins.
+
 By default, **Usage Trend** appears once below the accounts. Expand the arrow below the trend
 to see token counts and estimated costs for today, yesterday and the last 30 days. Hover over a
 reading for the model breakdown when available. In **Customize**, changes to these metrics apply

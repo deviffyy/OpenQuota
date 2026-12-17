@@ -9,6 +9,8 @@
   import ProviderNoticeRow from './ProviderNoticeRow.svelte';
   import Icon from './Icon.svelte';
   import MetricRenderer from './MetricRenderer.svelte';
+  import CombinedLimits from './CombinedLimits.svelte';
+  import { combinedPlan } from './combinedAccounts';
   import LocalHistory from './LocalHistory.svelte';
   import TotalSpend from './TotalSpend.svelte';
   import type { SpendProjection } from './totalSpend';
@@ -456,6 +458,8 @@
 {#each groups as { id, accounts, hasLocalSource } (id)}
   {@const grouped = accounts.length > 1}
   {@const label = catalog.displayName(id)}
+  {@const combined =
+    grouped && catalog.combinableFamilies.includes(id) && settings.combinedAccounts?.includes(id)}
   <div
     class="provider-reorder-shell"
     class:provider-reorder-shell--content-morph={demandMorphing}
@@ -487,14 +491,43 @@
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"><Icon name="grip-dots" size={13} /></span
         >
         <h1>{label}</h1>
-        <span class="plan">{accounts.length} accounts</span>
+        {#if combined}
+          {@const plan = combinedPlan(accounts)}
+          {#if plan}<span class="plan">{plan}</span>{/if}
+          <span
+            class="combined-hint"
+            role="img"
+            aria-label="Combined limits"
+            data-tooltip="Percentages average the accounts reporting each limit. Reset times show the next account to reset."
+          >
+            <Icon name="about" size={12} />
+          </span>
+        {:else}
+          <span class="plan">{accounts.length} accounts</span>
+        {/if}
         <span class="provider-mark group-mark"><ProviderIcon providerId={id} size={17} /></span>
       </header>
     {/if}
     <div class:account-group={grouped || hasLocalSource} class:multi-account={grouped}>
-      {#each accounts as account (account.provider.id)}
-        {@render accountCard(account, grouped, id)}
-      {/each}
+      {#snippet individualAccounts()}
+        {#each accounts as account (account.provider.id)}
+          {@render accountCard(account, grouped, id)}
+        {/each}
+      {/snippet}
+      {#if combined}
+        <CombinedLimits
+          {label}
+          {accounts}
+          {settings}
+          {catalog}
+          {now}
+          {onSettingsChange}
+          onToggle={beginDemandMorph}
+          children={individualAccounts}
+        />
+      {:else}
+        {@render individualAccounts()}
+      {/if}
       {#if hasLocalSource}
         <LocalHistory
           {id}
@@ -824,6 +857,11 @@
 {/if}
 
 <style>
+  .combined-hint {
+    display: flex;
+    align-items: center;
+    color: var(--secondary);
+  }
   .account-group {
     background: var(--card);
     border-radius: 12px;

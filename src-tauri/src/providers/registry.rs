@@ -114,6 +114,11 @@ impl ProviderRegistry {
         Ok(Self(RwLock::new(Arc::new(RegistrySnapshot {
             runtimes,
             catalog: ProviderCatalog {
+                combinable_families: definitions
+                    .iter()
+                    .filter(|d| matches!(d.id.as_str(), "claude" | "codex"))
+                    .map(|d| d.id.clone())
+                    .collect(),
                 providers: definitions,
                 account_aliases,
                 api_key_provider_ids,

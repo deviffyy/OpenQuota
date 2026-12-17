@@ -848,6 +848,11 @@ fn normalize_with_persisted_accounts(
     let catalog = registry.catalog();
     let migrating_to_multi_provider = settings.schema_version < 3;
     settings.schema_version = 7;
+    settings
+        .combined_accounts
+        .retain(|id| catalog.combinable_families.contains(id));
+    settings.combined_accounts.sort_unstable();
+    settings.combined_accounts.dedup();
     settings.dismissed_update_version = settings
         .dismissed_update_version
         .take()
@@ -1595,6 +1600,31 @@ mod tests {
             .activate_account("codex", "codex", "bbbbbbbb22222222")
             .unwrap());
         assert_eq!(service.account_revision(), initial_revision + 2);
+    }
+
+    #[test]
+    fn combined_accounts_round_trip_without_changing_account_layouts() {
+        let directory = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
+        let load =
+            || SettingsService::new_for_test(storage.clone(), catalog(), &HashSet::new()).unwrap();
+        let service = load();
+        let mut settings = service.get();
+        let layouts = settings.providers.clone();
+        assert!(settings.combined_accounts.is_empty());
+        settings.combined_accounts = ["codex", "codex@1234abcd", "cursor", "claude", "codex"]
+            .map(String::from)
+            .to_vec();
+        service
+            .update_from_view(
+                settings,
+                service.settings_revision(),
+                service.account_revision(),
+            )
+            .unwrap();
+        let reloaded = load().get();
+        assert_eq!(reloaded.combined_accounts, ["claude", "codex"]);
+        assert_eq!(reloaded.providers, layouts);
     }
 
     #[test]

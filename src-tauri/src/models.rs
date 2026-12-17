@@ -577,6 +577,8 @@ pub struct ProviderDefinition {
 pub struct ProviderCatalog {
     pub providers: Vec<ProviderDefinition>,
     #[serde(default)]
+    pub combinable_families: Vec<String>,
+    #[serde(default)]
     pub account_aliases: BTreeMap<String, String>,
     #[serde(default)]
     pub api_key_provider_ids: Vec<String>,
@@ -725,6 +727,8 @@ pub struct AppSettings {
     pub known_provider_ids: Vec<String>,
     pub provider_names: BTreeMap<String, String>,
     pub hide_account_names: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub combined_accounts: Vec<String>,
     pub show_total_spend: bool,
     pub theme: ThemePreference,
     pub density: DensityPreference,
@@ -755,6 +759,7 @@ impl Default for AppSettings {
             known_provider_ids: Vec::new(),
             provider_names: BTreeMap::new(),
             hide_account_names: false,
+            combined_accounts: Vec::new(),
             show_total_spend: true,
             theme: ThemePreference::System,
             density: DensityPreference::Default,
@@ -834,6 +839,7 @@ mod tests {
         assert_eq!(settings.dismissed_update_version, None);
         assert!(settings.provider_names.is_empty());
         assert!(!settings.hide_account_names);
+        assert!(settings.combined_accounts.is_empty());
         assert_eq!(settings.last_update_check_at, None);
         assert_eq!(settings.log_level, LogLevel::Info);
         assert_eq!(settings.window_mode, WindowMode::Popup);

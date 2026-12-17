@@ -61,6 +61,10 @@
     if (catalog.isBrowserProfile(id)) return 'ChatGPT sign-in';
     return catalog.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
   }
+  function setCombined(family: string, checked: boolean) {
+    const others = (settings.combinedAccounts ?? []).filter((id) => id !== family);
+    onChange({ ...settings, combinedAccounts: checked ? [...others, family] : others });
+  }
   function updateProvider(provider: ProviderLayout) {
     onChange({
       ...settings,
@@ -158,6 +162,18 @@
     {#if !visible.length}
       <p class="empty-accounts">No accounts detected. Add an account or sign in with your CLI.</p>
     {/if}
+    {#each catalog.combinableFamilies as family (family)}
+      {#if visible.filter((p) => catalog.groupId(p.id) === family).length > 1}
+        <label class="combine-accounts">
+          <span>Combine {catalog.displayName(family)} accounts</span>
+          <input
+            type="checkbox"
+            checked={settings.combinedAccounts?.includes(family) ?? false}
+            onchange={(event) => setCombined(family, event.currentTarget.checked)}
+          />
+        </label>
+      {/if}
+    {/each}
   {/if}
   <div class="customize-list" role="list">
     {#each visible as provider (provider.id)}
@@ -231,6 +247,15 @@
 </section>
 
 <style>
+  .combine-accounts {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
   .add-account {
     margin: 0 0 8px;
     color: var(--meter-fill);
