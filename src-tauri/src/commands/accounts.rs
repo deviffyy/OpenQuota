@@ -7,7 +7,7 @@ use crate::{
     providers::{
         codex::{browser, profiles::CodexProfiles},
         is_account_provider_id,
-        opencode::workspaces::Workspace,
+        opencode::{login, workspaces::Workspace},
         provider_family, ProviderRefresh,
     },
     service::ProviderService,
@@ -22,39 +22,72 @@ pub async fn add_opencode_workspace(
     storage: State<'_, Arc<Storage>>,
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
-    key: String,
+    key: Option<String>,
     provider_id: Option<String>,
-) -> Result<BootstrapState, String> {
+) -> Result<Option<BootstrapState>, String> {
     let db = storage.inner().clone();
-    let key = zeroize::Zeroizing::new(key);
+    let key = key.map(zeroize::Zeroizing::new);
     let previous = provider_id
         .as_deref()
         .map(|id| {
             settings
                 .registry()
                 .runtime(id)
-                .filter(|runtime| runtime.is_key_profile() && provider_family(id) == "opencode")
+                .filter(|runtime| {
+                    runtime.is_key_profile()
+                        && provider_family(id) == "opencode"
+                        && (key.is_none() || !runtime.is_browser_profile())
+                })
                 .ok_or("Unknown OpenCode workspace.")
         })
         .transpose()?;
-    let (workspace, reading, key) = tauri::async_runtime::spawn_blocking(move || {
-        let workspace = Arc::new(Workspace::prepare(&db, key.trim(), provider_id.as_deref())?);
-        let snapshot = workspace
-            .check(key.trim())
-            .map_err(|error| error.to_string())?;
-        let reading = ProviderRefresh {
-            snapshot,
-            cache_identity: Some(workspace.identity.clone()),
-            source: crate::models::SnapshotSource::Live,
-            account_label: None,
-            account: None,
+    let popup = app.state::<crate::popup::PopupDismissGuard>();
+    let _dialog = key.is_none().then(|| popup.native_dialog());
+    let mut cancel = None;
+    let credential = if let Some(key) = key {
+        WorkspaceLogin::Key(key)
+    } else {
+        let mut receiver = app.state::<crate::providers::AccountSignIn>().begin()?;
+        let Some(session) =
+            login::sign_in(&mut receiver, |url, code| show_login(&app, url, Some(code))).await?
+        else {
+            return Ok(None);
         };
-        Ok::<_, String>((workspace, reading, key))
+        cancel = Some(receiver);
+        WorkspaceLogin::Console(session)
+    };
+    let previous_key = previous
+        .as_ref()
+        .filter(|p| !p.is_browser_profile())
+        .map(|p| {
+            p.account_identity()
+                .map(str::to_owned)
+                .ok_or("Unknown workspace.")
+        })
+        .transpose()?;
+    let (workspace, reading, credential) = tauri::async_runtime::spawn_blocking(move || {
+        let workspace = Arc::new(credential.prepare(&db, provider_id.as_deref())?);
+        let reading = match &credential {
+            WorkspaceLogin::Console(session) => workspace
+                .verify_console(session, previous_key.as_deref())
+                .map_err(|e| e.to_string())?,
+            WorkspaceLogin::Key(key) => ProviderRefresh {
+                snapshot: workspace.check(key.trim()).map_err(|e| e.to_string())?,
+                cache_identity: Some(workspace.identity.clone()),
+                source: crate::models::SnapshotSource::Live,
+                account_label: None,
+                account: None,
+            },
+        };
+        Ok::<_, String>((workspace, reading, credential))
     })
     .await
-    .map_err(|_| "Could not verify the Go key.")??;
+    .map_err(|_| "Could not verify the OpenCode workspace.")??;
     {
         let _guard = settings.lock_command_mutation().await;
+        if cancel.as_mut().is_some_and(|rx| rx.try_recv().is_ok()) {
+            return Ok(None);
+        }
         let id = workspace.id.clone();
         let identity = workspace.identity.clone();
         // The workspace may have been removed or edited during the network read.
@@ -67,9 +100,13 @@ pub async fn add_opencode_workspace(
         let db = storage.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
             let target = previous.as_ref().map(|_| id.as_str());
-            if Workspace::prepare(&db, key.trim(), target)?.id != id {
+            if credential.prepare(&db, target)?.id != id {
                 return Err("Workspace changed. Try again.".into());
             }
+            let key = match credential {
+                WorkspaceLogin::Key(key) => key,
+                WorkspaceLogin::Console(session) => session.encode()?,
+            };
             let source = match &previous {
                 Some(old) => {
                     ProfileSource::ReplaceKey(old.account_identity().ok_or("Unknown workspace.")?)
@@ -85,7 +122,21 @@ pub async fn add_opencode_workspace(
     }
     refresh_covered_opencode(&service, &settings).await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
-    Ok(get_bootstrap_state(app, service, settings))
+    Ok(Some(get_bootstrap_state(app.clone(), service, settings)))
+}
+
+enum WorkspaceLogin {
+    Key(zeroize::Zeroizing<String>),
+    Console(login::Session),
+}
+
+impl WorkspaceLogin {
+    fn prepare(&self, storage: &Storage, target: Option<&str>) -> Result<Workspace, String> {
+        match self {
+            Self::Key(key) => Workspace::prepare(storage, key.trim(), target),
+            Self::Console(session) => Workspace::for_session(storage, session, target),
+        }
+    }
 }
 
 async fn refresh_covered_opencode(service: &Arc<ProviderService>, settings: &SettingsService) {

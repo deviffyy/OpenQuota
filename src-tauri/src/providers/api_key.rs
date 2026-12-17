@@ -323,6 +323,12 @@ mod tests {
     #[derive(Default)]
     struct MemorySecrets(Mutex<HashMap<String, Vec<u8>>>);
 
+    impl ApiKeyStore {
+        pub(crate) fn in_memory() -> Self {
+            store(Arc::new(MemorySecrets::default()), &[])
+        }
+    }
+
     impl SecretBackend for MemorySecrets {
         fn read(&self, account: &str) -> Result<Option<SecretBytes>, String> {
             Ok(self

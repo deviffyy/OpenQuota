@@ -52,6 +52,44 @@ fn test_client(url: &str) -> OpenCodeClient {
     OpenCodeClient::for_test(url, Duration::from_secs(1))
 }
 
+pub(super) fn mock_console(
+    handle: impl Fn(&str, &str) -> (u16, &'static str) + Send + 'static,
+) -> String {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+        time::Instant,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                if reader.read_line(&mut request).unwrap_or(0) == 0 {
+                    break;
+                }
+            }
+            let path = request.split_whitespace().nth(1).unwrap_or_default();
+            let (status, body) = handle(path, &request.to_ascii_lowercase());
+            let _=write!(stream,"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+        }
+    });
+    url
+}
+
 const GO_RESPONSE: &str =
     r#"{"usage":{"rolling":{"percent":31},"weekly":{"percent":42},"monthly":{"percent":59}}}"#;
 

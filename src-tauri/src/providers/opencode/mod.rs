@@ -1,5 +1,6 @@
 mod client;
 mod database;
+pub(crate) mod login;
 mod mapper;
 mod paths;
 mod record;
@@ -126,7 +127,9 @@ impl From<OpenCodeError> for ProviderError {
             OpenCodeError::NotDetected | OpenCodeError::InvalidAuth => {
                 ProviderErrorKind::Authentication
             }
-            OpenCodeError::GoSubscriptionRequired => ProviderErrorKind::Permission,
+            OpenCodeError::GoSubscriptionRequired | OpenCodeError::RequestFailed(403) => {
+                ProviderErrorKind::Permission
+            }
             OpenCodeError::CredentialsUnreadable => ProviderErrorKind::CredentialStorage,
             OpenCodeError::DataDirectoryUnreadable | OpenCodeError::DatabaseUnreadable => {
                 ProviderErrorKind::LocalData
