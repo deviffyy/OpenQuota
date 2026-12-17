@@ -336,6 +336,13 @@ pub(crate) fn autostart_is_enabled(app: &AppHandle) -> Result<bool, ()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("claude-statusline")) {
+        if !claude::statusline::run() {
+            eprintln!("OpenQuota could not read the Claude Code profile or its status line.");
+            std::process::exit(1);
+        }
+        return;
+    }
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {

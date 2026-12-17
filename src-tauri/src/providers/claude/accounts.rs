@@ -82,7 +82,7 @@ struct Finding {
     identity: String,
     label: Option<String>,
     root: PathBuf,
-    keychain_literal: String,
+    keychain_literal: Option<String>,
 }
 
 struct StoredAccountRecord {
@@ -119,7 +119,8 @@ pub(super) fn identity_for_scope(scope: &ClaudeCredentialScope) -> Option<String
                 DefaultAccount::Unresolved | DefaultAccount::Absent => None,
             }
         }
-        ClaudeCredentialScope::ConfigDir { path, .. } => fs::read(path.join(".claude.json"))
+        ClaudeCredentialScope::ConfigDir { path, .. }
+        | ClaudeCredentialScope::StatusLine { path } => fs::read(path.join(".claude.json"))
             .ok()
             .and_then(|bytes| parse_identity(&bytes))
             .map(|(identity, _)| identity),
@@ -283,7 +284,8 @@ fn discover_in(
     let mut default_extra_log_roots = Vec::new();
     let mut accounts = Vec::new();
     for (identity, mut findings) in grouped {
-        findings.sort_by(|left, right| left.root.cmp(&right.root));
+        // Prefer the explicitly configured local source when two named profiles match.
+        findings.sort_by_key(|item| (item.keychain_literal.is_some(), item.root.clone()));
         if default_identity.as_deref() == Some(identity.as_str()) {
             default_extra_log_roots.extend(findings.into_iter().map(|finding| finding.root));
             continue;
@@ -294,9 +296,14 @@ fn discover_in(
         accounts.push(DiscoveredClaudeAccount {
             label: primary.label.clone(),
             identity: identity_stamp(&identity),
-            credential_scope: ClaudeCredentialScope::ConfigDir {
-                path: primary.root.clone(),
-                keychain_literal: primary.keychain_literal.clone(),
+            credential_scope: match &primary.keychain_literal {
+                None => ClaudeCredentialScope::StatusLine {
+                    path: primary.root.clone(),
+                },
+                Some(literal) => ClaudeCredentialScope::ConfigDir {
+                    path: primary.root.clone(),
+                    keychain_literal: literal.clone(),
+                },
             },
             log_roots: findings.into_iter().map(|finding| finding.root).collect(),
         });
@@ -356,9 +363,23 @@ fn observe_default(home: &Path, config: Option<&str>) -> DefaultAccount {
         .unwrap_or(DefaultAccount::Unresolved)
 }
 
+pub(super) fn profile_identity(root: &Path) -> Option<String> {
+    let state = fs::read(root.join(".claude.json")).ok()?;
+    let (identity, _) = parse_identity(&state)?;
+    identity.contains('|').then(|| identity_stamp(&identity))
+}
+
 fn inspect_candidate(home: &Path, root: &Path, deadline: Instant) -> Option<Finding> {
     let state = fs::read(root.join(".claude.json")).ok()?;
     let (identity, label) = parse_identity(&state)?;
+    if super::statusline::enabled(root) {
+        return Some(Finding {
+            identity,
+            label,
+            root: canonical(root),
+            keychain_literal: None,
+        });
+    }
     let file_backed = fs::read(root.join(".credentials.json"))
         .ok()
         .is_some_and(|bytes| auth::credentials_have_access_token(&bytes));
@@ -385,7 +406,9 @@ fn inspect_candidate(home: &Path, root: &Path, deadline: Instant) -> Option<Find
         identity,
         label,
         root: canonical(root),
-        keychain_literal: matched_literal.unwrap_or_else(|| root.to_string_lossy().into_owned()),
+        keychain_literal: Some(
+            matched_literal.unwrap_or_else(|| root.to_string_lossy().into_owned()),
+        ),
     })
 }
 
@@ -404,6 +427,13 @@ fn parse_identity(bytes: &[u8]) -> Option<(String, Option<String>)> {
         .organization_uuid
         .and_then(nonempty)
         .map(|value| value.to_ascii_lowercase());
+    if account_uuid.contains('|')
+        || organization_uuid
+            .as_deref()
+            .is_some_and(|org| org.contains('|'))
+    {
+        return None;
+    }
     let identity = organization_uuid
         .map(|organization| format!("{account_uuid}|{organization}"))
         .unwrap_or(account_uuid);
@@ -581,6 +611,33 @@ mod tests {
             br#"{"claudeAiOauth":{"accessToken":"token"}}"#,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn statusline_profile_can_be_found_without_cli_credentials() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join(".claude-local");
+        write_account(&root, "user", "team", "user@example.invalid");
+        fs::remove_file(root.join(".credentials.json")).unwrap();
+        super::super::statusline::capture(&root, b"{}".as_slice(), chrono::Utc::now()).unwrap();
+        let found = discover_in(directory.path(), None, None, Duration::from_secs(2));
+        assert_eq!(found.accounts.len(), 1);
+        assert_eq!(found.accounts[0].identity, identity_stamp("user|team"));
+        write_account(
+            &directory.path().join(".a-copy"),
+            "user",
+            "team",
+            "user@example.invalid",
+        );
+        let found = discover_in(directory.path(), None, None, Duration::from_secs(2));
+        assert_eq!(found.accounts.len(), 1);
+        assert_eq!(found.accounts[0].log_roots.len(), 2);
+        assert_eq!(
+            found.accounts[0].credential_scope,
+            ClaudeCredentialScope::StatusLine {
+                path: canonical(&root)
+            }
+        );
     }
 
     #[test]

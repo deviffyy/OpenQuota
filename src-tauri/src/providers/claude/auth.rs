@@ -47,6 +47,9 @@ pub struct ClaudeCredentialGeneration {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub(super) enum ClaudeCredentialScope {
     Standard,
+    StatusLine {
+        path: PathBuf,
+    },
     ConfigDir {
         path: PathBuf,
         keychain_literal: String,
@@ -208,6 +211,11 @@ fn load_candidates_with_environment(
     scope: &ClaudeCredentialScope,
     environment_token: Option<String>,
 ) -> Vec<ClaudeCredential> {
+    if matches!(scope, ClaudeCredentialScope::StatusLine { .. })
+        || super::statusline::enabled(&profile_root(scope))
+    {
+        return Vec::new();
+    }
     let file = {
         let path = credential_path(scope);
         fs::read(&path)
@@ -336,11 +344,15 @@ pub(super) fn credentials_have_access_token(bytes: &[u8]) -> bool {
 }
 
 fn credential_path(scope: &ClaudeCredentialScope) -> PathBuf {
+    profile_root(scope).join(".credentials.json")
+}
+
+pub(super) fn profile_root(scope: &ClaudeCredentialScope) -> PathBuf {
     match scope {
         ClaudeCredentialScope::Standard => claude_home(),
-        ClaudeCredentialScope::ConfigDir { path, .. } => path.clone(),
+        ClaudeCredentialScope::ConfigDir { path, .. }
+        | ClaudeCredentialScope::StatusLine { path } => path.clone(),
     }
-    .join(".credentials.json")
 }
 
 pub fn claude_home() -> PathBuf {
@@ -353,6 +365,7 @@ fn keychain_candidates(scope: &ClaudeCredentialScope) -> Vec<(String, String)> {
     let suffix = api_base_and_keychain_suffix().1;
     let service = format!("Claude Code{suffix}-credentials");
     let services = match scope {
+        ClaudeCredentialScope::StatusLine { .. } => return Vec::new(),
         ClaudeCredentialScope::Standard => {
             if let Some(config_dir) = env_text("CLAUDE_CONFIG_DIR") {
                 vec![scoped_keychain_service_name(&config_dir), service]
