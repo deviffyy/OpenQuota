@@ -176,8 +176,7 @@
   }
 
   function closeMainWindow() {
-    resetTransientUi();
-    navigate('dashboard');
+    if (signingIn && !settingsState?.trayAvailable) cancelSignIn();
     void dismissMainWindow();
   }
   function resetTransientUi() {
@@ -813,7 +812,8 @@
     listeners.add(
       onMainWindowHidden(() => {
         resetTransientUi();
-        navigate('dashboard');
+        // Leaving the account screen cancels login. Hiding the panel should keep it pending.
+        if (!signingIn) navigate('dashboard');
       }),
     );
     listeners.add(

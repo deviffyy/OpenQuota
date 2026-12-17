@@ -44,7 +44,8 @@ notifications and copied cards will use generic labels. Turn it off to see your 
 Usage amounts and plan names remain visible.
 
 Codex handles sign-in and renewal in a separate home with keyring storage. Your usual CLI
-login stays in place. **Cancel sign-in** stops a pending request. If a session expires,
+login stays in place. You can hide the panel while you sign in. Choose **Cancel sign-in** or
+go back to stop a pending request. If a session expires,
 open its card in **Accounts** and choose **Sign in again** with the same account and workspace.
 
 If browser sign-in cannot return to the app, choose **Use device code**. Enter the temporary code

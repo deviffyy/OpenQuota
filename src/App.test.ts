@@ -191,9 +191,11 @@ describe('OpenQuota dashboard', () => {
       const state = { ...structuredClone(codexState), accountLabel: email };
       state.snapshot!.providerId = id;
       state.snapshot!.plan = 'Business';
+      let finishLogin!: () => void;
+      const login = new Promise<void>((resolve) => (finishLogin = resolve));
       mockInvoke((command, args) => {
         if (command === (source === 'browser' ? 'sign_in_codex' : 'add_codex_profile'))
-          return Promise.resolve({
+          return login.then(() => ({
             settings: saved,
             usage: {
               providers: {
@@ -209,7 +211,7 @@ describe('OpenQuota dashboard', () => {
               profileProviderIds: [id],
               browserProfileIds: source === 'browser' ? [id] : [],
             },
-          });
+          }));
         if (command === 'remove_codex_profile')
           return Promise.resolve({
             accountWarning: source === 'browser' ? 'Could not confirm sign-out.' : undefined,
@@ -236,6 +238,14 @@ describe('OpenQuota dashboard', () => {
           name: source === 'browser' ? /Add Codex account/ : /Use existing folder/,
         }),
       );
+      if (source === 'browser') {
+        await fireEvent.blur(window);
+        expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_codex_sign_in');
+        const hidden = mocks.listen.mock.calls.find(([name]) => name === 'main-window-hidden')!;
+        hidden[1]({ payload: undefined });
+        expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_codex_sign_in');
+      }
+      finishLogin();
       expect(await screen.findByRole('heading', { name: label })).toBeVisible();
       expect(screen.getByPlaceholderText('Codex · work@example.invalid')).toBeVisible();
       expect(screen.queryByText('Local usage')).not.toBeInTheDocument();
@@ -361,6 +371,11 @@ describe('OpenQuota dashboard', () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     let cancel: () => void;
     mockInvoke((command, args) => {
+      if (command === 'get_app_settings')
+        return Promise.resolve({
+          ...settingsState,
+          settings: { ...settingsState.settings, windowMode: 'floating' },
+        });
       if (command === 'sign_in_codex')
         return new Promise((resolve) => (cancel = () => resolve(null)));
       if (command === 'cancel_codex_sign_in') {
@@ -382,6 +397,12 @@ describe('OpenQuota dashboard', () => {
     });
     listener[1]({ payload: 'EXAM-PLE1' });
     expect(await screen.findByText('EXAM-PLE1')).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide OpenQuota' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('dismiss_main_window');
+    const hidden = mocks.listen.mock.calls.find(([name]) => name === 'main-window-hidden')!;
+    hidden[1]({ payload: undefined });
+    expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_codex_sign_in');
+    expect(screen.getByText('EXAM-PLE1')).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
     await waitFor(() => expect(screen.queryByText('EXAM-PLE1')).not.toBeInTheDocument());
     listener[1]({ payload: 'LATE-CODE' });
@@ -389,7 +410,7 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByText('LATE-CODE')).not.toBeInTheDocument();
   });
 
-  it('cancels a pending browser login without touching the automatic card', async () => {
+  it.each(['Cancel sign-in', 'Back'])('cancels a pending browser login with %s', async (action) => {
     const fallback = mocks.invoke.getMockImplementation()!;
     let cancel: () => void;
     mockInvoke((command, args) => {
@@ -407,9 +428,14 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
     await fireEvent.click(screen.getByRole('button', { name: /Add Codex account/ }));
     expect(screen.getByRole('button', { name: /Waiting for sign-in/ })).toBeDisabled();
-    await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
-    expect(await screen.findByRole('button', { name: /Add Codex account/ })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
+    await fireEvent.click(screen.getByRole('button', { name: action }));
+    expect(mocks.invoke).toHaveBeenCalledWith('cancel_codex_sign_in');
+    if (action === 'Back') {
+      expect(await screen.findByText('Plus')).toBeVisible();
+    } else {
+      expect(await screen.findByRole('button', { name: /Add Codex account/ })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
+    }
   });
 
   it('renders quota, total spend, and the 30-day trend from backend data', async () => {
