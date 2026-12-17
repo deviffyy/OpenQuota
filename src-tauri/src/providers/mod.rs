@@ -66,7 +66,6 @@ pub fn remember_default_account(
 pub enum CacheIdentity<'a> {
     Unscoped,
     Resolved(&'a str),
-    Unresolved,
     Unavailable,
 }
 
@@ -89,7 +88,7 @@ impl<'a> CacheIdentity<'a> {
     pub fn resolved_value(self) -> Option<&'a str> {
         match self {
             Self::Resolved(value) => Some(value),
-            Self::Unscoped | Self::Unresolved | Self::Unavailable => None,
+            Self::Unscoped | Self::Unavailable => None,
         }
     }
 }
@@ -153,6 +152,13 @@ pub trait UsageProvider: Send + Sync {
 
     fn joins_active_refresh(&self) -> bool {
         false
+    }
+
+    fn refresh_for_catalog(
+        &self,
+        _catalog: &registry::RegistrySnapshot,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        self.refresh_for_service()
     }
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {

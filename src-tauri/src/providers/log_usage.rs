@@ -401,7 +401,7 @@ mod tests {
         let unresolved_account = scan_or_cached_usage(
             &storage,
             "codex",
-            crate::providers::CacheIdentity::Unresolved,
+            crate::providers::CacheIdentity::Unavailable,
             "Codex",
             || Err::<UsageHistory, ()>(()),
             &mut warnings,
@@ -409,6 +409,6 @@ mod tests {
 
         assert_eq!(other_account, UsageHistory::default());
         assert_eq!(same_account, cached_usage);
-        assert_eq!(unresolved_account, same_account);
+        assert_eq!(unresolved_account, UsageHistory::default());
     }
 }

@@ -42,7 +42,7 @@ impl OpenCodeClient {
         key: &str,
         limits: &RateLimits,
     ) -> Result<Vec<QuotaWindow>, OpenCodeError> {
-        let identity = crate::hashing::sha256_hex(key.as_bytes());
+        let identity = super::workspaces::fingerprint(key);
         limits.check(&identity)?;
         let response = self.fetch_go_usage(key)?;
         if response.status == StatusCode::TOO_MANY_REQUESTS {

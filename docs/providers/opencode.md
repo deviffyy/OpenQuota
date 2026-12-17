@@ -37,8 +37,13 @@ keyring. Choose a name to distinguish it from your other workspaces.
 
 Use one key per workspace. The same key cannot be added twice. The quota response does not
 identify the workspace, so two different keys for one workspace can show the same limits.
-To switch keys, remove the saved connection and add the new key. Your CLI files and environment
-variables stay in place.
+If the CLI starts using a saved key, only the saved workspace shows that quota.
+
+To rotate a key, open its workspace in **Options → Accounts** and choose **Replace Go key…**.
+OpenQuota checks the new key before replacing the old one. The workspace keeps its name, order
+and pins. You can also restore a missing keyring entry here. Your CLI files and environment
+variables stay in place. Use a key from the same workspace because the Go endpoint cannot
+verify that the new key belongs to it.
 
 Each workspace has separate quota readings. When the automatic connection is enabled, **Usage
 Trend** and the daily and 30-day readings appear once below the workspaces. **Total Spend**

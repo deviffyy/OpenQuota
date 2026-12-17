@@ -83,8 +83,24 @@ pub async fn add_opencode_workspace(
         .await
         .map_err(|_| "Could not save the workspace.")??;
     }
+    refresh_covered_opencode(&service, &settings).await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(get_bootstrap_state(app, service, settings))
+}
+
+async fn refresh_covered_opencode(service: &Arc<ProviderService>, settings: &SettingsService) {
+    if service
+        .state()
+        .providers
+        .get("opencode")
+        .is_some_and(|s| s.covered)
+        && settings
+            .enabled_provider_ids()
+            .iter()
+            .any(|id| id == "opencode")
+    {
+        service.refresh("opencode", true).await;
+    }
 }
 
 #[tauri::command]
@@ -113,6 +129,7 @@ pub async fn remove_opencode_workspace(
         .await
         .map_err(|_| "Could not remove the workspace.")??;
     }
+    refresh_covered_opencode(&service, &settings).await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(get_bootstrap_state(app, service, settings))
 }

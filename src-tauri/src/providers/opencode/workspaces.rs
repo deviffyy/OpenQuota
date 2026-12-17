@@ -41,7 +41,7 @@ pub(crate) fn saved(storage: &Storage) -> Result<Vec<Arc<dyn UsageProvider>>, St
 
 // Go keys are scoped to one workspace. The quota endpoint does not identify
 // the workspace, so only a repeated key can be recognized reliably.
-fn fingerprint(key: &str) -> String {
+pub(super) fn fingerprint(key: &str) -> String {
     sha256_hex(key.as_bytes())
 }
 
