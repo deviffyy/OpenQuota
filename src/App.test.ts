@@ -233,7 +233,7 @@ describe('OpenQuota dashboard', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
       await fireEvent.click(
         screen.getByRole('button', {
-          name: source === 'browser' ? /Add Codex account/ : /Use an existing profile folder/,
+          name: source === 'browser' ? /Add Codex account/ : /Use existing folder/,
         }),
       );
       expect(await screen.findByRole('heading', { name: label })).toBeVisible();
@@ -337,6 +337,38 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(await screen.findByRole('button', { name: /Add Codex account/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Already connected');
     expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
+  });
+
+  it('only shows a device code during an explicitly requested sign-in', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let cancel: () => void;
+    mockInvoke((command, args) => {
+      if (command === 'sign_in_codex')
+        return new Promise((resolve) => (cancel = () => resolve(null)));
+      if (command === 'cancel_codex_sign_in') {
+        cancel();
+        return Promise.resolve();
+      }
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    const listener = mocks.listen.mock.calls.find(([event]) => event === 'codex-device-code')!;
+    expect(listener[2]).toEqual({ target: 'main' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Use device code' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', {
+      providerId: null,
+      deviceCode: true,
+    });
+    listener[1]({ payload: 'EXAM-PLE1' });
+    expect(await screen.findByText('EXAM-PLE1')).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
+    await waitFor(() => expect(screen.queryByText('EXAM-PLE1')).not.toBeInTheDocument());
+    listener[1]({ payload: 'LATE-CODE' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    expect(screen.queryByText('LATE-CODE')).not.toBeInTheDocument();
   });
 
   it('cancels a pending browser login without touching the automatic card', async () => {

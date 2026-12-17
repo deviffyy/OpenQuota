@@ -47,7 +47,11 @@ Codex handles sign-in and renewal in a separate home with keyring storage. Your 
 login stays in place. **Cancel sign-in** stops a pending request. If a session expires,
 open its card in **Accounts** and choose **Sign in again** with the same account and workspace.
 
-If you already use another Codex home, choose **Use an existing profile folder** instead.
+If browser sign-in cannot return to the app, choose **Use device code**. Enter the temporary code
+on the OpenAI page that opens. Keep this code private. The same option is available when you
+reconnect an account. Both options require the Codex CLI and system keyring.
+
+If you already use another Codex home, choose **Use existing folder**.
 Select the folder containing its `auth.json`. This connection reads the file on refresh.
 Renew that login with the CLI in the same folder.
 

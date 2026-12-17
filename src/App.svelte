@@ -10,6 +10,8 @@
     removeOpenCodeWorkspace,
     cancelCodexSignIn,
     signInCodex,
+    onCodexDeviceCode,
+    signInCodexWithDevice,
     removeCodexProfile,
     getLogPath,
     getPanelHeightMode,
@@ -69,8 +71,10 @@
   let viewState = $state<UsageViewState>(emptyView);
   let providerCatalog = $state.raw<ProviderCatalog>({ providers: [] });
   let screen = $state<Screen>('dashboard');
-  type AccountAction = 'browser' | 'folder' | 'workspace' | 'remove';
+  type AccountAction = 'browser' | 'device' | 'folder' | 'workspace' | 'remove';
   let accountPending = $state<AccountAction | null>(null);
+  const signingIn = $derived(accountPending === 'browser' || accountPending === 'device');
+  let deviceCode = $state<string | null>(null);
   let removeAccountId = $state<string | null>(null);
   let detailOrigin = $state<'accounts' | 'customize'>('customize');
   let now = $state(Date.now());
@@ -200,7 +204,7 @@
   }
   function navigate(next: Screen) {
     if (next === screen) return;
-    if (accountPending === 'browser') cancelSignIn();
+    if (signingIn) cancelSignIn();
     slidePageTransition = shouldSlideBetweenScreens(screen, next);
     slideDirection = screenRank(next) >= screenRank(screen) ? 1 : -1;
     screen = next;
@@ -218,6 +222,7 @@
     else closeMainWindow();
   }
   function cancelSignIn() {
+    deviceCode = null;
     void cancelCodexSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
   }
   async function changeAccount(action: AccountAction, id?: string, key = '') {
@@ -232,6 +237,7 @@
           : await removeCodexProfile(id);
       } else if (action === 'workspace') state = await addOpenCodeWorkspace(key);
       else if (action === 'folder') state = await addCodexProfile();
+      else if (action === 'device') state = await signInCodexWithDevice(id);
       else state = await signInCodex(id);
       accountPending = null;
       if (!state) return;
@@ -246,6 +252,7 @@
     } catch (error) {
       settingsError = typeof error === 'string' ? error : 'Could not update the account.';
     } finally {
+      deviceCode = null;
       accountPending = null;
       removeAccountId = null;
     }
@@ -791,6 +798,11 @@
     });
     listeners.add(onUsageState((state) => (viewState = state)));
     listeners.add(
+      onCodexDeviceCode((code) => {
+        if (accountPending === 'device') deviceCode = code;
+      }),
+    );
+    listeners.add(
       onSettingsState((state) => {
         settingsController.acceptExternalState(state);
       }),
@@ -818,7 +830,7 @@
       })
       .catch(() => (settingsError = 'OpenQuota backend is unavailable.'));
     return () => {
-      if (accountPending === 'browser') cancelSignIn();
+      if (signingIn) cancelSignIn();
       document.removeEventListener('keydown', handleKeydown);
       window.clearInterval(clock);
       windowController.dispose();
@@ -902,6 +914,12 @@
       </header>
     {/if}
     <div class="content" class:content--chrome={screen !== 'dashboard'}>
+      {#if deviceCode && accountPending === 'device' && (screen === 'accounts' || screen.startsWith('provider:'))}
+        <div class="notice device-code" role="status">
+          Enter this code on the OpenAI page. Keep it private.
+          <strong>{deviceCode}</strong>
+        </div>
+      {/if}
       {#if settingsError}<div class="notice notice--blocking" role="alert">
           {settingsError}
         </div>{/if}
@@ -970,10 +988,11 @@
                   ? {
                       ids: settingsState.renamableProviderIds,
                       add: () => void changeAccount('browser'),
+                      device: () => void changeAccount('device'),
                       folder: () => void changeAccount('folder'),
                       workspace: (key) => void changeAccount('workspace', undefined, key),
                       cancel: cancelSignIn,
-                      signingIn: accountPending === 'browser',
+                      signingIn,
                       pending: accountPending !== null,
                     }
                   : undefined}
@@ -992,7 +1011,10 @@
                 onReconnect={catalog.isBrowserProfile(screen.slice(9))
                   ? () => void changeAccount('browser', screen.slice(9))
                   : undefined}
-                cancelSignIn={accountPending === 'browser' ? cancelSignIn : undefined}
+                onDevice={catalog.isBrowserProfile(screen.slice(9))
+                  ? () => void changeAccount('device', screen.slice(9))
+                  : undefined}
+                cancelSignIn={signingIn ? cancelSignIn : undefined}
                 onRemove={catalog.isConnectedProfile(screen.slice(9))
                   ? () => (removeAccountId = screen.slice(9))
                   : undefined}
@@ -1229,6 +1251,18 @@
 </main>
 
 <style>
+  .device-code {
+    display: block;
+    text-align: center;
+  }
+  .device-code strong {
+    display: block;
+    margin-top: 5px;
+    font: 600 16px monospace;
+    letter-spacing: 0.08em;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
   :global {
     .popover {
       position: relative;

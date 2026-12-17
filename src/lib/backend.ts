@@ -29,6 +29,17 @@ export function signInCodex(providerId?: string) {
   return invoke<BootstrapState | null>('sign_in_codex', { providerId: providerId ?? null });
 }
 
+export function onCodexDeviceCode(handler: PayloadHandler<string>) {
+  return listen<string>('codex-device-code', (event) => handler(event.payload), { target: 'main' });
+}
+
+export function signInCodexWithDevice(providerId?: string) {
+  return invoke<BootstrapState | null>('sign_in_codex', {
+    providerId: providerId ?? null,
+    deviceCode: true,
+  });
+}
+
 export function cancelCodexSignIn() {
   return invoke<void>('cancel_codex_sign_in');
 }

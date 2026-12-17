@@ -20,6 +20,7 @@
     onNameChange: (settings: AppSettings) => void;
     onRemove?: () => void;
     onReconnect?: () => void;
+    onDevice?: () => void;
     cancelSignIn?: () => void;
     onReorderStart: () => void;
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
@@ -35,6 +36,7 @@
     onNameChange,
     onRemove,
     onReconnect,
+    onDevice,
     cancelSignIn,
     onReorderStart,
     onReorderEnd,
@@ -144,6 +146,9 @@
           <button class="reconnect" type="button" onclick={cancelSignIn ?? onReconnect}
             >{cancelSignIn ? 'Cancel sign-in' : 'Sign in again'}</button
           >
+          {#if onDevice && !cancelSignIn}
+            <button class="reconnect" type="button" onclick={onDevice}>Use device code</button>
+          {/if}
         {:else}
           <span>{catalog.isKeyProfile(provider.id) ? 'Go API key' : 'Connected profile'}</span>
         {/if}
@@ -311,6 +316,7 @@
   }
   .profile-connection {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;

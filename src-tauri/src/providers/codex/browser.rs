@@ -203,25 +203,28 @@ impl Server {
     async fn login(
         &mut self,
         cancel: &mut oneshot::Receiver<()>,
-        open: impl FnOnce(&str) -> bool,
+        device_code: bool,
+        open: impl FnOnce(&str, Option<&str>) -> bool,
     ) -> Result<bool, CodexError> {
+        let kind = if device_code {
+            "chatgptDeviceCode"
+        } else {
+            "chatgpt"
+        };
         let result = self
-            .call("account/login/start", json!({"type":"chatgpt"}))
+            .call("account/login/start", json!({"type":kind}))
             .await?;
         let id = result["loginId"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or(CodexError::SignInFailed)?;
-        let url = result["authUrl"]
-            .as_str()
-            .filter(|s| trusted_url(s))
             .ok_or(CodexError::SignInFailed)?;
         let outcome = tokio::select! {
             biased;
             _ = cancel => Ok(false),
             _ = tokio::time::sleep(LOGIN_TIMEOUT) => Err(CodexError::SignInTimeout),
             result = async {
-                if !open(url) { return Err(CodexError::SignInFailed); }
+                let (url,code) = login_prompt(&result,device_code).ok_or(CodexError::SignInFailed)?;
+                if !open(url,code) { return Err(CodexError::SignInFailed); }
                 loop {
                     let event = self.next().await?;
                     if let Some(success) = completion(&event, id) {
@@ -279,6 +282,24 @@ fn rpc_error(error: &Value) -> CodexError {
         _ if info == "unauthorized" => CodexError::SessionExpired,
         _ => CodexError::CliRequestFailed,
     }
+}
+
+fn login_prompt(result: &Value, device_code: bool) -> Option<(&str, Option<&str>)> {
+    if !device_code {
+        let url = result["authUrl"].as_str().filter(|url| trusted_url(url))?;
+        return Some((url, None));
+    }
+    let url = result["verificationUrl"]
+        .as_str()
+        .filter(|url| trusted_url(url))?;
+    let code = result["userCode"].as_str()?.trim();
+    if result["type"] != "chatgptDeviceCode"
+        || !(6..=32).contains(&code.len())
+        || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    Some((url, Some(code)))
 }
 
 fn trusted_url(url: &str) -> bool {
@@ -375,10 +396,11 @@ fn reading(account: &Value, limits: &Value) -> Result<Reading, CodexError> {
 pub(crate) async fn sign_in(
     home: &Path,
     cancel: &mut oneshot::Receiver<()>,
-    open: impl FnOnce(&str) -> bool,
+    device_code: bool,
+    open: impl FnOnce(&str, Option<&str>) -> bool,
 ) -> Result<Option<Reading>, CodexError> {
     let mut server = Server::start(home).await?;
-    let result = match server.login(cancel, open).await {
+    let result = match server.login(cancel, device_code, open).await {
         Ok(true) => tokio::select! {
             biased;
             _ = &mut *cancel => Ok(None),
@@ -464,6 +486,20 @@ mod tests {
             rpc_error(&json!({"message":"401 private@example.invalid"})),
             CodexError::CliRequestFailed
         ));
+    }
+
+    #[test]
+    fn device_sign_in_requires_a_trusted_url_and_a_short_user_code() {
+        let url = "https://auth.openai.com/codex/device";
+        let mut prompt =
+            json!({"type":"chatgptDeviceCode","verificationUrl":url,"userCode":"EXAM-PLE1"});
+        assert_eq!(login_prompt(&prompt, true), Some((url, Some("EXAM-PLE1"))));
+        assert!(login_prompt(&prompt, false).is_none());
+        prompt["verificationUrl"] = json!("https://invalid.example/device");
+        assert!(login_prompt(&prompt, true).is_none());
+        prompt["verificationUrl"] = json!(url);
+        prompt["userCode"] = json!("unexpected content");
+        assert!(login_prompt(&prompt, true).is_none());
     }
 
     #[test]
@@ -582,7 +618,8 @@ mod tests {
             .unwrap();
         tauri::async_runtime::block_on(async {
             let (send, mut receive) = oneshot::channel();
-            let result = sign_in(home.path(), &mut receive, |url| {
+            let result = sign_in(home.path(), &mut receive, false, |url, code| {
+                assert!(code.is_none());
                 assert!(trusted_url(url));
                 send.send(()).unwrap();
                 true

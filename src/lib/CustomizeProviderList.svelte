@@ -20,6 +20,7 @@
     accounts?: {
       ids: string[];
       add: () => void;
+      device: () => void;
       folder: () => void;
       workspace: (key: string) => void;
       cancel: () => void;
@@ -111,12 +112,20 @@
           >Cancel sign-in</button
         >
       {:else}
-        <button
-          class="profile-action"
-          type="button"
-          disabled={accounts.pending}
-          onclick={accounts.folder}>Use an existing profile folder…</button
-        >
+        <div class="sign-in-options">
+          <button
+            class="profile-action"
+            type="button"
+            disabled={accounts.pending}
+            onclick={accounts.device}>Use device code</button
+          >
+          <button
+            class="profile-action"
+            type="button"
+            disabled={accounts.pending}
+            onclick={accounts.folder}>Use existing folder</button
+          >
+        </div>
         <button
           type="button"
           class="screen-cross-link account-option"
@@ -274,6 +283,11 @@
     font-size: 12px;
     padding: 8px 0;
     margin: 0 auto 6px;
+  }
+  .sign-in-options {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
   }
   .profile-action:hover {
     text-decoration: underline;

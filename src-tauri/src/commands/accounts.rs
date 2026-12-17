@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::{
@@ -117,12 +117,26 @@ pub async fn sign_in_codex(
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
     provider_id: Option<String>,
+    device_code: Option<bool>,
 ) -> Result<Option<BootstrapState>, String> {
     let _dialog = popup.native_dialog();
     let (home, mut cancel) = profiles.start_login()?;
-    let Some(reading) = browser::sign_in(home.path(), &mut cancel, |url| {
-        app.opener().open_url(url, None::<&str>).is_ok()
-    })
+    let Some(reading) = browser::sign_in(
+        home.path(),
+        &mut cancel,
+        device_code.unwrap_or_default(),
+        |url, code| {
+            if let Some(code) = code {
+                if app
+                    .emit_to(crate::window::MAIN_WINDOW, "codex-device-code", code)
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            app.opener().open_url(url, None::<&str>).is_ok()
+        },
+    )
     .await
     .map_err(|e| e.to_string())?
     else {
