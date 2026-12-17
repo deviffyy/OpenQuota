@@ -77,6 +77,8 @@ pub(super) enum KimiError {
     InvalidResponse,
     #[error("Kimi request failed (HTTP {0}).")]
     RequestFailed(u16),
+    #[error(transparent)]
+    RateLimited(#[from] super::rate_limit::RateLimited),
     #[error("The Kimi API key could not be read or updated.")]
     CredentialStorage,
 }
@@ -86,7 +88,9 @@ impl From<KimiError> for ProviderError {
         let kind = match error {
             KimiError::MissingKey | KimiError::InvalidKey => ProviderErrorKind::Authentication,
             KimiError::ConnectionFailed => ProviderErrorKind::Network,
-            KimiError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            KimiError::RequestFailed(429) | KimiError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             KimiError::RequestFailed(401) => ProviderErrorKind::Authentication,
             KimiError::RequestFailed(403) => ProviderErrorKind::Permission,
             KimiError::RequestFailed(_) | KimiError::InvalidResponse => {
@@ -310,6 +314,35 @@ mod tests {
                 .map(|quota| quota.id.as_str())
                 .collect::<Vec<_>>(),
             ["session", "weekly"]
+        );
+    }
+
+    #[test]
+    fn repeated_refresh_waits_only_for_the_limited_key() {
+        let auth = auth(Some("key-a"));
+        let provider = KimiProvider::with_dependencies(
+            auth.clone(),
+            KimiClient::for_test(
+                &test_http::serve_once(429, &[("Retry-After", "600")], "{}"),
+                Duration::from_secs(1),
+            ),
+        );
+        let first = provider.refresh().unwrap_err();
+        assert_eq!(first.kind(), ProviderErrorKind::RateLimited);
+        // The one-shot listener has closed. A second HTTP attempt would fail.
+        let deferred = provider.refresh().unwrap_err();
+        assert_eq!(deferred.kind(), ProviderErrorKind::RateLimited);
+        assert_eq!(first.to_string(), deferred.to_string());
+        assert!(!first.to_string().contains("key-a"));
+        auth.save("key-b").unwrap();
+        assert_eq!(
+            provider.refresh().unwrap_err().kind(),
+            ProviderErrorKind::Network
+        );
+        auth.delete().unwrap();
+        assert_eq!(
+            provider.refresh().unwrap_err().kind(),
+            ProviderErrorKind::RateLimited
         );
     }
 

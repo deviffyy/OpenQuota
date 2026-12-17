@@ -77,6 +77,8 @@ pub(super) enum MiniMaxError {
     InvalidResponse,
     #[error("MiniMax request failed (HTTP {0}).")]
     RequestFailed(u16),
+    #[error(transparent)]
+    RateLimited(#[from] super::rate_limit::RateLimited),
     #[error("No active MiniMax token plan. Subscribe at minimax.io to view usage.")]
     NoTokenPlan,
     #[error("The MiniMax API key could not be read or updated.")]
@@ -90,7 +92,9 @@ impl From<MiniMaxError> for ProviderError {
                 ProviderErrorKind::Authentication
             }
             MiniMaxError::ConnectionFailed => ProviderErrorKind::Network,
-            MiniMaxError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            MiniMaxError::RequestFailed(429) | MiniMaxError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             MiniMaxError::RequestFailed(401 | 403) => ProviderErrorKind::Authentication,
             MiniMaxError::NoTokenPlan => ProviderErrorKind::Permission,
             MiniMaxError::RequestFailed(_) | MiniMaxError::InvalidResponse => {

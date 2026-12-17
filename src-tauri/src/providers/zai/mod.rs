@@ -92,6 +92,8 @@ pub(super) enum ZaiError {
     InvalidResponse,
     #[error("Z.ai request failed (HTTP {0}).")]
     RequestFailed(u16),
+    #[error(transparent)]
+    RateLimited(#[from] super::rate_limit::RateLimited),
     #[error("No active GLM Coding Plan in the selected region.")]
     NoCodingPlan,
     #[error("The Z.ai API key could not be read or updated.")]
@@ -104,7 +106,9 @@ impl From<ZaiError> for ProviderError {
             ZaiError::MissingKey | ZaiError::InvalidKey => ProviderErrorKind::Authentication,
             ZaiError::InvalidRegion => ProviderErrorKind::LocalData,
             ZaiError::ConnectionFailed => ProviderErrorKind::Network,
-            ZaiError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            ZaiError::RequestFailed(429) | ZaiError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             ZaiError::RequestFailed(401 | 403) => ProviderErrorKind::Authentication,
             ZaiError::NoCodingPlan => ProviderErrorKind::Permission,
             ZaiError::RequestFailed(_) | ZaiError::InvalidResponse => {

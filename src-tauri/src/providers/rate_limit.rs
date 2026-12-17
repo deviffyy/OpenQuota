@@ -22,6 +22,30 @@ pub(crate) struct RateLimited(DateTime<Utc>);
 pub(super) struct RateLimits(Mutex<HashMap<String, (RateLimited, u32)>>);
 
 impl RateLimits {
+    /// Some APIs serve credits and key usage separately. A throttled endpoint
+    /// must not suppress the other reading or a different key's request.
+    pub fn send_for_key<E: From<RateLimited>>(
+        &self,
+        key: &str,
+        endpoint: &str,
+        send: impl FnOnce() -> Result<reqwest::blocking::Response, E>,
+    ) -> Result<reqwest::blocking::Response, E> {
+        let identity = format!("{endpoint}:{}", crate::hashing::sha256_hex(key.as_bytes()));
+        self.check(&identity)?;
+        let response = send()?;
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let retry = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok());
+            return Err(self.record(&identity, retry).into());
+        }
+        if response.status().is_success() {
+            self.clear(&identity);
+        }
+        Ok(response)
+    }
+
     pub fn check(&self, identity: &str) -> Result<(), RateLimited> {
         let limits = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&(limit, _)) = limits.get(identity) {
@@ -58,6 +82,27 @@ impl RateLimits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_requests_honor_retry_after_before_reading_the_response_body() {
+        let limits = RateLimits::default();
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let url =
+            crate::providers::test_http::serve_once(429, &[("Retry-After", "90")], "not JSON");
+        let start = Utc::now();
+        let send = || {
+            limits.send_for_key("synthetic", "quota", || {
+                Ok::<_, RateLimited>(client.get(&url).send().unwrap())
+            })
+        };
+        let wait = send().unwrap_err();
+        assert!(wait.0 >= start + Duration::seconds(90));
+        assert!(wait.0 <= Utc::now() + Duration::seconds(90));
+        assert_eq!(send().unwrap_err(), wait);
+    }
 
     #[test]
     fn waits_are_per_login_and_respect_the_server() {

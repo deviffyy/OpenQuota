@@ -121,6 +121,8 @@ enum OpenRouterError {
     InvalidResponse,
     #[error("OpenRouter request failed (HTTP {0}).")]
     RequestFailed(u16),
+    #[error(transparent)]
+    RateLimited(#[from] super::rate_limit::RateLimited),
     #[error("The OpenRouter API key could not be read or updated.")]
     CredentialStorage,
 }
@@ -132,7 +134,9 @@ impl From<OpenRouterError> for ProviderError {
                 ProviderErrorKind::Authentication
             }
             OpenRouterError::ConnectionFailed => ProviderErrorKind::Network,
-            OpenRouterError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            OpenRouterError::RequestFailed(429) | OpenRouterError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             OpenRouterError::RequestFailed(401 | 403) => ProviderErrorKind::Authentication,
             OpenRouterError::RequestFailed(_) | OpenRouterError::InvalidResponse => {
                 ProviderErrorKind::InvalidResponse
@@ -208,11 +212,11 @@ impl OpenRouterProvider {
         if credits.is_auth_failure() && key.is_auth_failure() {
             return Err(OpenRouterError::InvalidKey.into());
         }
-        Err(credits
-            .error()
-            .or_else(|| key.error())
-            .unwrap_or(OpenRouterError::InvalidResponse)
-            .into())
+        let error = match (credits.error(), key.error()) {
+            (_, Some(wait @ OpenRouterError::RateLimited(_))) => wait,
+            (first, second) => first.or(second).unwrap_or(OpenRouterError::InvalidResponse),
+        };
+        Err(error.into())
     }
 }
 
@@ -282,18 +286,10 @@ impl EndpointOutcome {
         matches!(self, Self::AuthFailure)
     }
 
-    fn error(&self) -> Option<OpenRouterError> {
+    fn error(self) -> Option<OpenRouterError> {
         match self {
-            Self::Failed(OpenRouterError::ConnectionFailed) => {
-                Some(OpenRouterError::ConnectionFailed)
-            }
-            Self::Failed(OpenRouterError::InvalidResponse) => {
-                Some(OpenRouterError::InvalidResponse)
-            }
-            Self::Failed(OpenRouterError::RequestFailed(status)) => {
-                Some(OpenRouterError::RequestFailed(*status))
-            }
-            Self::Success(_) | Self::AuthFailure | Self::Failed(_) => None,
+            Self::Failed(error) => Some(error),
+            Self::Success(_) | Self::AuthFailure => None,
         }
     }
 }
@@ -422,6 +418,38 @@ mod tests {
                 .values[0]
                 .number,
             0.0
+        );
+    }
+
+    #[test]
+    fn throttled_credits_do_not_block_key_metrics_or_retry_immediately() {
+        let credits = test_http::serve_once(429, &[("Retry-After", "90")], "{}");
+        let keys = test_http::serve_once(200, &[], include_str!("fixtures/key.json"));
+        let client = OpenRouterClient::for_test(&credits, &keys, Duration::from_secs(1));
+        let first = client.fetch_credits("test").unwrap_err();
+        assert!(client.fetch_key("test").unwrap().status.is_success());
+        assert_eq!(
+            client.fetch_credits("test").unwrap_err().to_string(),
+            first.to_string()
+        );
+
+        let partial = provider(
+            Some("test"),
+            429,
+            "{}",
+            200,
+            include_str!("fixtures/key.json"),
+        );
+        assert!(partial
+            .refresh()
+            .unwrap()
+            .value_metrics
+            .iter()
+            .any(|m| m.id == "today"));
+        let failed = provider(Some("test"), 500, "{}", 429, "{}");
+        assert_eq!(
+            failed.refresh().unwrap_err().kind(),
+            ProviderErrorKind::RateLimited
         );
     }
 

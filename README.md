@@ -74,6 +74,10 @@ MiniMax require API keys, which you can add in Customize; OpenQuota stores them 
 operating system's credential store. Codex subscription limits require a ChatGPT login and are not
 available in API-key-only sessions.
 
+When OpenRouter, Z.ai, Kimi or MiniMax returns a rate limit, OpenQuota waits for the time
+specified in the response. The wait applies only to the affected API key and endpoint.
+If the provider gives no time, retries start at five minutes and back off to one hour.
+
 ## Features
 
 - **Tray or floating dashboard.** View quotas in a compact popup, or keep the panel open and move it
