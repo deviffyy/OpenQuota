@@ -96,10 +96,9 @@ describe('ValueMetric', () => {
     expect(screen.getByText('Expiry times unavailable')).toBeInTheDocument();
   });
 
-  it('shows expiry times without a reset action for a connected profile', () => {
+  it('shows expiry times without a reset action when there is no eligible target', () => {
     render(ValueMetric, {
       label: 'Rate Limit Resets',
-
       metric: {
         id: 'rateLimitResets',
         label: 'Rate Limit Resets',

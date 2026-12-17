@@ -5,7 +5,7 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{auth::CodexAuthState, client::CodexClient};
+use super::{auth::CodexAuthState, browser, client::CodexClient, profiles::CodexProfiles};
 use crate::models::{ProviderViewState, SnapshotSource};
 
 #[derive(Deserialize)]
@@ -72,105 +72,115 @@ struct MatchedCredit {
 
 impl CodexResetClaimService {
     pub fn new() -> Result<Self, super::CodexError> {
-        Ok(Self {
+        Ok(Self::with_client(CodexClient::new()?))
+    }
+
+    pub(super) fn with_client(client: CodexClient) -> Self {
+        Self {
             in_flight: tokio::sync::Mutex::new(()),
-            client: CodexClient::new()?,
+            client,
             matched_credit_ids: Mutex::new(HashMap::new()),
-        })
+        }
+    }
+
+    fn selected_credit(
+        &self,
+        request: &ResetRequest,
+        identity: &str,
+        body: &Value,
+    ) -> Result<String, ResetClaimOutcome> {
+        let mut cache = self
+            .matched_credit_ids
+            .lock()
+            .map_err(|_| ResetClaimOutcome::Failed)?;
+        let expiry = request.expires_at;
+        if let Some(cached) = cache.get(&request.redeem_request_id) {
+            return if cached.identity == identity && cached.expiry == expiry {
+                Ok(cached.id.clone())
+            } else {
+                Err(ResetClaimOutcome::Failed)
+            };
+        }
+        let id = credit_id_for_expiry(body, expiry).ok_or(ResetClaimOutcome::NoCredit)?;
+        if cache.len() >= 256 {
+            cache.retain(|_, credit| credit.expiry > Utc::now());
+            if cache.len() >= 256 {
+                return Err(ResetClaimOutcome::Failed);
+            }
+        }
+        cache.insert(
+            request.redeem_request_id.clone(),
+            MatchedCredit {
+                identity: identity.to_owned(),
+                expiry,
+                id: id.clone(),
+            },
+        );
+        Ok(id)
     }
 
     pub fn claim(
         &self,
-        expiry: DateTime<Utc>,
-        redeem_request_id: &str,
+        request: &ResetRequest,
         identity: &str,
+        profiles: &CodexProfiles,
+        still_current: impl Fn() -> bool,
     ) -> ResetClaimOutcome {
-        let redeem_request_id = redeem_request_id.trim();
-        if redeem_request_id.is_empty() || redeem_request_id.len() > 128 {
+        let redeem_request_id = &request.redeem_request_id;
+        if redeem_request_id.trim().is_empty()
+            || redeem_request_id.len() > 128
+            || request.expires_at <= Utc::now()
+        {
             return ResetClaimOutcome::Failed;
         }
-        let candidates = match CodexAuthState::load_candidates() {
-            Ok(candidates) => candidates,
-            Err(_) => {
-                crate::app_error!("provider:codex", "reset claim has no usable credentials");
-                return ResetClaimOutcome::Failed;
-            }
-        };
-
-        let candidates = candidates
-            .into_iter()
-            .filter(|candidate| candidate.profile_key().as_deref() == Some(identity))
-            .collect::<Vec<_>>();
-        let cached_credit_id = self
-            .matched_credit_ids
-            .lock()
-            .ok()
-            .and_then(|cache| cache.get(redeem_request_id).cloned());
-        let (credit_id, preferred_index) = if let Some(cached) = cached_credit_id {
-            if cached.identity != identity || cached.expiry != expiry {
-                return ResetClaimOutcome::Failed;
-            }
-            (cached.id, None)
+        let candidates = if request.provider_id == "codex" {
+            CodexAuthState::load_candidates()
         } else {
-            let mut matched = None;
-            for (index, candidate) in candidates.iter().enumerate() {
-                let response = match self
-                    .client
-                    .fetch_reset_credits(&candidate.access_token, candidate.account_id.as_deref())
-                {
-                    Ok(response) => response,
-                    Err(_) => {
-                        crate::app_error!("provider:codex", "reset claim list request failed");
-                        return ResetClaimOutcome::Failed;
-                    }
-                };
-                if matches!(
-                    response.status,
-                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-                ) {
-                    continue;
-                }
-                if !response.status.is_success() || !response.body.is_object() {
-                    crate::app_error!(
-                        "provider:codex",
-                        "reset claim list request returned HTTP {}",
-                        response.status.as_u16()
-                    );
-                    return ResetClaimOutcome::Failed;
-                }
-                let Some(credit_id) = credit_id_for_expiry(&response.body, expiry) else {
-                    return ResetClaimOutcome::NoCredit;
-                };
-                matched = Some((credit_id, index));
-                break;
-            }
-            let Some((credit_id, index)) = matched else {
+            // A saved account must never fall back to the active CLI login.
+            let Ok(profile) = profiles.resolve(&request.provider_id, identity) else {
                 return ResetClaimOutcome::Failed;
             };
-            if let Ok(mut cache) = self.matched_credit_ids.lock() {
-                if cache.len() >= 256 {
-                    cache.clear();
-                }
-                cache.insert(
-                    redeem_request_id.to_owned(),
-                    MatchedCredit {
-                        identity: identity.to_owned(),
-                        expiry,
-                        id: credit_id.clone(),
-                    },
-                );
+            if profile.browser {
+                return tauri::async_runtime::block_on(browser::claim_reset(
+                    &profile.home,
+                    identity,
+                    redeem_request_id,
+                    |credits| self.selected_credit(request, identity, credits),
+                    still_current,
+                ));
             }
-            (credit_id, Some(index))
+            profile.login(Some(identity)).map(|login| vec![login])
         };
-
-        let indexes = preferred_index
+        let Ok(candidates) = candidates else {
+            return ResetClaimOutcome::Failed;
+        };
+        for candidate in candidates
             .into_iter()
-            .chain((0..candidates.len()).filter(|index| Some(*index) != preferred_index));
-        for index in indexes {
-            let candidate = &candidates[index];
+            .filter(|c| c.profile_key().as_deref() == Some(identity))
+        {
+            let Ok(list) = self
+                .client
+                .fetch_reset_credits(&candidate.access_token, candidate.account_id.as_deref())
+            else {
+                return ResetClaimOutcome::Failed;
+            };
+            if matches!(
+                list.status,
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+            ) {
+                continue;
+            }
+            if !list.status.is_success() || !list.body.is_object() {
+                return ResetClaimOutcome::Failed;
+            }
+            let credit_id = match self.selected_credit(request, identity, &list.body) {
+                Ok(id) => id,
+                Err(outcome) => return outcome,
+            };
             if !candidate
                 .reload()
                 .is_ok_and(|current| current.profile_key().as_deref() == Some(identity))
+                || !still_current()
             {
                 return ResetClaimOutcome::Failed;
             }
@@ -219,7 +229,17 @@ fn credit_id_for_expiry(body: &Value, expiry: DateTime<Utc>) -> Option<String> {
             {
                 return None;
             }
-            let candidate = parse_expiry(credit.get("expires_at")?)?;
+            if credit
+                .get("resetType")
+                .is_some_and(|kind| kind != "codexRateLimits")
+            {
+                return None;
+            }
+            let candidate = parse_expiry(
+                credit
+                    .get("expires_at")
+                    .or_else(|| credit.get("expiresAt"))?,
+            )?;
             (candidate
                 .signed_duration_since(expiry)
                 .num_milliseconds()
@@ -319,6 +339,42 @@ mod tests {
         request.expires_at = now;
         state.snapshot.as_mut().unwrap().value_metrics[0].expiries_at = vec![now];
         assert!(!request.matches(&state, "member-a"));
+    }
+
+    #[test]
+    fn retry_cannot_change_the_confirmed_credit_or_member() {
+        let service = super::CodexResetClaimService::new().unwrap();
+        let _in_flight = service.in_flight.try_lock().unwrap();
+        assert!(service.in_flight.try_lock().is_err());
+        let expiry = Utc::now() + chrono::Duration::hours(1);
+        let mut request = super::ResetRequest {
+            provider_id: "codex@11112222".into(),
+            refreshed_at: Utc::now(),
+            expires_at: expiry,
+            redeem_request_id: "same-request".into(),
+        };
+        let body = |id: &str| json!({"credits":[{"id":id,"status":"available","expiresAt":expiry.timestamp(),"resetType":"codexRateLimits"}]});
+        assert_eq!(
+            service
+                .selected_credit(&request, "work", &body("first"))
+                .unwrap(),
+            "first"
+        );
+        assert_eq!(
+            service
+                .selected_credit(&request, "work", &body("next"))
+                .unwrap(),
+            "first"
+        );
+        assert_eq!(
+            service.selected_credit(&request, "personal", &body("next")),
+            Err(ResetClaimOutcome::Failed)
+        );
+        request.expires_at += chrono::Duration::minutes(10);
+        assert_eq!(
+            service.selected_credit(&request, "work", &body("next")),
+            Err(ResetClaimOutcome::Failed)
+        );
     }
 
     #[test]

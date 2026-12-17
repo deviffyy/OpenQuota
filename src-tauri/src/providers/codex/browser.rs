@@ -20,6 +20,9 @@ use tokio::{
 use super::{auth, mapper, CodexError};
 use crate::models::ProviderSnapshot;
 
+mod reset;
+pub(super) use reset::claim_reset;
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(240);
 

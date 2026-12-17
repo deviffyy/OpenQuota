@@ -105,18 +105,30 @@ impl CodexProfiles {
         })
     }
 
-    fn runtime(&self, identity: String, source: Connection) -> Arc<dyn UsageProvider> {
-        let profile = match source {
+    fn profile(&self, source: Connection) -> Profile {
+        match source {
             Connection::Folder(profile) => profile,
             Connection::Browser { id, name } => Profile {
                 id,
                 home: self.root.join(name),
                 browser: true,
             },
-        };
+        }
+    }
+
+    pub(super) fn resolve(&self, id: &str, identity: &str) -> Result<Profile, CodexError> {
+        connected(&self.storage)?
+            .into_iter()
+            .filter(|(key, _)| key == identity)
+            .map(|(_, source)| self.profile(source))
+            .find(|p| p.id == id)
+            .ok_or(CodexError::ProfileChanged)
+    }
+
+    fn runtime(&self, identity: String, source: Connection) -> Arc<dyn UsageProvider> {
         Arc::new(CodexProvider {
             limits: Default::default(),
-            profile: Some(profile),
+            profile: Some(self.profile(source)),
             account_identity: Some(identity),
             storage: self.storage.clone(),
             pricing: self.pricing.clone(),
@@ -374,6 +386,63 @@ mod tests {
             .map(|p| p.display_name)
             .collect();
         assert_eq!(names, ["Codex", "Codex Account 1", "Codex Account 2"]);
+    }
+
+    #[test]
+    fn folder_reset_uses_its_own_login_and_stops_after_account_changes() {
+        use crate::providers::codex::reset_claim::{
+            CodexResetClaimService, ResetClaimOutcome, ResetRequest,
+        };
+        let dir = tempdir().unwrap();
+        let profiles = profiles(dir.path());
+        let home = dir.path().join("work");
+        let identity = login(&home, "owner", "work").profile_key().unwrap();
+        let id = "codex@abcd1234";
+        profiles
+            .storage
+            .save_provider_account_record(
+                "codex",
+                &identity,
+                id,
+                &json!({"profileHome":home}).to_string(),
+            )
+            .unwrap();
+        let expiry = chrono::Utc::now() + chrono::Duration::hours(1);
+        let request = ResetRequest {
+            provider_id: id.into(),
+            refreshed_at: chrono::Utc::now(),
+            expires_at: expiry,
+            redeem_request_id: "request".into(),
+        };
+        let credits=json!({"credits":[{"id":"selected","status":"available","expires_at":expiry.timestamp()}]}).to_string();
+        let consume = test_http::serve_once(200, &[], r#"{"code":"reset"}"#);
+        let service = |status| {
+            let list = test_http::serve_once(status, &[], &credits);
+            CodexResetClaimService::with_client(
+                CodexClient::with_endpoints("", &list, &consume, Duration::from_secs(3)).unwrap(),
+            )
+        };
+        for status in [401, 403, 429] {
+            assert_eq!(
+                service(status).claim(&request, &identity, &profiles, || true),
+                ResetClaimOutcome::Failed
+            );
+        }
+        assert_eq!(
+            service(200).claim(&request, &identity, &profiles, || false),
+            ResetClaimOutcome::Failed
+        );
+        let selected = service(200);
+        login(&home, "other", "work");
+        assert_eq!(
+            selected.claim(&request, &identity, &profiles, || true),
+            ResetClaimOutcome::Failed
+        );
+        login(&home, "owner", "work");
+        assert_eq!(
+            selected.claim(&request, &identity, &profiles, || true),
+            ResetClaimOutcome::Success
+        );
     }
 
     #[test]

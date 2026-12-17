@@ -546,11 +546,7 @@
   {@const { provider, state, snapshot, alwaysMetrics, demandMetrics, links } = account}
   {@const title = catalog.accountTitle(provider.id, viewState, settings.providerNames, grouped)}
   {@const resetTarget =
-    state?.source === 'live' &&
-    !state.refreshing &&
-    !state.stale &&
-    !state.error &&
-    !catalog.isConnectedProfile(provider.id)
+    state?.source === 'live' && !state.refreshing && !state.stale && !state.error
       ? { providerId: provider.id, refreshedAt: snapshot.refreshedAt, name: title.name }
       : undefined}
   {@const dragGroup = grouped ? `accounts:${groupId}` : 'dashboard-providers'}
