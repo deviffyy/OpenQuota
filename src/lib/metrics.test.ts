@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { codexState, providerCatalog } from '../test/appFixtures';
+import { codexState, providerCatalog, settingsState } from '../test/appFixtures';
 import { ProviderCatalogIndex, usageSourceNote } from './metrics';
 
 describe('provider catalog index', () => {
@@ -24,6 +24,35 @@ describe('provider catalog index', () => {
       apiKeyProviderIds: [],
     });
     const work = { ...codexState, accountLabel: email };
+
+    it.each(['browser', 'key', 'folder'])(
+      'shares only active local history for a %s profile',
+      (kind) => {
+        const index = new ProviderCatalogIndex({
+          providers: catalog.providers,
+          profileProviderIds: [id],
+          browserProfileIds: kind === 'browser' ? [id] : [],
+          keyProfileIds: kind === 'key' ? [id] : [],
+        });
+        const settings = structuredClone(settingsState.settings);
+        const owner = settings.providers.find((p) => p.id === 'codex')!;
+        const extra = {
+          ...owner,
+          id,
+          metrics: owner.metrics.map((m) => ({ ...m, id: m.id.replace('codex.', id + '.') })),
+        };
+        settings.providers.push(extra);
+        owner.enabled = false;
+        const trend = () =>
+          index.customizableMetrics(extra, settings).filter((m) => index.isSharedMetric(m.id));
+        expect(trend()).toHaveLength(kind === 'folder' ? 4 : 0);
+        owner.enabled = true;
+        expect(trend()).toEqual(owner.metrics.filter((m) => index.isSharedMetric(m.id)));
+        owner.enabled = false;
+        extra.enabled = false;
+        expect(trend()).toHaveLength(0);
+      },
+    );
 
     it('uses non-identifying aliases for account titles and exports when names are hidden', () => {
       const hidden = new ProviderCatalogIndex(

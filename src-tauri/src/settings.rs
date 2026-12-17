@@ -11,10 +11,10 @@ use serde_json::{Map, Value};
 use crate::{
     hashing::sha256_hex,
     models::{
-        AppSettings, MetricDefinition, MetricLayout, MetricSection, ProviderCatalog,
+        AppSettings, MetricDefinition, MetricLayout, MetricSection, MetricSource, ProviderCatalog,
         ProviderDefinition, ProviderLayout, SettingsViewState,
     },
-    providers::{CredentialProbeResults, CredentialProbeStatus, ProviderRegistry},
+    providers::{provider_family, CredentialProbeResults, CredentialProbeStatus, ProviderRegistry},
     storage::{ProviderAccountUpdate, Storage, StorageError},
 };
 
@@ -640,17 +640,44 @@ impl SettingsService {
         expected_account_revision: u64,
     ) -> Result<AppSettings, String> {
         let mut settings = self.get();
-        let definition = self
-            .registry
+        let registry = self.registry.snapshot();
+        let catalog = registry.catalog();
+        let definition = registry
             .definition(provider_id)
             .ok_or_else(|| "Unknown provider.".to_owned())?;
+        let family = provider_family(provider_id);
+        let shared = catalog
+            .profile_provider_ids
+            .iter()
+            .any(|id| provider_family(id) == family);
+        let local = shared
+            && settings.providers.iter().any(|p| {
+                p.enabled
+                    && provider_family(&p.id) == family
+                    && registry.definition(&p.id).is_some()
+                    && !catalog.browser_profile_ids.contains(&p.id)
+                    && !catalog.key_profile_ids.contains(&p.id)
+            });
         let provider = settings
             .providers
             .iter_mut()
             .find(|provider| provider.id == provider_id)
             .ok_or_else(|| "Provider settings are unavailable.".to_owned())?;
         provider.expanded = false;
-        provider.metrics = default_provider(&definition, provider.detected).metrics;
+        if !shared || (provider_id == family && local) {
+            provider.metrics = default_provider(definition, provider.detected).metrics;
+        } else {
+            reset_metric_group(provider, definition, false);
+            // A connected profile edits the family's visible history, never its quotas.
+            if local {
+                if let (Some(owner), Some(base)) = (
+                    settings.providers.iter_mut().find(|p| p.id == family),
+                    registry.definition(family),
+                ) {
+                    reset_metric_group(owner, base, true);
+                }
+            }
+        }
         self.update_from_view(
             settings,
             expected_settings_revision,
@@ -1000,6 +1027,29 @@ fn default_provider(definition: &ProviderDefinition, detected: bool) -> Provider
     }
 }
 
+// Replace only the matching slots so the other group's order, pins and visibility survive.
+fn reset_metric_group(
+    provider: &mut ProviderLayout,
+    definition: &ProviderDefinition,
+    history: bool,
+) {
+    let ids: HashSet<_> = definition
+        .metrics
+        .iter()
+        .filter(|m| matches!(m.source, MetricSource::Usage { .. } | MetricSource::Trend) == history)
+        .map(|m| m.id.as_str())
+        .collect();
+    let defaults = default_provider(definition, provider.detected).metrics;
+    for (slot, default) in provider
+        .metrics
+        .iter_mut()
+        .filter(|m| ids.contains(m.id.as_str()))
+        .zip(defaults.into_iter().filter(|m| ids.contains(m.id.as_str())))
+    {
+        *slot = default;
+    }
+}
+
 fn normalize_metrics(metrics: &mut Vec<MetricLayout>, definitions: &[MetricDefinition]) {
     let mut normalized = Vec::with_capacity(definitions.len());
     for metric in metrics.iter() {
@@ -1074,6 +1124,14 @@ mod tests {
     impl UsageProvider for CatalogProvider {
         fn definition(&self) -> ProviderDefinition {
             self.0.clone()
+        }
+
+        fn is_connected_profile(&self) -> bool {
+            self.0.id.starts_with("codex@")
+        }
+
+        fn is_browser_profile(&self) -> bool {
+            self.is_connected_profile()
         }
 
         fn supports_account_names(&self) -> bool {
@@ -2161,6 +2219,72 @@ mod tests {
             })
             .unwrap();
         assert_eq!(payload, "{not-valid-json");
+    }
+
+    #[test]
+    fn profile_reset_restores_visible_history_without_resetting_the_cli_quotas() {
+        let directory = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
+        let id = "codex@1234abcd";
+        let mut extra = codex::definition();
+        extra.id = id.into();
+        for metric in &mut extra.metrics {
+            metric.id = metric.id.replacen("codex", id, 1);
+        }
+        let runtimes = [codex::definition(), extra]
+            .into_iter()
+            .map(|definition| Arc::new(CatalogProvider(definition)) as Arc<dyn UsageProvider>)
+            .collect();
+        let registry = Arc::new(ProviderRegistry::new(runtimes).unwrap());
+        let detected = HashSet::from(["codex".to_owned(), id.to_owned()]);
+        let service = SettingsService::new_for_test(storage, registry, &detected).unwrap();
+        let defaults = service.get();
+        let mut settings = defaults.clone();
+        let owner = &mut settings.providers[0];
+        owner.expanded = true;
+        let session = owner
+            .metrics
+            .iter_mut()
+            .find(|m| m.id == "codex.session")
+            .unwrap();
+        session.enabled = false;
+        session.pinned = false;
+        let mut expected = owner.clone();
+        let today = owner
+            .metrics
+            .iter_mut()
+            .find(|m| m.id == "codex.today")
+            .unwrap();
+        today.enabled = false;
+        today.section = MetricSection::AlwaysVisible;
+        let trend = owner
+            .metrics
+            .iter()
+            .position(|m| m.id == "codex.trend")
+            .unwrap();
+        let daily = owner
+            .metrics
+            .iter()
+            .position(|m| m.id == "codex.today")
+            .unwrap();
+        owner.metrics.swap(trend, daily);
+        settings.providers[1].expanded = true;
+        service.update(settings).unwrap();
+        let reset = || {
+            service
+                .reset_provider(id, service.settings_revision(), service.account_revision())
+                .unwrap()
+        };
+        let mut next = reset();
+        assert_eq!(next.providers[0], expected);
+        assert_eq!(next.providers[1], defaults.providers[1]);
+
+        // With only a browser connection the saved local layout is not editable.
+        expected.enabled = false;
+        expected.metrics[trend].enabled = false;
+        next.providers[0] = expected.clone();
+        service.update(next).unwrap();
+        assert_eq!(reset().providers[0], expected);
     }
 
     #[test]

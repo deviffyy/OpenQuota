@@ -97,11 +97,28 @@ export class ProviderCatalogIndex {
     return this.#sharedMetrics.has(id);
   }
 
+  hasLocalSource(family: string, settings: AppSettings) {
+    // A matching profile can hide the CLI card while its logs still contribute.
+    return (
+      this.sharedFamilies.has(family) &&
+      settings.providers.some(
+        (p) =>
+          p.enabled &&
+          this.provider(p.id) &&
+          this.groupId(p.id) === family &&
+          !this.isBrowserProfile(p.id) &&
+          !this.isKeyProfile(p.id),
+      )
+    );
+  }
+
   customizableMetrics(provider: ProviderLayout, settings: AppSettings) {
     const family = this.groupId(provider.id);
     if (!this.sharedFamilies.has(family)) return provider.metrics;
     // Every account edits the same history layout, including profiles without local metrics.
-    const owner = settings.providers.find((item) => item.id === family);
+    const owner = this.hasLocalSource(family, settings)
+      ? settings.providers.find((item) => item.id === family)
+      : undefined;
     return [
       ...provider.metrics.filter((metric) => !this.isSharedMetric(metric.id)),
       ...(owner?.metrics.filter((metric) => this.isSharedMetric(metric.id)) ?? []),

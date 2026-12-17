@@ -153,17 +153,7 @@
     catalog.groupAccounts(dashboardProviders).map(([id, accounts]) => ({
       id,
       accounts,
-      // The automatic CLI card can be hidden by a matching connected profile,
-      // while its local logs still contribute to the provider total.
-      hasLocalSource:
-        catalog.sharedFamilies.has(id) &&
-        settings.providers.some(
-          (p) =>
-            p.enabled &&
-            catalog.groupId(p.id) === id &&
-            !catalog.isBrowserProfile(p.id) &&
-            !catalog.isKeyProfile(p.id),
-        ),
+      hasLocalSource: catalog.hasLocalSource(id, settings),
     })),
   );
   const providerUsage = $derived([
