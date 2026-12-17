@@ -1573,6 +1573,28 @@ describe('OpenQuota dashboard', () => {
     expect(screen.getByRole('checkbox', { name: /Almost Out/ })).toBeChecked();
   });
 
+  it('keeps unused quota reminders off until selected and requests permission', async () => {
+    render(App);
+    await screen.findByText('Plus');
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const toggle = screen.getByRole('checkbox', { name: /Unused Quota/ });
+    expect(toggle).not.toBeChecked();
+    await fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith('request_notification_permission');
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        'save_app_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            notifications: { ...settingsState.settings.notifications, unusedQuota: true },
+          }),
+        }),
+      );
+    });
+    expect(toggle).toBeChecked();
+  });
+
   it('confirms a full settings reset without deleting credentials or usage data', async () => {
     render(App);
     await screen.findByText('Plus');

@@ -38,6 +38,7 @@ pub fn finish_refresh(
         let alerts = notifications.evaluate(
             snapshot,
             provider.snapshot_identity.as_deref(),
+            can_remind_about_unused_quota(provider),
             &preferences,
             settings.registry(),
             chrono::Utc::now(),
@@ -47,6 +48,14 @@ pub fn finish_refresh(
             notifications.rollback(&failed);
         }
     }
+}
+
+fn can_remind_about_unused_quota(state: &ProviderViewState) -> bool {
+    state.source == crate::models::SnapshotSource::Live
+        && !state.covered
+        && !state.refreshing
+        && !state.stale
+        && state.error.is_none()
 }
 
 fn notification_snapshot(state: &ProviderViewState) -> Option<&ProviderSnapshot> {
@@ -150,6 +159,40 @@ mod tests {
         assert!(!response_opens_window(&NotificationResponse::Closed(
             CloseReason::Dismissed
         )));
+    }
+
+    #[test]
+    fn unused_quota_requires_an_active_healthy_live_reading() {
+        use crate::models::SnapshotSource;
+        let live = ProviderViewState {
+            source: SnapshotSource::Live,
+            ..Default::default()
+        };
+        assert!(super::can_remind_about_unused_quota(&live));
+        for invalid in [
+            ProviderViewState {
+                source: SnapshotSource::Cache,
+                ..live.clone()
+            },
+            ProviderViewState {
+                error: Some("limited".into()),
+                ..live.clone()
+            },
+            ProviderViewState {
+                stale: true,
+                ..live.clone()
+            },
+            ProviderViewState {
+                refreshing: true,
+                ..live.clone()
+            },
+            ProviderViewState {
+                covered: true,
+                ..live.clone()
+            },
+        ] {
+            assert!(!super::can_remind_about_unused_quota(&invalid));
+        }
     }
 
     #[test]

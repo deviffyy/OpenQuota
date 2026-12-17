@@ -115,6 +115,7 @@ fn level_projection(_used: f64) -> PaceProjection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Milestone {
+    UnusedQuota,
     AlmostOut,
     CuttingItClose,
     WillRunOut,
@@ -123,6 +124,7 @@ pub enum Milestone {
 impl Milestone {
     pub fn title(self) -> &'static str {
         match self {
+            Self::UnusedQuota => "Unused Quota",
             Self::AlmostOut => "Almost Out",
             Self::CuttingItClose => "Cutting It Close",
             Self::WillRunOut => "Will Run Out",
@@ -131,6 +133,7 @@ impl Milestone {
 
     pub fn body(self) -> &'static str {
         match self {
+            Self::UnusedQuota => "More than half remains and this limit resets within 24 hours.",
             Self::AlmostOut => "Under 10% usage remaining for this window.",
             Self::CuttingItClose => "Projected to finish close to your limit.",
             Self::WillRunOut => "Projected to run out before the limit resets.",
@@ -152,6 +155,7 @@ pub struct PaceAlert {
 
 #[derive(Debug, Clone, Default)]
 struct NotificationState {
+    reminder_primed: bool,
     identity: Option<String>,
     period: u64,
     resets_at: Option<DateTime<Utc>>,
@@ -159,6 +163,34 @@ struct NotificationState {
     previous: Option<PaceSeverity>,
     was_under_ten: bool,
     primed: bool,
+}
+
+impl NotificationState {
+    fn remind_if_due(
+        &mut self,
+        window: &QuotaWindow,
+        observed: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> bool {
+        if window.estimated
+            || window.period_seconds <= 86_400
+            || window.format == QuotaFormat::Dollars
+            || !(0.0..=100.0).contains(&window.used_percent)
+            || observed > now
+        {
+            return false;
+        }
+        let Some(reset) = window.resets_at.filter(|end| *end > now) else {
+            return false;
+        };
+        let primed = std::mem::replace(&mut self.reminder_primed, true);
+        // Use the reading's own timestamp. Another provider refreshing later
+        // cannot move an old observation into the final day.
+        if reset - observed > Duration::hours(24) || (100.0 - window.used_percent).round() <= 50.0 {
+            return false;
+        }
+        self.fired.insert(Milestone::UnusedQuota) && primed
+    }
 }
 
 #[derive(Default)]
@@ -197,10 +229,10 @@ impl NotificationEvaluator {
                 continue;
             }
             state.fired.remove(&alert.milestone);
-            if alert.milestone == Milestone::AlmostOut {
-                state.was_under_ten = alert.previous_was_under_ten;
-            } else {
-                state.previous = alert.previous_severity;
+            match alert.milestone {
+                Milestone::AlmostOut => state.was_under_ten = alert.previous_was_under_ten,
+                Milestone::UnusedQuota => {}
+                _ => state.previous = alert.previous_severity,
             }
         }
     }
@@ -209,6 +241,7 @@ impl NotificationEvaluator {
         &self,
         snapshot: &ProviderSnapshot,
         identity: Option<&str>,
+        live: bool,
         settings: &AppSettings,
         registry: &ProviderRegistry,
         now: DateTime<Utc>,
@@ -267,6 +300,20 @@ impl NotificationEvaluator {
                 &settings.notifications,
                 &window.label,
             );
+            if !settings.notifications.unused_quota {
+                state.reminder_primed = false;
+            } else if live && state.remind_if_due(window, snapshot.refreshed_at, now) {
+                new_alerts.push(PaceAlert {
+                    milestone: Milestone::UnusedQuota,
+                    provider: String::new(),
+                    metric: window.label.clone(),
+                    metric_id: String::new(),
+                    identity: state.identity.clone(),
+                    period: state.period,
+                    previous_severity: None,
+                    previous_was_under_ten: false,
+                });
+            }
             for alert in &mut new_alerts {
                 alert.provider = settings
                     .provider_display_name(provider_definition, registry.catalog())
@@ -491,11 +538,80 @@ mod tests {
     }
 
     #[test]
+    fn unused_quota_ignores_paid_short_estimated_expired_and_missing_limits() {
+        let now = Utc.timestamp_opt(1_800_000_000, 0).unwrap();
+        let mut weekly = window(10.0, 0.95);
+        weekly.period_seconds = 7 * 86_400;
+        weekly.resets_at = Some(now + Duration::hours(2));
+        for invalid in [
+            QuotaWindow {
+                estimated: true,
+                ..weekly.clone()
+            },
+            QuotaWindow {
+                period_seconds: 86_400,
+                ..weekly.clone()
+            },
+            QuotaWindow {
+                period_seconds: 18_000,
+                ..weekly.clone()
+            },
+            QuotaWindow {
+                format: crate::models::QuotaFormat::Dollars,
+                ..weekly.clone()
+            },
+            QuotaWindow {
+                used_percent: 50.0,
+                ..weekly.clone()
+            },
+            QuotaWindow {
+                used_percent: 49.8,
+                ..weekly.clone()
+            },
+            QuotaWindow {
+                resets_at: None,
+                ..weekly.clone()
+            },
+            QuotaWindow {
+                resets_at: Some(now),
+                ..weekly.clone()
+            },
+        ] {
+            let mut state = NotificationState {
+                reminder_primed: true,
+                ..Default::default()
+            };
+            assert!(!state.remind_if_due(&invalid, now, now));
+        }
+        let mut state = NotificationState::default();
+        assert!(!state.remind_if_due(&weekly, now, now));
+        assert!(!state.remind_if_due(&weekly, now, now));
+        assert!(!NotificationPreferences::default().unused_quota);
+    }
+
+    #[test]
+    fn unused_quota_needs_a_new_reading_and_fires_once_until_reset() {
+        let now = Utc.timestamp_opt(1_800_000_000, 0).unwrap();
+        let mut weekly = window(10.0, 0.8);
+        weekly.period_seconds = 7 * 86_400;
+        let reset = now + Duration::hours(25);
+        weekly.resets_at = Some(reset);
+        let mut state = NotificationState::default();
+        let later = now + Duration::hours(1);
+        assert!(!state.remind_if_due(&weekly, now, now));
+        assert!(!state.remind_if_due(&weekly, now, later));
+        assert!(state.remind_if_due(&weekly, later, later));
+        assert!(!state.remind_if_due(&weekly, later, later));
+        assert!(state.fired.contains(&Milestone::UnusedQuota));
+    }
+
+    #[test]
     fn notifications_prime_then_fire_once_on_worsening() {
         let toggles = NotificationPreferences {
             cutting_it_close: true,
             will_run_out: true,
             almost_out: true,
+            ..Default::default()
         };
         let now = Utc.timestamp_opt(1_800_000_000, 0).unwrap();
         let reset = Some(now + Duration::hours(1));
@@ -571,6 +687,7 @@ mod tests {
             cutting_it_close: true,
             will_run_out: true,
             almost_out: false,
+            ..Default::default()
         };
         let reset = Utc.timestamp_opt(1_800_010_000, 0).unwrap();
         let mut state = NotificationState::default();
@@ -757,8 +874,7 @@ mod tests {
         assert!(!state.was_under_ten);
     }
 
-    #[test]
-    fn evaluator_resolves_metric_identity_from_registry_metadata() {
+    fn custom_window() -> (ProviderRegistry, AppSettings, ProviderSnapshot) {
         let registry = ProviderRegistry::from_definitions(vec![ProviderDefinition {
             id: "custom".into(),
             display_name: "Custom Provider".into(),
@@ -820,10 +936,42 @@ mod tests {
             warnings: Vec::new(),
             refreshed_at: Utc::now(),
         };
+        (registry, settings, snapshot)
+    }
+
+    #[test]
+    fn unused_quota_retries_only_the_failed_account_and_period() {
+        let (registry, mut settings, mut snapshot) = custom_window();
+        settings.notifications.unused_quota = true;
+        let evaluator = NotificationEvaluator::default();
+        let start = snapshot.refreshed_at;
+        let mut observe = |login: &str, hour, live| {
+            let now = start + Duration::hours(hour);
+            snapshot.refreshed_at = now;
+            snapshot.quotas[0].period_seconds = 7 * 86_400;
+            snapshot.quotas[0].resets_at = Some(start + Duration::hours(26));
+            evaluator.evaluate(&snapshot, Some(login), live, &settings, &registry, now)
+        };
+        assert!(observe("home", 0, true).is_empty());
+        assert!(observe("home", 2, false).is_empty());
+        let alerts = observe("home", 3, true);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].milestone, Milestone::UnusedQuota);
+        assert!(observe("home", 4, true).is_empty());
+        evaluator.rollback(&alerts);
+        assert_eq!(observe("home", 5, true).len(), 1);
+        assert!(observe("work", 6, true).is_empty());
+        evaluator.rollback(&alerts);
+        assert!(observe("work", 7, true).is_empty());
+    }
+
+    #[test]
+    fn evaluator_resolves_metric_identity_from_registry_metadata() {
+        let (registry, settings, snapshot) = custom_window();
         let evaluator = NotificationEvaluator::default();
 
         assert!(evaluator
-            .evaluate(&snapshot, None, &settings, &registry, Utc::now())
+            .evaluate(&snapshot, None, true, &settings, &registry, Utc::now())
             .is_empty());
         let states = evaluator.states.lock().unwrap();
         assert!(states.contains_key("custom.rolling"));
@@ -918,6 +1066,7 @@ mod tests {
         evaluator.evaluate(
             &snapshot("session", "Session", 10.0),
             Some("personal"),
+            true,
             &settings,
             &registry,
             now,
@@ -931,6 +1080,7 @@ mod tests {
         evaluator.evaluate(
             &snapshot("weekly", "Weekly", 20.0),
             Some("personal"),
+            true,
             &settings,
             &registry,
             now,
@@ -943,6 +1093,7 @@ mod tests {
         let alerts = evaluator.evaluate(
             &snapshot("session", "Session", 80.0),
             Some("personal"),
+            true,
             &settings,
             &registry,
             now,
@@ -955,6 +1106,7 @@ mod tests {
             evaluator.evaluate(
                 &snapshot("weekly", "Weekly", used),
                 Some("work"),
+                true,
                 &settings,
                 &registry,
                 now,

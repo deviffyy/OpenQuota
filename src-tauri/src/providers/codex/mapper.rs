@@ -590,6 +590,7 @@ mod tests {
                 almost_out: false,
                 cutting_it_close: false,
                 will_run_out: true,
+                ..Default::default()
             },
             ..AppSettings::default()
         };
@@ -627,6 +628,7 @@ mod tests {
             .evaluate(
                 &snapshot(SESSION_PERIOD_SECONDS, 10.0),
                 None,
+                true,
                 &settings,
                 &registry,
                 now,
@@ -636,6 +638,7 @@ mod tests {
             .evaluate(
                 &snapshot(WEEKLY_PERIOD_SECONDS, 60.0),
                 None,
+                true,
                 &settings,
                 &registry,
                 now,
@@ -644,6 +647,7 @@ mod tests {
         let alerts = evaluator.evaluate(
             &snapshot(SESSION_PERIOD_SECONDS, 60.0),
             None,
+            true,
             &settings,
             &registry,
             now,
