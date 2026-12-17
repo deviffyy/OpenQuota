@@ -22,6 +22,9 @@ OpenQuota, then restart it. Both requests go to `open.bigmodel.cn`. The default 
 
 The key must belong to an account with an active GLM Coding Plan.
 
+For a separate Z.ai card, [connect an additional API key](../../README.md#additional-api-keys)
+in **Accounts**.
+
 ## Troubleshooting
 
 - **Add an API key** — add a key in Customize or provide one through a supported external source.

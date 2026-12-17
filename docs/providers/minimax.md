@@ -19,6 +19,9 @@ in the app takes priority.
 This provider uses MiniMax's global endpoint, `https://www.minimax.io/v1/token_plan/remains`. Use a
 key from the global console; keys from the mainland China platform are a separate account system.
 
+For a separate MiniMax card, [connect an additional API key](../../README.md#additional-api-keys)
+in **Accounts**.
+
 ## Troubleshooting
 
 - **Add an API key** — add a MiniMax Token Plan key in Customize or provide it through a supported

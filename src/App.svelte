@@ -9,6 +9,7 @@
     linkClaudeProfile,
     removeClaudeProfile,
     saveOpenCodeWorkspace,
+    saveKeyProfile,
     signInOpenCode,
     removeKeyProfile,
     cancelAccountSignIn,
@@ -75,7 +76,14 @@
   let providerCatalog = $state.raw<ProviderCatalog>({ providers: [] });
   let screen = $state<Screen>('dashboard');
   type AccountAction =
-    'browser' | 'device' | 'folder' | 'localProfile' | 'workspace' | 'console' | 'remove';
+    | 'browser'
+    | 'device'
+    | 'folder'
+    | 'localProfile'
+    | 'workspace'
+    | 'apiKey'
+    | 'console'
+    | 'remove';
   let accountPending = $state<AccountAction | null>(null);
   const signingIn = $derived(
     accountPending === 'browser' || accountPending === 'device' || accountPending === 'console',
@@ -240,6 +248,10 @@
         if (catalog.isLocalProfile(id)) state = await removeClaudeProfile(id);
         else if (catalog.isKeyProfile(id)) state = await removeKeyProfile(id);
         else state = await removeCodexProfile(id);
+      } else if (action === 'apiKey') {
+        if (!id) return false;
+        const family = catalog.groupId(id);
+        state = await saveKeyProfile(family, key, family === id ? null : id);
       } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id);
       else if (action === 'console') state = await signInOpenCode(id);
       else if (action === 'folder') state = await addCodexProfile();
@@ -1008,6 +1020,7 @@
                       folder: () => void changeAccount('folder'),
                       localProfile: () => void changeAccount('localProfile'),
                       workspace: (key) => void changeAccount('workspace', undefined, key),
+                      apiKey: (family, key) => void changeAccount('apiKey', family, key),
                       consoleLogin: () => void changeAccount('console'),
                       waitingForConsole: accountPending === 'console',
                       cancel: cancelSignIn,
@@ -1025,13 +1038,14 @@
                 {reducedMotion}
               />
             {:else if screen.startsWith('provider:')}
+              {@const apiKey = catalog.isApiKeyProfile(screen.slice(9))}
               <CustomizeProviderDetail
                 suggestedName={catalog.accountTitle(screen.slice(9), viewState).name}
                 onReplaceKey={catalog.isKeyProfile(screen.slice(9)) &&
                 !catalog.isBrowserProfile(screen.slice(9))
-                  ? (key) => changeAccount('workspace', screen.slice(9), key)
+                  ? (key) => changeAccount(apiKey ? 'apiKey' : 'workspace', screen.slice(9), key)
                   : undefined}
-                onConsole={catalog.isKeyProfile(screen.slice(9))
+                onConsole={!apiKey && catalog.isKeyProfile(screen.slice(9))
                   ? () => void changeAccount('console', screen.slice(9))
                   : undefined}
                 pending={accountPending !== null}
@@ -1194,13 +1208,15 @@
         title={`Remove ${providerDisplayName(removeAccountId)}?`}
         message={catalog.isLocalProfile(removeAccountId)
           ? 'OpenQuota will stop tracking this profile. Claude Code will stay signed in and your files will stay in place.'
-          : catalog.isKeyProfile(removeAccountId)
-            ? catalog.isBrowserProfile(removeAccountId)
-              ? 'OpenQuota will remove the saved OpenCode session from this device. Your usual CLI login will stay signed in.'
-              : 'OpenQuota will remove this workspace and delete its saved Go key from this device.'
-            : catalog.isBrowserProfile(removeAccountId)
-              ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
-              : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.'}
+          : catalog.isApiKeyProfile(removeAccountId)
+            ? 'OpenQuota will delete this saved API key from this device. Your default key will stay in place.'
+            : catalog.isKeyProfile(removeAccountId)
+              ? catalog.isBrowserProfile(removeAccountId)
+                ? 'OpenQuota will remove the saved OpenCode session from this device. Your usual CLI login will stay signed in.'
+                : 'OpenQuota will remove this workspace and delete its saved Go key from this device.'
+              : catalog.isBrowserProfile(removeAccountId)
+                ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
+                : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.'}
         confirmLabel="Remove"
         pending={accountPending !== null}
         onConfirm={() => removeAccountId && void changeAccount('remove', removeAccountId)}

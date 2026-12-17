@@ -39,6 +39,7 @@ vi.mock('@tauri-apps/api/window', () => ({
 
 type InvokeArgs = {
   settings?: SettingsViewState['settings'];
+  key?: string;
   providerId?: string;
   linkIndex?: number;
   height?: number;
@@ -507,6 +508,79 @@ describe('OpenQuota dashboard', () => {
       expect(screen.queryByText('Business')).not.toBeInTheDocument();
     },
   );
+
+  it('connects, verifies, replaces and removes an additional key without editing the default', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const initial = structuredClone(providerCatalog);
+    const router = initial.providers.find((item) => item.id === 'openrouter')!;
+    initial.providers.push({ ...router, id: 'kimi', displayName: 'Kimi', metrics: [] });
+    initial.apiKeyProviderIds = ['openrouter', 'kimi'];
+    const id = 'openrouter@abcdef01';
+    const saved = structuredClone(settingsState);
+    saved.settings.providers.push({
+      id,
+      enabled: true,
+      expanded: false,
+      detected: true,
+      metrics: [],
+    });
+    saved.renamableProviderIds.push(id);
+    const linked = structuredClone(initial);
+    linked.providers.push({ ...router, id, displayName: 'OpenRouter Key', metrics: [] });
+    linked.profileProviderIds = linked.keyProfileIds = [id];
+    mockInvoke((command, args) => {
+      if (command === 'save_key_profile') {
+        if (args?.key === 'rejected') return Promise.reject('Invalid API key');
+        return Promise.resolve({ settings: saved, usage: liveState, catalog: linked });
+      }
+      if (command === 'remove_key_profile')
+        return Promise.resolve({ settings: settingsState, usage: liveState, catalog: initial });
+      return fallback(command, args);
+    }, initial);
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^API key/ }));
+    const providers = within(screen.getByRole('group', { name: 'API key provider' }));
+    await fireEvent.click(providers.getByRole('button', { name: 'Kimi' }));
+    const draft = screen.getByLabelText('Kimi API key');
+    expect(draft).toHaveAttribute('type', 'password');
+    await fireEvent.input(draft, { target: { value: 'never-submit' } });
+    await fireEvent.click(providers.getByRole('button', { name: 'OpenRouter' }));
+    const field = screen.getByLabelText('OpenRouter API key');
+    expect(field).toHaveValue('');
+    await fireEvent.input(field, { target: { value: '  personal  ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('save_key_profile', {
+      family: 'openrouter',
+      key: 'personal',
+      providerId: null,
+    });
+    expect(await screen.findByRole('heading', { name: 'OpenRouter Key' })).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace API key…' }));
+    expect(screen.queryByText(/OpenCode/)).not.toBeInTheDocument();
+    const replacement = screen.getByLabelText('OpenRouter API key');
+    await fireEvent.input(replacement, { target: { value: 'rejected' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid API key');
+    expect(replacement).toHaveValue('');
+    await fireEvent.input(replacement, { target: { value: 'rotated' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('save_key_profile', {
+      family: 'openrouter',
+      key: 'rotated',
+      providerId: id,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove account…' }));
+    expect(screen.getByText(/default key will stay/i)).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('remove_key_profile', { providerId: id });
+    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeVisible();
+    expect(mocks.invoke).not.toHaveBeenCalledWith('save_provider_api_key', expect.anything());
+    expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
+    expect(JSON.stringify(mocks.invoke.mock.calls)).not.toContain('never-submit');
+  });
 
   it('limits an OpenCode device prompt to the current sign-in and clears it on cancel', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;

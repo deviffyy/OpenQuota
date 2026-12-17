@@ -6,7 +6,7 @@
   import Icon from './Icon.svelte';
   import ProviderApiKeySection from './ProviderApiKeySection.svelte';
   import ProviderNameSection from './ProviderNameSection.svelte';
-  import WorkspaceKeyForm from './WorkspaceKeyForm.svelte';
+  import AccountKeyForm from './AccountKeyForm.svelte';
   import { reorderFlip } from './motion';
   import { pointerReorder } from './pointerReorder';
   import { canRenameProvider } from './providerNames';
@@ -53,6 +53,11 @@
   }: Props = $props();
   const metricDefinition = (id: string) => catalog.metric(id);
   const defaultName = $derived(suggestedName ?? catalog.displayName(providerId));
+  const keyProvider = $derived(
+    catalog.isApiKeyProfile(providerId)
+      ? catalog.displayName(catalog.groupId(providerId))
+      : undefined,
+  );
   const displayName = $derived(
     catalog.hideAccountNames
       ? defaultName
@@ -178,7 +183,7 @@
             aria-expanded={editingKey}
             onclick={() => (editingKey = !editingKey)}
           >
-            {editingKey ? 'Cancel' : 'Replace Go key…'}
+            {editingKey ? 'Cancel' : keyProvider ? 'Replace API key…' : 'Replace Go key…'}
           </button>
         {:else}
           <span>Connected profile</span>
@@ -194,13 +199,14 @@
         </p>
       {/if}
       {#if editingKey && onReplaceKey && !cancelSignIn}
-        <WorkspaceKeyForm
+        <AccountKeyForm
+          provider={keyProvider}
           {pending}
           replace
           onSave={async (key) => {
             if (await onReplaceKey?.(key)) {
               editingKey = false;
-              showMessage('Go key updated', 'success');
+              showMessage(keyProvider ? 'API key updated' : 'Go key updated', 'success');
             }
           }}
         />

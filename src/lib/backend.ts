@@ -79,6 +79,10 @@ export function signInOpenCode(providerId?: string) {
   });
 }
 
+export function saveKeyProfile(family: string, key: string, providerId: string | null) {
+  return invoke<BootstrapState>('save_key_profile', { family, providerId, key });
+}
+
 export function removeKeyProfile(providerId: string) {
   return invoke<BootstrapState>('remove_key_profile', { providerId });
 }

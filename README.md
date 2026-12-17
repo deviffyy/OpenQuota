@@ -94,6 +94,18 @@ If the provider gives no time, retries start at five minutes and back off to one
 
 OpenQuota runs locally and has no account, cloud backend, analytics, or usage telemetry of its own.
 
+## Additional API keys
+
+Use **Accounts → Add account → API key** to track another OpenRouter, Z.ai, Kimi or MiniMax
+key. Choose the provider, enter the key and select **Connect**. OpenQuota checks usage before
+saving the key in a separate entry in your system keyring. The default card still uses your
+existing settings in **Customize**, configuration file or environment.
+
+Open a saved card in **Accounts** to name it, replace its key or remove it. Replacing a key
+keeps the card's layout and pins. Removing the card deletes its local keyring entry.
+If your default source starts using that same key, only the saved card shows its usage.
+Different keys can share a subscription or balance. Review each card separately.
+
 ## Command line
 
 Run the app once to fetch usage. Use the executable from your installation to read the last
