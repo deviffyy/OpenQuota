@@ -61,7 +61,7 @@ from this repository's official release page; on macOS, manual approval may be r
 - **[Devin](docs/providers/devin.md)** — daily and weekly limits, reset times, and extra usage balance
 - **[Grok](docs/providers/grok.md)** — weekly allowance, extra usage status, token history, and
   estimated spend
-- **[OpenCode](docs/providers/opencode.md)** — OpenCode Go session, weekly and monthly spend caps,
+- **[OpenCode](docs/providers/opencode.md)** — multiple Go workspaces, session, weekly and monthly spend caps,
   plus local hosted usage history
 - **[OpenRouter](docs/providers/openrouter.md)** — credit balance and daily, weekly and monthly spend
   (API key)

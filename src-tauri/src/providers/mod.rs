@@ -34,7 +34,7 @@ pub fn provider_family(provider_id: &str) -> &str {
 
 pub fn is_account_provider_id(provider_id: &str) -> bool {
     provider_id.split_once('@').is_some_and(|(family, suffix)| {
-        matches!(family, "claude" | "codex")
+        matches!(family, "claude" | "codex" | "opencode")
             && suffix.len() == 8
             && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
@@ -176,6 +176,10 @@ pub trait UsageProvider: Send + Sync {
     }
 
     fn is_browser_profile(&self) -> bool {
+        false
+    }
+
+    fn is_key_profile(&self) -> bool {
         false
     }
 

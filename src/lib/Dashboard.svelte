@@ -158,7 +158,11 @@
       hasLocalSource:
         catalog.sharedFamilies.has(id) &&
         settings.providers.some(
-          (p) => p.enabled && catalog.groupId(p.id) === id && !catalog.isBrowserProfile(p.id),
+          (p) =>
+            p.enabled &&
+            catalog.groupId(p.id) === id &&
+            !catalog.isBrowserProfile(p.id) &&
+            !catalog.isKeyProfile(p.id),
         ),
     })),
   );
@@ -170,7 +174,7 @@
         usage: viewState.providers[provider.id]?.snapshot?.usage ?? emptyUsage,
       })),
     ...Object.entries(viewState.sharedUsage ?? {})
-      .filter(([family]) => catalog.sharedFamilies.has(family))
+      .filter(([family]) => groups.some((group) => group.id === family && group.hasLocalSource))
       .map(([family, usage]) => ({ id: `${family}@shared`, usage })),
   ]);
 

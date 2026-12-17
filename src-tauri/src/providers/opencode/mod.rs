@@ -4,6 +4,7 @@ mod mapper;
 mod paths;
 mod record;
 mod scanner;
+pub(crate) mod workspaces;
 
 use std::sync::Arc;
 

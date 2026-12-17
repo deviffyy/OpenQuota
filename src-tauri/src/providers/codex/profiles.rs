@@ -497,7 +497,11 @@ mod tests {
                 .change_profile(
                     &id,
                     &identity,
-                    Some((runtime, name, data.into_refresh(&id))),
+                    Some((
+                        runtime,
+                        crate::settings::ProfileSource::Browser(name),
+                        data.into_refresh(&id),
+                    )),
                 )
                 .unwrap();
         };
@@ -615,7 +619,11 @@ mod tests {
             .change_profile(
                 &id,
                 &identity,
-                Some((runtime, home.to_str().unwrap(), reading)),
+                Some((
+                    runtime,
+                    crate::settings::ProfileSource::Folder(home.to_str().unwrap()),
+                    reading,
+                )),
             )
             .unwrap();
         assert!(settings.enabled_provider_ids().contains(&id));

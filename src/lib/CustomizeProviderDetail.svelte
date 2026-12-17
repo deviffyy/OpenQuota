@@ -145,7 +145,7 @@
             >{cancelSignIn ? 'Cancel sign-in' : 'Sign in again'}</button
           >
         {:else}
-          <span>Connected profile</span>
+          <span>{catalog.isKeyProfile(provider.id) ? 'Go API key' : 'Connected profile'}</span>
         {/if}
         <button type="button" disabled={!!cancelSignIn} onclick={onRemove}>Remove account…</button>
       </div>

@@ -40,6 +40,13 @@ pub struct CredentialDetectionOutcome {
     pub newly_enabled_provider_ids: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ProfileSource<'a> {
+    Folder(&'a str),
+    Browser(&'a str),
+    SavedKey,
+}
+
 pub struct SettingsService {
     storage: Arc<Storage>,
     registry: Arc<ProviderRegistry>,
@@ -186,11 +193,14 @@ impl SettingsService {
         let catalog = self.registry.snapshot();
         for provider in &catalog.catalog().providers {
             let id = &provider.id;
-            if crate::providers::provider_family(id) != "codex" || catalog.covered_at_launch(id) {
+            let family = crate::providers::provider_family(id);
+            if (id != "codex" && !catalog.catalog().profile_provider_ids.contains(id))
+                || catalog.covered_at_launch(id)
+            {
                 continue;
             }
             if let Some(identity) = catalog.cache_identity(id).resolved_value() {
-                self.activate_account("codex", id, identity)?;
+                self.activate_account(family, id, identity)?;
             }
         }
         Ok(())
@@ -201,7 +211,7 @@ impl SettingsService {
         next_registry: ProviderRegistry,
         id: &str,
         identity: &str,
-        home: Option<&str>,
+        source: Option<ProfileSource<'_>>,
     ) -> Result<(), StorageError> {
         let mut current = self.settings.write().map_err(|_| StorageError::Poisoned)?;
         let mut active = self
@@ -214,16 +224,16 @@ impl SettingsService {
         let mut next = current.clone();
         let mut detected = detected_provider_set(&next);
         let mut retained = persisted_account_provider_ids(&self.storage)?;
-        if let Some(path) = home {
-            let source = if next_registry
-                .runtime(id)
-                .is_some_and(|p| p.is_browser_profile())
-            {
-                "codexLogin"
-            } else {
-                "profileHome"
-            };
-            payload[source] = Value::String(path.to_owned());
+        if let Some(source) = source {
+            match source {
+                ProfileSource::SavedKey => payload["savedKey"] = Value::Bool(true),
+                ProfileSource::Browser(name) => {
+                    payload["codexLogin"] = Value::String(name.to_owned())
+                }
+                ProfileSource::Folder(path) => {
+                    payload["profileHome"] = Value::String(path.to_owned())
+                }
+            }
             detected.insert(id.to_owned());
             if let Some(name) = account_custom_name(&payload) {
                 next.provider_names.insert(id.to_owned(), name);
@@ -232,6 +242,7 @@ impl SettingsService {
             if let Some(data) = payload.as_object_mut() {
                 data.remove("profileHome");
                 data.remove("codexLogin");
+                data.remove("savedKey");
             }
             detected.remove(id);
             retained.insert(id.to_owned());
@@ -244,8 +255,8 @@ impl SettingsService {
             payload: serde_json::to_string(&payload)?,
         };
         self.storage
-            .save_account_changes(&next, &[update], home.is_none().then_some(id))?;
-        if home.is_some() {
+            .save_account_changes(&next, &[update], source.is_none().then_some(id))?;
+        if source.is_some() {
             // The CLI may have switched to a connected profile since its last
             // successful reading. Only the new card should write this name.
             if active

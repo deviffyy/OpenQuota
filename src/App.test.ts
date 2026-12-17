@@ -230,6 +230,7 @@ describe('OpenQuota dashboard', () => {
       };
       const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back' }));
       await openAccounts();
+      await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
       await fireEvent.click(
         screen.getByRole('button', {
           name: source === 'browser' ? /Add Codex account/ : /Use an existing profile folder/,
@@ -296,6 +297,30 @@ describe('OpenQuota dashboard', () => {
     },
   );
 
+  it('clears a rejected workspace key without sending it to settings or changing the current account', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    mockInvoke((command, args) => {
+      if (command === 'add_opencode_workspace') return Promise.reject('Invalid Go key');
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: /OpenCode Go/ }));
+    const field = screen.getByLabelText('OpenCode Go API key');
+    expect(field).toHaveAttribute('type', 'password');
+    await fireEvent.input(field, { target: { value: 'fake-workspace-key' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid Go key');
+    expect(field).toHaveValue('');
+    expect(mocks.invoke).toHaveBeenCalledWith('add_opencode_workspace', {
+      key: 'fake-workspace-key',
+    });
+    expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
+    expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
+  });
+
   it('keeps existing accounts after cancelling or failing to add a profile', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     let attempt = 0;
@@ -307,6 +332,7 @@ describe('OpenQuota dashboard', () => {
     render(App);
     await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
     await fireEvent.click(screen.getByRole('button', { name: /Add Codex account/ }));
     await fireEvent.click(await screen.findByRole('button', { name: /Add Codex account/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Already connected');
@@ -328,6 +354,7 @@ describe('OpenQuota dashboard', () => {
     render(App);
     await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
     await fireEvent.click(screen.getByRole('button', { name: /Add Codex account/ }));
     expect(screen.getByRole('button', { name: /Waiting for sign-in/ })).toBeDisabled();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));

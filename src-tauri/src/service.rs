@@ -151,7 +151,7 @@ impl ProviderService {
         identity: &str,
         connection: Option<(
             Arc<dyn crate::providers::UsageProvider>,
-            &str,
+            crate::settings::ProfileSource<'_>,
             ProviderRefresh,
         )>,
     ) -> Result<(), String> {
@@ -163,7 +163,7 @@ impl ProviderService {
         let catalog = self.registry.snapshot();
         let mut providers = catalog.runtimes();
         let mut initial = None;
-        let home = if let Some((runtime, path, reading)) = connection {
+        let source = if let Some((runtime, source, reading)) = connection {
             let family = provider_family(id);
             if settings.active_account_identity(family).as_deref() == Some(identity)
                 && !self.provider_state(family).covered
@@ -201,7 +201,7 @@ impl ProviderService {
                 providers.insert(index + 1, runtime);
             }
             initial = Some(reading);
-            Some(path)
+            Some(source)
         } else {
             let runtime = catalog.runtime(id).ok_or("Unknown account.")?;
             if !runtime.is_connected_profile()
@@ -223,7 +223,7 @@ impl ProviderService {
             }
         }
         settings
-            .apply_profile_change(next, id, identity, home)
+            .apply_profile_change(next, id, identity, source)
             .map_err(|_| "Could not save this account.")?;
         self.shared_usage
             .write()
@@ -233,7 +233,7 @@ impl ProviderService {
         if let Some(flight) = flights.remove(id) {
             flight.completed_tx.send_replace(u64::MAX);
         }
-        if home.is_some() {
+        if source.is_some() {
             flights.insert(id.to_owned(), Arc::new(RefreshFlight::new()));
             states.insert(id.to_owned(), ProviderViewState::default());
         } else {
@@ -266,6 +266,7 @@ impl ProviderService {
             .catalog()
             .profile_provider_ids
             .iter()
+            .filter(|id| !catalog.catalog().key_profile_ids.contains(id))
             .map(|id| provider_family(id))
             .collect::<BTreeSet<_>>()
         {
@@ -325,12 +326,25 @@ impl ProviderService {
             update_staleness_from_snapshot_age(state);
         }
         let catalog = self.registry.snapshot();
+        let mut shared_usage = self
+            .shared_usage
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for profile in &catalog.catalog().profile_provider_ids {
-            if let Some(snapshot) = providers
-                .get_mut(provider_family(profile))
-                .and_then(|state| state.snapshot.as_mut())
-            {
-                snapshot.usage = UsageHistory::default();
+            let family = provider_family(profile);
+            if let Some(state) = providers.get_mut(family) {
+                if let Some(snapshot) = state.snapshot.as_mut() {
+                    let history = std::mem::take(&mut snapshot.usage);
+                    // Key-only profiles have no local files. The default provider
+                    // already read the device database during its normal refresh.
+                    if catalog.catalog().key_profile_ids.contains(profile)
+                        && !state.stale
+                        && state.error.is_none()
+                    {
+                        shared_usage.entry(family.to_owned()).or_insert(history);
+                    }
+                }
             }
         }
         let last_full_refresh_at = self
@@ -340,11 +354,7 @@ impl ProviderService {
             .and_then(|value| value.to_owned());
         UsageViewState {
             providers,
-            shared_usage: self
-                .shared_usage
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
+            shared_usage,
             last_full_refresh_at,
         }
     }
@@ -1359,7 +1369,11 @@ mod tests {
                 .change_profile(
                     id,
                     "work",
-                    Some((runtime, directory.path().to_str().unwrap(), reading)),
+                    Some((
+                        runtime,
+                        crate::settings::ProfileSource::Folder(directory.path().to_str().unwrap()),
+                        reading,
+                    )),
                 )
                 .unwrap();
         };

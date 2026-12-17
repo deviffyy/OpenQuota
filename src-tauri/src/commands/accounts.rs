@@ -6,12 +6,103 @@ use crate::{
     commands::bootstrap::{get_bootstrap_state, BootstrapState},
     providers::{
         codex::{browser, profiles::CodexProfiles},
-        is_account_provider_id, provider_family,
+        is_account_provider_id,
+        opencode::workspaces::Workspace,
+        provider_family, ProviderRefresh,
     },
     service::ProviderService,
-    settings::SettingsService,
+    settings::{ProfileSource, SettingsService},
+    storage::Storage,
     tray_presentation,
 };
+
+#[tauri::command]
+pub async fn add_opencode_workspace(
+    app: AppHandle,
+    storage: State<'_, Arc<Storage>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    key: String,
+) -> Result<BootstrapState, String> {
+    let db = storage.inner().clone();
+    let key = zeroize::Zeroizing::new(key);
+    let (workspace, reading, key) = tauri::async_runtime::spawn_blocking(move || {
+        let workspace = Arc::new(Workspace::prepare(&db, key.trim())?);
+        let snapshot = workspace
+            .check(key.trim())
+            .map_err(|error| error.to_string())?;
+        let reading = ProviderRefresh {
+            snapshot,
+            cache_identity: Some(workspace.identity.clone()),
+            source: crate::models::SnapshotSource::Live,
+            account_label: None,
+            account: None,
+        };
+        Ok::<_, String>((workspace, reading, key))
+    })
+    .await
+    .map_err(|_| "Could not verify the Go key.")??;
+    {
+        let _guard = settings.lock_command_mutation().await;
+        let id = workspace.id.clone();
+        let identity = workspace.identity.clone();
+        if settings.registry().runtime(&id).is_some() {
+            return Err("This Go key is already connected.".into());
+        }
+        let service = service.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            workspace.save(key.trim())?;
+            if let Err(error) = service.change_profile(
+                &id,
+                &identity,
+                Some((workspace, ProfileSource::SavedKey, reading)),
+            ) {
+                if !Workspace::forget(&id) {
+                    return Err(
+                        "Could not add this workspace or clear its key from the system keyring."
+                            .to_owned(),
+                    );
+                }
+                return Err(error);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| "Could not add the workspace.")??;
+    }
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(get_bootstrap_state(app, service, settings))
+}
+
+#[tauri::command]
+pub async fn remove_opencode_workspace(
+    app: AppHandle,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: String,
+) -> Result<BootstrapState, String> {
+    let removed = {
+        let _guard = settings.lock_command_mutation().await;
+        if !settings.catalog().key_profile_ids.contains(&provider_id)
+            || provider_family(&provider_id) != "opencode"
+        {
+            return Err("Unknown OpenCode workspace.".into());
+        }
+        let identity = settings
+            .active_account_identity(&provider_id)
+            .ok_or("Unknown workspace.")?;
+        service.change_profile(&provider_id, &identity, None)?;
+        tauri::async_runtime::spawn_blocking(move || Workspace::forget(&provider_id))
+            .await
+            .unwrap_or(false)
+    };
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(BootstrapState {
+        account_warning: (!removed)
+            .then_some("Workspace removed. Could not delete its Go key from the system keyring."),
+        ..get_bootstrap_state(app, service, settings)
+    })
+}
 
 #[tauri::command]
 pub fn cancel_codex_sign_in(profiles: State<'_, Arc<CodexProfiles>>) {
@@ -59,7 +150,11 @@ pub async fn sign_in_codex(
             service.change_profile(
                 &id,
                 &identity,
-                Some((runtime, name, reading.into_refresh(&id))),
+                Some((
+                    runtime,
+                    ProfileSource::Browser(name),
+                    reading.into_refresh(&id),
+                )),
             )?;
             Ok::<_, String>(Some(old))
         })()
@@ -125,7 +220,11 @@ pub async fn add_codex_profile(
     {
         let _scan = service.history_scan.lock().await;
         let _guard = settings.lock_command_mutation().await;
-        service.change_profile(&id, &identity, Some((runtime, path, reading)))?;
+        service.change_profile(
+            &id,
+            &identity,
+            Some((runtime, ProfileSource::Folder(path), reading)),
+        )?;
     }
     service.refresh_shared_usage().await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());

@@ -579,6 +579,8 @@ pub struct ProviderCatalog {
     pub profile_provider_ids: Vec<String>,
     #[serde(default)]
     pub browser_profile_ids: Vec<String>,
+    #[serde(default)]
+    pub key_profile_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

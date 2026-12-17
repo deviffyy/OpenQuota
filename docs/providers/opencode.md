@@ -29,6 +29,20 @@ Local history works independently of sign-in. OpenQuota reads both generations o
 message database and counts migrated messages once. It respects `OPENCODE_DATA_DIR`,
 `XDG_DATA_HOME` and the CLI's `OPENCODE_DB` override.
 
+## Multiple workspaces
+
+Open **Options → Accounts → Add account → OpenCode Go** and enter a Go API key for the
+workspace. OpenQuota checks the key against the usage endpoint before saving it in the system
+keyring. Choose a name to distinguish it from your other workspaces.
+
+Use one key per workspace. The same key cannot be added twice. The quota response does not
+identify the workspace, so two different keys for one workspace can show the same limits.
+To switch keys, remove the saved connection and add the new key. Your CLI files and environment
+variables stay in place.
+
+Each workspace has separate quota readings. The local OpenCode database contributes once to
+**Local usage** and **Total Spend** while the automatic connection is enabled.
+
 ## Troubleshooting
 
 - **OpenCode was not detected** — sign in to OpenCode Go or complete a local OpenCode session.

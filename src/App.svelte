@@ -6,6 +6,8 @@
     dismissMainWindow,
     getBootstrapState,
     addCodexProfile,
+    addOpenCodeWorkspace,
+    removeOpenCodeWorkspace,
     cancelCodexSignIn,
     signInCodex,
     removeCodexProfile,
@@ -67,7 +69,7 @@
   let viewState = $state<UsageViewState>(emptyView);
   let providerCatalog = $state.raw<ProviderCatalog>({ providers: [] });
   let screen = $state<Screen>('dashboard');
-  type AccountAction = 'browser' | 'folder' | 'remove';
+  type AccountAction = 'browser' | 'folder' | 'workspace' | 'remove';
   let accountPending = $state<AccountAction | null>(null);
   let removeAccountId = $state<string | null>(null);
   let detailOrigin = $state<'accounts' | 'customize'>('customize');
@@ -218,17 +220,19 @@
   function cancelSignIn() {
     void cancelCodexSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
   }
-  async function changeAccount(action: AccountAction, id?: string) {
+  async function changeAccount(action: AccountAction, id?: string, key = '') {
     if (accountPending) return;
     accountPending = action;
     settingsError = null;
     try {
-      const state =
-        action === 'remove' && id
-          ? await removeCodexProfile(id)
-          : action === 'folder'
-            ? await addCodexProfile()
-            : await signInCodex(id);
+      let state;
+      if (action === 'remove' && id) {
+        state = catalog.isKeyProfile(id)
+          ? await removeOpenCodeWorkspace(id)
+          : await removeCodexProfile(id);
+      } else if (action === 'workspace') state = await addOpenCodeWorkspace(key);
+      else if (action === 'folder') state = await addCodexProfile();
+      else state = await signInCodex(id);
       accountPending = null;
       if (!state) return;
       const added = state.catalog.profileProviderIds?.find((id) => !catalog.provider(id));
@@ -967,6 +971,7 @@
                       ids: settingsState.renamableProviderIds,
                       add: () => void changeAccount('browser'),
                       folder: () => void changeAccount('folder'),
+                      workspace: (key) => void changeAccount('workspace', undefined, key),
                       cancel: cancelSignIn,
                       signingIn: accountPending === 'browser',
                       pending: accountPending !== null,
@@ -1133,9 +1138,11 @@
     {#if removeAccountId}
       <ConfirmationSheet
         title={`Remove ${providerDisplayName(removeAccountId)}?`}
-        message={catalog.isBrowserProfile(removeAccountId)
-          ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
-          : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.'}
+        message={catalog.isKeyProfile(removeAccountId)
+          ? 'OpenQuota will remove this workspace and delete its saved Go key from this device.'
+          : catalog.isBrowserProfile(removeAccountId)
+            ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
+            : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.'}
         confirmLabel="Remove"
         pending={accountPending !== null}
         onConfirm={() => removeAccountId && void changeAccount('remove', removeAccountId)}

@@ -30,7 +30,7 @@ Codex usage recorded by pi can also be included. OpenQuota does not upload these
 OpenQuota follows your usual CLI login automatically. To track a personal and a work account
 together, install the latest Codex CLI and keep your system keyring unlocked.
 
-1. Open **Options → Accounts → Add Codex account**.
+1. Open **Options → Accounts → Add account → Add Codex account**.
 2. Sign in with ChatGPT in your browser and select the other account or workspace.
 3. Return to OpenQuota to choose the new card's metrics and pins. You can set a name in **Accounts**.
 

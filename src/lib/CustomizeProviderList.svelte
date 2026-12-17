@@ -21,6 +21,7 @@
       ids: string[];
       add: () => void;
       folder: () => void;
+      workspace: (key: string) => void;
       cancel: () => void;
       signingIn: boolean;
       pending: boolean;
@@ -38,6 +39,8 @@
     reducedMotion,
     accounts,
   }: Props = $props();
+  let adding = $state(false);
+  let workspace = $state(false);
   const visible = $derived(
     settings.providers.filter(
       ({ id }) =>
@@ -50,6 +53,7 @@
     if (provider?.errorKind === 'authentication') return 'Sign-in required';
     if (provider?.error) return 'Needs attention';
     if (catalog.isBrowserProfile(id)) return 'ChatGPT sign-in';
+    if (catalog.isKeyProfile(id)) return 'Go API key';
     return catalog.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
   }
   function updateProvider(provider: ProviderLayout) {
@@ -78,30 +82,83 @@
     <button
       class="screen-cross-link add-account"
       type="button"
+      aria-expanded={adding}
       disabled={accounts.pending}
-      onclick={accounts.add}
+      onclick={() => {
+        adding = !adding;
+        workspace = false;
+      }}
     >
       <Icon name="add" size={18} />
-      <span
-        ><b>{accounts.signingIn ? 'Waiting for sign-in…' : 'Add Codex account'}</b>
-        <small>Sign in with ChatGPT in your browser</small></span
-      >
-      <Icon name="chevron-right" size={13} strokeWidth={2.2} />
+      <span><b>Add account</b></span>
+      <Icon name={adding ? 'chevron-up' : 'chevron-down'} size={13} />
     </button>
-    {#if accounts.signingIn}
-      <button class="profile-action" type="button" onclick={accounts.cancel}>Cancel sign-in</button>
-    {:else}
+    {#if adding || accounts.signingIn}
       <button
-        class="profile-action"
+        class="screen-cross-link account-option"
         type="button"
         disabled={accounts.pending}
-        onclick={accounts.folder}>Use an existing profile folder…</button
+        onclick={accounts.add}
       >
+        <Icon name="chevron-right" size={13} />
+        <span
+          ><b>{accounts.signingIn ? 'Waiting for sign-in…' : 'Add Codex account'}</b>
+          <small>Sign in with ChatGPT in your browser</small></span
+        >
+      </button>
+      {#if accounts.signingIn}
+        <button class="profile-action" type="button" onclick={accounts.cancel}
+          >Cancel sign-in</button
+        >
+      {:else}
+        <button
+          class="profile-action"
+          type="button"
+          disabled={accounts.pending}
+          onclick={accounts.folder}>Use an existing profile folder…</button
+        >
+        <button
+          type="button"
+          class="screen-cross-link account-option"
+          disabled={accounts.pending}
+          aria-expanded={workspace}
+          onclick={() => (workspace = !workspace)}
+        >
+          <Icon name={workspace ? 'chevron-down' : 'chevron-right'} size={13} />
+          <span><b>OpenCode Go</b><small>Connect a workspace with its API key</small></span>
+        </button>
+        {#if workspace}
+          <form
+            class="workspace-key"
+            onsubmit={(event) => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const key = String(new FormData(form).get('key') ?? '').trim();
+              if (!key || accounts?.pending) return;
+              form.reset();
+              accounts?.workspace(key);
+            }}
+          >
+            <input
+              name="key"
+              type="password"
+              autocomplete="off"
+              required
+              maxlength="4096"
+              aria-label="OpenCode Go API key"
+              placeholder="Go API key"
+              disabled={accounts.pending}
+            />
+            <button type="submit" disabled={accounts.pending}
+              >{accounts.pending ? 'Checking…' : 'Connect'}</button
+            >
+            <small>Use one key per workspace. Saved in your system keyring.</small>
+          </form>
+        {/if}
+      {/if}
     {/if}
     {#if !visible.length}
-      <p class="empty-accounts">
-        No accounts detected. Sign in with Claude Code or Codex, or add a Codex profile.
-      </p>
+      <p class="empty-accounts">No accounts detected. Add an account or sign in with your CLI.</p>
     {/if}
   {/if}
   <div class="customize-list" role="list">
@@ -179,8 +236,34 @@
 
 <style>
   .add-account {
-    margin: 0;
+    margin: 0 0 8px;
     color: var(--meter-fill);
+  }
+  .account-option {
+    margin: 0 0 6px;
+  }
+  .workspace-key {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    margin: 0 6px 12px;
+  }
+  .workspace-key input {
+    min-width: 0;
+    background: var(--card);
+    border: 1px solid var(--separator);
+    border-radius: 6px;
+    padding: 6px;
+    color: var(--text);
+  }
+  .workspace-key button {
+    color: var(--meter-fill);
+    font-size: 12px;
+  }
+  .workspace-key small {
+    grid-column: 1/-1;
+    color: var(--secondary);
+    font-size: 11px;
   }
   .profile-action {
     display: block;
