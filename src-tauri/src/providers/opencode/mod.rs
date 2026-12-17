@@ -21,12 +21,14 @@ use crate::{
 
 use self::{
     client::OpenCodeClient,
-    mapper::map_go_usage,
     paths::OpenCodePaths,
     scanner::{OpenCodeUsageScanner, USAGE_SOURCE_NOTE},
 };
 
-use super::{ProviderError, UsageProvider};
+use super::{
+    rate_limit::{RateLimited, RateLimits},
+    ProviderError, UsageProvider,
+};
 
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
@@ -113,6 +115,8 @@ pub(crate) enum OpenCodeError {
     InvalidResponse,
     #[error("OpenCode Go usage request failed (HTTP {0}).")]
     RequestFailed(u16),
+    #[error(transparent)]
+    RateLimited(#[from] RateLimited),
 }
 
 impl From<OpenCodeError> for ProviderError {
@@ -127,7 +131,9 @@ impl From<OpenCodeError> for ProviderError {
                 ProviderErrorKind::LocalData
             }
             OpenCodeError::ConnectionFailed => ProviderErrorKind::Network,
-            OpenCodeError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            OpenCodeError::RequestFailed(429) | OpenCodeError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             OpenCodeError::RequestFailed(500..=599) => ProviderErrorKind::Network,
             OpenCodeError::InvalidResponse | OpenCodeError::RequestFailed(_) => {
                 ProviderErrorKind::InvalidResponse
@@ -138,6 +144,7 @@ impl From<OpenCodeError> for ProviderError {
 }
 
 pub struct OpenCodeProvider {
+    limits: RateLimits,
     paths: OpenCodePaths,
     configured_go_key: Option<zeroize::Zeroizing<String>>,
     scanner: OpenCodeUsageScanner,
@@ -150,6 +157,7 @@ impl OpenCodeProvider {
     pub fn new(pricing: Arc<PricingStore>) -> Self {
         let paths = OpenCodePaths::new();
         Self {
+            limits: RateLimits::default(),
             scanner: OpenCodeUsageScanner::new(paths.clone()),
             paths,
             configured_go_key: std::env::var("OPENCODE_GO_API_KEY")
@@ -172,6 +180,7 @@ impl OpenCodeProvider {
             scanner: OpenCodeUsageScanner::new(paths.clone()),
             paths,
             configured_go_key: None,
+            limits: RateLimits::default(),
             client: Ok(client),
             pricing,
             now: Arc::new(move || now),
@@ -199,8 +208,7 @@ impl OpenCodeProvider {
                 self.client
                     .as_ref()
                     .map_err(|error| *error)
-                    .and_then(|client| client.fetch_go_usage(key))
-                    .and_then(map_go_usage)
+                    .and_then(|client| client.quotas(key, &self.limits))
             })
             .transpose();
         let pricing = self.pricing.current();

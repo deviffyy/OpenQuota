@@ -3,7 +3,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use serde_json::Value;
 
-use super::{client::OpenCodeClient, map_go_usage, OpenCodePaths};
+use super::{client::OpenCodeClient, OpenCodePaths, RateLimits};
 use crate::{
     hashing::sha256_hex,
     models::{MetricSource, ProviderDefinition, ProviderErrorKind, ProviderSnapshot},
@@ -21,6 +21,7 @@ pub(crate) struct Workspace {
     pub id: String,
     pub identity: String,
     store: ApiKeyStore,
+    limits: RateLimits,
 }
 
 fn connected(payload: &str) -> bool {
@@ -51,6 +52,7 @@ impl Workspace {
             id,
             identity,
             store,
+            limits: RateLimits::default(),
         }
     }
 
@@ -104,7 +106,7 @@ impl Workspace {
             )
             .without_snapshot());
         }
-        let quotas = map_go_usage(client.fetch_go_usage(key)?)?;
+        let quotas = client.quotas(key, &self.limits)?;
         let mut snapshot = super::snapshot(None, quotas, Default::default(), vec![], Utc::now());
         snapshot.provider_id.clone_from(&self.id);
         Ok(snapshot)
@@ -144,6 +146,9 @@ impl UsageProvider for Workspace {
     fn is_key_profile(&self) -> bool {
         true
     }
+    fn joins_active_refresh(&self) -> bool {
+        true
+    }
     fn supports_account_names(&self) -> bool {
         true
     }
@@ -176,6 +181,30 @@ impl UsageProvider for Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limited_workspace_does_not_block_another_workspace_or_a_new_key() {
+        let key = "first";
+        let workspace = Workspace::new("opencode@12345678".into(), fingerprint(key));
+        let url = crate::providers::test_http::serve_once(429, &[("Retry-After", "300")], "{}");
+        let client = OpenCodeClient::for_test(&url, std::time::Duration::from_secs(3));
+        for _ in 0..2 {
+            assert_eq!(
+                workspace.read_with(&client, key).unwrap_err().kind(),
+                ProviderErrorKind::RateLimited
+            );
+        }
+        let url = crate::providers::test_http::serve_once(
+            200,
+            &[],
+            r#"{"usage":{"rolling":{"percent":20},"weekly":{"percent":30},"monthly":{"percent":40}}}"#,
+        );
+        let client = OpenCodeClient::for_test(&url, std::time::Duration::from_secs(3));
+        assert!(client.quotas("second", &workspace.limits).is_ok());
+        assert!(workspace.limits.check(&workspace.identity).is_err());
+        let replaced = Workspace::new(workspace.id.clone(), fingerprint("replacement"));
+        assert!(replaced.limits.check(&replaced.identity).is_ok());
+    }
 
     #[test]
     fn workspace_quotas_are_isolated_and_deduplicated_without_storing_the_key() {

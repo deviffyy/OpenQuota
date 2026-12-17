@@ -15,6 +15,7 @@ pub mod minimax;
 pub mod opencode;
 pub mod openrouter;
 mod pi_usage;
+mod rate_limit;
 mod registry;
 #[cfg(test)]
 pub mod test_http;

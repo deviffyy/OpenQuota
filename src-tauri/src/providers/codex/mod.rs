@@ -23,7 +23,11 @@ use crate::{
 use self::{
     auth::CodexAuthState, client::CodexClient, local_usage::scan_local_usage, mapper::map_usage,
 };
-use crate::providers::{log_usage::scan_or_cached_usage, ProviderError, ProviderRefresh};
+use crate::providers::{
+    log_usage::scan_or_cached_usage,
+    rate_limit::{RateLimited, RateLimits},
+    ProviderError, ProviderRefresh,
+};
 
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
@@ -142,6 +146,8 @@ pub enum CodexError {
     CliRequestFailed,
     #[error("Codex is busy. Wait a bit before retrying.")]
     Busy,
+    #[error(transparent)]
+    RateLimited(#[from] RateLimited),
     #[error("Access denied. Check your Codex workspace permissions.")]
     AccessDenied,
     #[error("Codex sign-in failed. Check your system keyring and try again.")]
@@ -187,6 +193,7 @@ impl From<crate::storage::StorageError> for CodexError {
 }
 
 pub struct CodexProvider {
+    limits: RateLimits,
     profile: Option<profiles::Profile>,
     account_identity: Option<String>,
     storage: Arc<Storage>,
@@ -207,6 +214,7 @@ impl CodexProvider {
             crate::providers::remember_default_account(&storage, "codex", identity)?;
         }
         Ok(Self {
+            limits: RateLimits::default(),
             profile: None,
             account_identity,
             storage,
@@ -221,8 +229,17 @@ impl CodexProvider {
                 .account_identity
                 .as_deref()
                 .ok_or(CodexError::UnverifiedAccount)?;
+            self.limits.check(identity).map_err(CodexError::from)?;
             let reading =
-                tauri::async_runtime::block_on(browser::refresh(&profile.home, identity))?;
+                match tauri::async_runtime::block_on(browser::refresh(&profile.home, identity)) {
+                    Err(CodexError::Busy) => {
+                        return Err(
+                            CodexError::RateLimited(self.limits.record(identity, None)).into()
+                        )
+                    }
+                    result => result?,
+                };
+            self.limits.clear(identity);
             return Ok(reading.into_refresh(&profile.id));
         }
         let now = Utc::now();
@@ -311,10 +328,18 @@ impl CodexProvider {
         let mut warnings = Vec::new();
 
         Self::ensure_candidate_identity(auth, account_identity)?;
+        let key = account_identity.unwrap_or_default();
+        self.limits.check(key)?;
 
         let response = self
             .client
             .fetch_usage(&auth.access_token, auth.account_id.as_deref())?;
+        if response.status.as_u16() == 429 {
+            return Err(self
+                .limits
+                .record(key, response.headers.get("retry-after").map(String::as_str))
+                .into());
+        }
         let reset_credits = if response.status.is_success() {
             self.client
                 .fetch_reset_credits(&auth.access_token, auth.account_id.as_deref())
@@ -323,6 +348,7 @@ impl CodexProvider {
             None
         };
         let mapped = map_usage(&response, reset_credits.as_ref(), now)?;
+        self.limits.clear(key);
         let id = self.profile.as_ref().map_or("codex", |p| p.id.as_str());
         let usage = if single_account {
             scan_or_cached_usage(
@@ -382,7 +408,9 @@ impl From<CodexError> for ProviderError {
             | CodexError::ProfileChanged
             | CodexError::AlreadyLinked => Kind::Authentication,
             CodexError::ApiKeyOnly | CodexError::AccessDenied => Kind::Permission,
-            CodexError::RequestFailed(429) | CodexError::Busy => Kind::RateLimited,
+            CodexError::RequestFailed(429) | CodexError::Busy | CodexError::RateLimited(_) => {
+                Kind::RateLimited
+            }
             CodexError::RequestFailed(_) | CodexError::ConnectionFailed => Kind::Network,
             CodexError::InvalidResponse => Kind::InvalidResponse,
             CodexError::CliUnavailable | CodexError::CliRequestFailed | CodexError::LocalUsage => {
@@ -431,6 +459,10 @@ impl crate::providers::UsageProvider for CodexProvider {
     }
 
     fn is_connected_profile(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    fn joins_active_refresh(&self) -> bool {
         self.profile.is_some()
     }
 
@@ -524,6 +556,7 @@ mod account_tests {
         let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
         let pricing = Arc::new(PricingStore::new(directory.path().join("pricing")).unwrap());
         let provider = CodexProvider {
+            limits: Default::default(),
             profile: None,
             account_identity: Some("account-a".into()),
             storage: storage.clone(),
@@ -531,6 +564,7 @@ mod account_tests {
             client: CodexClient::new().unwrap(),
         };
         let unresolved = CodexProvider {
+            limits: Default::default(),
             profile: None,
             account_identity: None,
             storage,

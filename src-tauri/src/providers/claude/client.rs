@@ -1,4 +1,5 @@
-use chrono::{DateTime, Utc};
+use crate::providers::rate_limit::parse_retry_after;
+use chrono::Utc;
 use reqwest::{blocking::Client, StatusCode};
 use serde_json::Value;
 
@@ -112,16 +113,6 @@ impl ClaudeClient {
         };
         Ok((status, body, retry_after))
     }
-}
-
-fn parse_retry_after(value: &str, now: DateTime<Utc>) -> Option<u64> {
-    let value = value.trim();
-    if let Ok(seconds) = value.parse::<u64>() {
-        return Some(seconds);
-    }
-    let date = DateTime::parse_from_rfc2822(value).ok()?.to_utc();
-    let milliseconds = date.signed_duration_since(now).num_milliseconds().max(0) as u64;
-    Some(milliseconds.div_ceil(1000))
 }
 
 #[cfg(test)]
