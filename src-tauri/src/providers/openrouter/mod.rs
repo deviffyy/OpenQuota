@@ -56,7 +56,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "B",
                 None,
-            ),
+            )
+            .balance(Some("credits")),
             MetricDefinition::value(
                 "openrouter.today",
                 "Today",

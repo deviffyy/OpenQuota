@@ -98,7 +98,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "C",
                 None,
-            ),
+            )
+            .balance(None),
             MetricDefinition::trend("cursor.trend"),
             MetricDefinition::usage(
                 "cursor.today",

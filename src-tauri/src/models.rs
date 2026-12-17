@@ -365,12 +365,20 @@ pub struct TrayMetricDefinition {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct BalanceDefinition {
+    pub quota_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct MetricDefinition {
     pub id: String,
     pub label: String,
     pub source: MetricSource,
     #[serde(default)]
     pub hide_when_missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<BalanceDefinition>,
     pub pinnable: bool,
     pub default_enabled: bool,
     pub default_section: MetricSection,
@@ -379,6 +387,14 @@ pub struct MetricDefinition {
 }
 
 impl MetricDefinition {
+    /// A remaining balance can also be represented by a meter on the same account.
+    pub fn balance(mut self, quota_id: Option<&str>) -> Self {
+        self.balance = Some(BalanceDefinition {
+            quota_id: quota_id.map(str::to_owned),
+        });
+        self
+    }
+
     pub fn hide_when_missing(mut self) -> Self {
         self.hide_when_missing = true;
         self
@@ -401,6 +417,7 @@ impl MetricDefinition {
             label: label.into(),
             source,
             hide_when_missing: false,
+            balance: None,
             pinnable,
             default_enabled,
             default_section,

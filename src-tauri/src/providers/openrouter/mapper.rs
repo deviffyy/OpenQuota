@@ -24,7 +24,9 @@ pub fn map_credits(data: &serde_json::Map<String, Value>) -> CreditsMetrics {
         return CreditsMetrics::default();
     };
     let used = total_usage.max(0.0);
-    let total = number(data.get("total_credits")).unwrap_or(0.0).max(0.0);
+    let Some(total) = number(data.get("total_credits")).filter(|total| *total >= 0.0) else {
+        return CreditsMetrics::default();
+    };
     CreditsMetrics {
         quota: (total > 0.0).then(|| dollars_quota("credits", "Credits", used, total)),
         balance: Some(dollars_value("balance", "Balance", (total - used).max(0.0))),
@@ -128,6 +130,14 @@ mod tests {
         assert_eq!(quota.used_value, Some(178.20));
         assert_eq!(quota.limit_value, Some(277.47));
         assert!((mapped.balance.unwrap().values[0].number - 99.27).abs() < 0.001);
+    }
+
+    #[test]
+    fn missing_purchased_credits_do_not_report_an_empty_balance() {
+        let body = json!({"data":{"total_usage":0}});
+        let mapped = map_credits(data_object(&body).unwrap());
+        assert!(mapped.quota.is_none());
+        assert!(mapped.balance.is_none());
     }
 
     #[test]

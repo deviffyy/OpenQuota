@@ -104,6 +104,7 @@ pub(crate) fn definition() -> ProviderDefinition {
                 "E",
                 None,
             )
+            .balance(None)
             .hide_when_missing(),
             MetricDefinition::value(
                 "codex.rateLimitResets",

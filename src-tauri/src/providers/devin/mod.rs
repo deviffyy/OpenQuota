@@ -60,7 +60,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "E",
                 None,
-            ),
+            )
+            .balance(None),
         ],
     }
 }
