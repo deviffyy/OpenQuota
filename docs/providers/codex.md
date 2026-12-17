@@ -97,6 +97,19 @@ These are profile totals. They may span workspaces and should not be added acros
 Missing days stay blank. The report never contributes to **Total Spend** and does not read
 conversation content.
 
+For an automatically detected login or a linked folder, two more reports are available
+on demand. Both cover the current member of the selected workspace over the last 30 UTC
+days, including today. Choose a reported day to see its details.
+
+- **Models** shows turns by model and text tokens when available. A partial breakdown means
+  the reported total includes activity without a matching row.
+- **Credits** shows credit usage by product for personal plans or by model for supported
+  workspaces. Credit usage is separate from your remaining balance and reset credits.
+
+Each report loads independently and may require plan permissions. Browser sign-ins keep
+authentication inside the Codex CLI, which provides profile token totals. OpenQuota
+discards these reports when the live reading changes. None of them affect local spend.
+
 ### Local history
 
 By default, **Usage Trend** appears once below the accounts. Expand the arrow below the trend

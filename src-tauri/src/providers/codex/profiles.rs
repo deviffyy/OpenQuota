@@ -392,6 +392,7 @@ mod tests {
 
     #[test]
     fn activity_backoff_and_live_quota_are_independent_for_each_login() {
+        use super::super::activity::ActivityKind::{Credits, Models, Tokens};
         let dir = tempdir().unwrap();
         let mut profiles = profiles(dir.path());
         let mut accounts = Vec::new();
@@ -415,16 +416,32 @@ mod tests {
         profiles.client =
             CodexClient::with_endpoints(&limited, "", "", Duration::from_secs(2)).unwrap();
         assert!(matches!(
-            profiles.activity(work, work_key),
+            profiles.activity(work, work_key, Tokens, None),
             Err(CodexError::RateLimited(_))
         ));
         let ok = test_http::serve_once(200, &[], r#"{"stats":{"lifetime_tokens":123}}"#);
         profiles.client = CodexClient::with_endpoints(&ok, "", "", Duration::from_secs(2)).unwrap();
         assert!(matches!(
-            profiles.activity(work, work_key),
+            profiles.activity(work, work_key, Tokens, None),
             Err(CodexError::RateLimited(_))
         ));
-        assert!(profiles.activity(personal, personal_key).is_ok());
+        assert!(profiles
+            .activity(personal, personal_key, Tokens, None)
+            .is_ok());
+        let limited = test_http::serve_once(429, &[("retry-after", "120")], "{}");
+        profiles.client =
+            CodexClient::with_endpoints(&limited, "", "", Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            profiles.activity(work, work_key, Credits, Some("Team")),
+            Err(CodexError::RateLimited(_))
+        ));
+        let ok = test_http::serve_once(200, &[], r#"{"data":[]}"#);
+        profiles.client = CodexClient::with_endpoints(&ok, "", "", Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            profiles.activity(work, work_key, Credits, Some("Team")),
+            Err(CodexError::RateLimited(_))
+        ));
+        assert!(profiles.activity(work, work_key, Models, None).is_ok());
         profiles.client = client(200);
         let runtime = profiles
             .saved()

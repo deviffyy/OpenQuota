@@ -3,10 +3,32 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use reqwest::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{auth::CodexAuthState, browser, profiles::CodexProfiles, CodexError};
+use super::{
+    auth::CodexAuthState,
+    browser,
+    profiles::CodexProfiles,
+    reports::{Breakdown, Route},
+    CodexError,
+};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ActivityKind {
+    #[default]
+    Tokens,
+    Models,
+    Credits,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Activity {
+    Profile(ProfileActivity),
+    Breakdown(Breakdown),
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,52 +81,83 @@ impl ProfileActivity {
 }
 
 impl CodexProfiles {
-    pub(crate) fn activity(&self, id: &str, identity: &str) -> Result<ProfileActivity, CodexError> {
-        self.activity_limits.check(identity)?;
-        let result = self.read_activity(id, identity);
+    pub(crate) fn activity(
+        &self,
+        id: &str,
+        identity: &str,
+        kind: ActivityKind,
+        plan: Option<&str>,
+    ) -> Result<Activity, CodexError> {
+        let route = match kind {
+            ActivityKind::Tokens => Route::Profile,
+            ActivityKind::Models => Route::Models,
+            ActivityKind::Credits => Route::credits(plan)?,
+        };
+        let key = format!("{kind:?}:{identity}");
+        self.activity_limits.check(&key)?;
+        let result = self.read_activity(id, identity, route, &key);
         match result {
-            Ok(_) => self.activity_limits.clear(identity),
-            Err(CodexError::Busy) => {
-                return Err(self.activity_limits.record(identity, None).into())
-            }
+            Ok(_) => self.activity_limits.clear(&key),
+            Err(CodexError::Busy) => return Err(self.activity_limits.record(&key, None).into()),
             _ => {}
         }
         result
     }
 
-    fn read_activity(&self, id: &str, identity: &str) -> Result<ProfileActivity, CodexError> {
+    fn read_activity(
+        &self,
+        id: &str,
+        identity: &str,
+        route: Route,
+        key: &str,
+    ) -> Result<Activity, CodexError> {
         let candidates = if id == "codex" {
             CodexAuthState::load_candidates()?
         } else {
             let profile = self.resolve(id, identity)?;
             if profile.browser {
-                return tauri::async_runtime::block_on(browser::activity(&profile.home, identity));
+                if route != Route::Profile {
+                    return Err(CodexError::ReportUnavailable);
+                }
+                return tauri::async_runtime::block_on(browser::activity(&profile.home, identity))
+                    .map(Activity::Profile);
             }
             vec![profile.login(Some(identity))?]
         };
+        let end = chrono::Utc::now().date_naive();
         for auth in candidates
             .into_iter()
             .filter(|auth| auth.profile_key().as_deref() == Some(identity))
         {
-            let response = self
-                .client
-                .fetch_profile(&auth.access_token, auth.account_id.as_deref())?;
+            let response = self.client.fetch_activity(
+                route,
+                end,
+                &auth.access_token,
+                auth.account_id
+                    .as_deref()
+                    .ok_or(CodexError::UnverifiedAccount)?,
+            )?;
             if auth.reload()?.profile_key().as_deref() != Some(identity) {
                 return Err(CodexError::AccountChanged);
             }
             match response.status {
                 StatusCode::UNAUTHORIZED => continue,
                 StatusCode::FORBIDDEN => return Err(CodexError::AccessDenied),
+                StatusCode::NOT_FOUND => return Err(CodexError::ReportUnavailable),
                 StatusCode::TOO_MANY_REQUESTS => {
                     return Err(self
                         .activity_limits
-                        .record(
-                            identity,
-                            response.headers.get("retry-after").map(String::as_str),
-                        )
+                        .record(key, response.headers.get("retry-after").map(String::as_str))
                         .into())
                 }
-                status if status.is_success() => return ProfileActivity::parse(&response.body),
+                status if status.is_success() => {
+                    return match route {
+                        Route::Profile => {
+                            ProfileActivity::parse(&response.body).map(Activity::Profile)
+                        }
+                        _ => route.parse(&response.body, end).map(Activity::Breakdown),
+                    }
+                }
                 status => return Err(CodexError::RequestFailed(status.as_u16())),
             }
         }

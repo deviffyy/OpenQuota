@@ -762,6 +762,7 @@
               {#key snapshot.refreshedAt}
                 <ProfileActivity
                   providerId={provider.id}
+                  showReports={!catalog.isBrowserProfile(provider.id)}
                   refreshedAt={snapshot.refreshedAt}
                   onToggle={beginDemandMorph}
                 />

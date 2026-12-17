@@ -39,6 +39,20 @@ export interface ProfileActivity {
   daily: Record<string, number>;
 }
 
+export interface ActivityBreakdown {
+  start: string;
+  end: string;
+  group: 'product' | 'model';
+  days: Record<
+    string,
+    {
+      total: number;
+      values: Record<string, number>;
+      tokens: Record<string, number>;
+    }
+  >;
+}
+
 export interface ResetTarget {
   providerId: string;
   refreshedAt: string;

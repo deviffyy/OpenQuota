@@ -1,21 +1,28 @@
 <script lang="ts">
-  import { profileActivity } from './backend';
+  import { activityBreakdown, profileActivity } from './backend';
+  import ReportBreakdown from './ReportBreakdown.svelte';
   import { formatMetricNumber } from './metricFormat';
-  import type { ProfileActivity as Activity } from './types';
+  import type { ProfileActivity as Activity, ActivityBreakdown } from './types';
   import Icon from './Icon.svelte';
 
   let {
     providerId,
+    showReports,
     refreshedAt,
     onToggle,
   }: {
     providerId: string;
+    showReports: boolean;
     refreshedAt: string;
     onToggle: () => void;
   } = $props();
   let expanded = $state(false);
-  let loading = $state(false);
-  let error = $state('');
+  const tabs = ['tokens', 'models', 'credits'] as const;
+  type Tab = (typeof tabs)[number];
+  let selected = $state<Tab>('tokens');
+  let loading = $state<Partial<Record<Tab, boolean>>>({});
+  let errors = $state<Partial<Record<Tab, string>>>({});
+  let reports = $state<Partial<Record<Tab, ActivityBreakdown>>>({});
   let report = $state<Activity | null>(null);
   let list = $state<HTMLOListElement>();
   function scrollDays(event: KeyboardEvent) {
@@ -31,18 +38,24 @@
     timeZone: 'UTC',
   });
 
-  async function toggle() {
+  function toggle() {
     onToggle();
     expanded = !expanded;
-    if (!expanded || loading || report) return;
-    loading = true;
-    error = '';
+    if (expanded) void load(selected);
+  }
+
+  async function load(tab: Tab) {
+    selected = tab;
+    if (loading[tab] || (tab === 'tokens' ? report : reports[tab])) return;
+    loading[tab] = true;
+    errors[tab] = '';
     try {
-      report = await profileActivity(providerId, refreshedAt);
+      if (tab === 'tokens') report = await profileActivity(providerId, refreshedAt);
+      else reports[tab] = await activityBreakdown(providerId, refreshedAt, tab);
     } catch (cause) {
-      error = typeof cause === 'string' ? cause : 'Could not load profile activity.';
+      errors[tab] = typeof cause === 'string' ? cause : 'Could not load profile activity.';
     } finally {
-      loading = false;
+      loading[tab] = false;
     }
   }
 </script>
@@ -53,10 +66,31 @@
     <Icon name={expanded ? 'chevron-up' : 'chevron-down'} size={11} />
   </button>
   {#if expanded}
-    {#if loading}
+    {#if showReports}
+      <div class="tabs" role="group" aria-label="Activity reports">
+        {#each tabs as tab (tab)}
+          <button
+            type="button"
+            aria-pressed={tab === selected}
+            onclick={() => load(tab)}
+            onkeydown={scrollDays}
+          >
+            {{ tokens: 'Tokens', models: 'Models', credits: 'Credits' }[tab]}
+          </button>
+        {/each}
+      </div>
+    {/if}
+    {#if loading[selected]}
       <p role="status">Loading activity…</p>
-    {:else if error}
-      <p role="status">{error}</p>
+    {:else if errors[selected]}
+      <p role="status">{errors[selected]}</p>
+    {:else if selected !== 'tokens'}
+      {@const breakdown = reports[selected]}
+      {#if breakdown}
+        {#key selected}
+          <ReportBreakdown data={breakdown} credits={selected === 'credits'} bind:list />
+        {/key}
+      {/if}
     {:else if report}
       <section aria-label="Profile tokens">
         {#if report.lifetimeTokens !== null}
@@ -106,6 +140,22 @@
     color: var(--secondary);
   }
   button:hover {
+    color: var(--text);
+  }
+  .tabs {
+    display: flex;
+    margin-bottom: 8px;
+    padding: 3px;
+    background: var(--meter-track);
+    border-radius: 999px;
+  }
+  .tabs button {
+    justify-content: center;
+    padding: 3px;
+    border-radius: inherit;
+  }
+  .tabs button[aria-pressed='true'] {
+    background: var(--tray);
     color: var(--text);
   }
   .total {

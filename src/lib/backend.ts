@@ -8,6 +8,7 @@ import type {
   ResetClaimOutcome,
   ResetTarget,
   ProfileActivity,
+  ActivityBreakdown,
   SettingsViewState,
   UpdateProgress,
   UpdateStatus,
@@ -84,6 +85,14 @@ export function refreshProviderUsage(providerId: string) {
 
 export function profileActivity(providerId: string, refreshedAt: string) {
   return invoke<ProfileActivity>('codex_profile_activity', { providerId, refreshedAt });
+}
+
+export function activityBreakdown(
+  providerId: string,
+  refreshedAt: string,
+  kind: 'models' | 'credits',
+) {
+  return invoke<ActivityBreakdown>('codex_profile_activity', { providerId, refreshedAt, kind });
 }
 
 export function claimCodexResetCredit(

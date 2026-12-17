@@ -7,7 +7,7 @@ use crate::{
     notifications::finish_refresh,
     pacing::NotificationEvaluator,
     providers::codex::{
-        activity::ProfileActivity,
+        activity::{Activity, ActivityKind},
         profiles::CodexProfiles,
         reset_claim::{CodexResetClaimService, ResetClaimOutcome, ResetRequest},
     },
@@ -39,7 +39,8 @@ pub async fn codex_profile_activity(
     settings: State<'_, Arc<SettingsService>>,
     provider_id: String,
     refreshed_at: chrono::DateTime<chrono::Utc>,
-) -> Result<ProfileActivity, String> {
+    kind: Option<ActivityKind>,
+) -> Result<Activity, String> {
     const REFRESH: &str = "Refresh this account before loading its activity.";
     if crate::providers::provider_family(&provider_id) != "codex" {
         return Err(REFRESH.into());
@@ -49,21 +50,25 @@ pub async fn codex_profile_activity(
         if !settings.enabled_provider_ids().contains(&provider_id) {
             return None;
         }
-        service.state().providers.get(&provider_id)?.live_reading(
+        let state = service.state();
+        let snapshot = state.providers.get(&provider_id)?.live_reading(
             &provider_id,
             &identity,
             refreshed_at,
         )?;
-        Some(identity)
+        Some((identity, snapshot.plan.clone()))
     };
-    let identity = current().ok_or(REFRESH)?;
+    let (identity, plan) = current().ok_or(REFRESH)?;
     let worker = profiles.inner().clone();
     let key = identity.clone();
     let id = provider_id.clone();
-    let report = tauri::async_runtime::spawn_blocking(move || worker.activity(&id, &key))
-        .await
-        .map_err(|_| "Could not load profile activity.")?;
-    if current() != Some(identity) {
+    let expected_plan = plan.clone();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        worker.activity(&id, &key, kind.unwrap_or_default(), plan.as_deref())
+    })
+    .await
+    .map_err(|_| "Could not load profile activity.")?;
+    if current() != Some((identity, expected_plan)) {
         return Err(REFRESH.into());
     }
     report.map_err(|error| match error {
