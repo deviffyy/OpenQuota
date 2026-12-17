@@ -195,6 +195,14 @@ impl SettingsService {
         for provider in &catalog.catalog().providers {
             let id = &provider.id;
             let family = crate::providers::provider_family(id);
+            if catalog.catalog().local_profile_ids.contains(id) {
+                if let Some(profile) = catalog.runtime(id) {
+                    if let Some(identity) = profile.account_identity() {
+                        self.activate_account(family, id, identity)?;
+                    }
+                }
+                continue;
+            }
             if (id != "codex" && !catalog.catalog().profile_provider_ids.contains(id))
                 || catalog.covered_at_launch(id)
             {
@@ -244,6 +252,9 @@ impl SettingsService {
                     payload["codexLogin"] = Value::String(name.to_owned())
                 }
                 ProfileSource::Folder(path) => {
+                    if let Some(data) = payload.as_object_mut() {
+                        data.remove("statusLineHidden");
+                    }
                     payload["profileHome"] = Value::String(path.to_owned())
                 }
             }
@@ -257,6 +268,9 @@ impl SettingsService {
                 data.remove("codexLogin");
                 data.remove("savedKey");
                 data.remove("console");
+                if family == "claude" {
+                    data.insert("statusLineHidden".into(), Value::Bool(true));
+                }
             }
             detected.remove(id);
             retained.insert(id.to_owned());

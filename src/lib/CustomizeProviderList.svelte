@@ -23,6 +23,7 @@
       add: () => void;
       device: () => void;
       folder: () => void;
+      localProfile: () => void;
       workspace: (key: string) => void;
       consoleLogin: () => void;
       waitingForConsole: boolean;
@@ -45,6 +46,7 @@
   }: Props = $props();
   let adding = $state(false);
   let workspace = $state(false);
+  let localProfile = $state(false);
   const visible = $derived(
     settings.providers.filter(
       ({ id }) =>
@@ -56,6 +58,7 @@
     const provider = viewState.providers[id];
     if (provider?.errorKind === 'authentication') return 'Sign-in required';
     if (provider?.error) return 'Needs attention';
+    if (catalog.isLocalProfile(id)) return 'Claude Code status line';
     if (catalog.isKeyProfile(id))
       return catalog.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
     if (catalog.isBrowserProfile(id)) return 'ChatGPT sign-in';
@@ -142,8 +145,36 @@
           type="button"
           class="screen-cross-link account-option"
           disabled={accounts.pending}
+          aria-expanded={localProfile}
+          onclick={() => {
+            localProfile = !localProfile;
+            workspace = false;
+          }}
+        >
+          <Icon name={localProfile ? 'chevron-down' : 'chevron-right'} size={13} />
+          <span><b>Claude Code</b><small>Link a local status line</small></span>
+        </button>
+        {#if localProfile}
+          <p class="local-help">
+            Sign in with Claude Code in a separate configuration folder. Set its status line to
+            <code>openquota claude-statusline</code> and start Claude Code.
+          </p>
+          <button
+            type="button"
+            class="profile-action"
+            disabled={accounts.pending}
+            onclick={accounts.localProfile}>Choose Claude Code folder…</button
+          >
+        {/if}
+        <button
+          type="button"
+          class="screen-cross-link account-option"
+          disabled={accounts.pending}
           aria-expanded={workspace}
-          onclick={() => (workspace = !workspace)}
+          onclick={() => {
+            workspace = !workspace;
+            localProfile = false;
+          }}
         >
           <Icon name={workspace ? 'chevron-down' : 'chevron-right'} size={13} />
           <span><b>OpenCode Go</b><small>Sign in or use a workspace API key</small></span>
@@ -247,6 +278,17 @@
 </section>
 
 <style>
+  .local-help {
+    margin: 4px 10px;
+    font-size: 11px;
+    color: var(--secondary);
+    line-height: 1.4;
+  }
+  code {
+    color: var(--text);
+    user-select: text;
+    overflow-wrap: anywhere;
+  }
   .combine-accounts {
     display: flex;
     align-items: center;

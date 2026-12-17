@@ -607,6 +607,8 @@ pub struct ProviderCatalog {
     #[serde(default)]
     pub profile_provider_ids: Vec<String>,
     #[serde(default)]
+    pub local_profile_ids: Vec<String>,
+    #[serde(default)]
     pub browser_profile_ids: Vec<String>,
     #[serde(default)]
     pub key_profile_ids: Vec<String>,

@@ -220,6 +220,53 @@ pub(crate) fn runtimes(
         .collect())
 }
 
+pub(crate) fn prepare_local_profile(
+    storage: Arc<Storage>,
+    pricing: Arc<PricingStore>,
+    root: PathBuf,
+) -> Result<Arc<dyn crate::providers::UsageProvider>, String> {
+    let identity = accounts::profile_identity(&root).ok_or("Select a separate Claude Code configuration folder with a signed-in account and organization.")?;
+    if !statusline::enabled(&root) {
+        return Err("Run the OpenQuota status line in this Claude Code profile first.".into());
+    }
+    statusline::read(&root, &identity, Utc::now()).map_err(|e| e.to_string())?;
+    let records = storage
+        .load_provider_account_records("claude")
+        .map_err(|_| "Could not check Claude accounts.")?;
+    let id = records
+        .iter()
+        .find(|(key, _, _)| key == &identity)
+        .map(|(_, id, _)| id.clone())
+        .unwrap_or_else(|| {
+            crate::settings::allocate_account_provider_id(&records, "claude", &identity)
+        });
+    if !crate::providers::is_account_provider_id(&id)
+        || crate::providers::provider_family(&id) != "claude"
+    {
+        return Err("This account belongs to the automatic Claude card.".into());
+    }
+    let label = accounts::account_display_name(accounts::profile_label(&root).as_deref());
+    let config = ClaudeRuntimeConfig {
+        definition: definition_for(&id, &label, false),
+        credential_scope: ClaudeCredentialScope::StatusLine { path: root.clone() },
+        account_identity: Some(identity),
+        log_roots: vec![root],
+        include_standard_logs: false,
+        include_pi: false,
+    };
+    Ok(Arc::new(ClaudeProvider::new_scoped(
+        config,
+        storage,
+        pricing,
+        ClaudeClient::new().map_err(|e| e.to_string())?,
+    )))
+}
+
+pub(crate) fn local_profile_matches(root: &std::path::Path, identity: &str) -> bool {
+    accounts::separate_from_default(identity)
+        && statusline::read(root, identity, Utc::now()).is_ok()
+}
+
 fn runtime_configs(discovery: accounts::ClaudeAccountDiscovery) -> Vec<ClaudeRuntimeConfig> {
     let mut configs = Vec::new();
     // A bare-ID account that moved to a config dir is still the `claude` card, so it replaces the
@@ -705,6 +752,13 @@ impl crate::providers::UsageProvider for ClaudeProvider {
         true
     }
 
+    fn is_local_profile(&self) -> bool {
+        matches!(
+            self.credential_scope,
+            ClaudeCredentialScope::StatusLine { .. }
+        ) && crate::providers::is_account_provider_id(self.provider_id())
+    }
+
     fn account_identity(&self) -> Option<&str> {
         self.account_identity.as_deref()
     }
@@ -956,6 +1010,103 @@ mod tests {
 
     fn refresh(service: &Arc<ProviderService>, force: bool) -> ProviderViewState {
         tauri::async_runtime::block_on(service.refresh("claude", force))
+    }
+
+    #[test]
+    fn link_move_and_remove_keep_the_same_local_card_and_never_edit_the_profile() {
+        use crate::settings::{ProfileSource, SettingsService};
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let db = Arc::new(Storage::open(&root.join("test.db")).unwrap());
+        let pricing = Arc::new(PricingStore::new(root.join("pricing")).unwrap());
+        let automatic = ClaudeProvider::new_scoped(
+            ClaudeRuntimeConfig {
+                definition: definition(),
+                account_identity: None,
+                credential_scope: ClaudeCredentialScope::StatusLine {
+                    path: root.to_path_buf(),
+                },
+                log_roots: Vec::new(),
+                include_standard_logs: false,
+                include_pi: false,
+            },
+            db.clone(),
+            pricing.clone(),
+            ClaudeClient::new().unwrap(),
+        );
+        let registry = Arc::new(ProviderRegistry::new(vec![Arc::new(automatic)]).unwrap());
+        let settings = Arc::new(
+            SettingsService::new_deferred(db.clone(), registry.clone())
+                .unwrap()
+                .0,
+        );
+        let service =
+            ProviderService::new_with_settings(registry.clone(), db.clone(), settings.clone());
+        let mut bound = None;
+        for (folder, amount) in [("old", 14), ("new", 25)] {
+            let path = root.join(folder);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join(".claude.json"), r#"{"oauthAccount":{"accountUuid":"a","organizationUuid":"team","emailAddress":"test@example.invalid"}}"#).unwrap();
+            assert!(
+                super::prepare_local_profile(db.clone(), pricing.clone(), path.clone()).is_err()
+            );
+            let now = Utc::now();
+            let input = serde_json::json!({"rate_limits":{"five_hour":{"used_percentage":amount,"resets_at":now.timestamp()+900}}});
+            super::statusline::capture(&path, input.to_string().as_bytes(), now).unwrap();
+            let runtime =
+                super::prepare_local_profile(db.clone(), pricing.clone(), path.clone()).unwrap();
+            let id = runtime.definition().id;
+            let identity = runtime.account_identity().unwrap().to_owned();
+            let reading = runtime.refresh_for_service().unwrap();
+            assert_eq!(
+                bound.get_or_insert((id.clone(), identity.clone())),
+                &(id.clone(), identity.clone())
+            );
+            service
+                .change_profile(
+                    &id,
+                    &identity,
+                    Some((
+                        runtime,
+                        ProfileSource::Folder(path.to_str().unwrap()),
+                        reading,
+                    )),
+                )
+                .unwrap();
+            assert_eq!(
+                settings.catalog().local_profile_ids,
+                std::slice::from_ref(&id)
+            );
+            assert!(settings.catalog().profile_provider_ids.is_empty());
+            assert_eq!(
+                settings.active_account_identity(&id).as_deref(),
+                Some(identity.as_str())
+            );
+            assert_eq!(
+                service.state().providers[&id]
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .quotas[0]
+                    .used_percent,
+                amount as f64
+            );
+        }
+        let (id, identity) = bound.unwrap();
+        assert!(service.change_profile(&id, "different", None).is_err());
+        service.change_profile(&id, &identity, None).unwrap();
+        assert!(!service.state().providers.contains_key(&id));
+        let records = db.load_provider_account_records("claude").unwrap();
+        assert!(records[0].2.contains("statusLineHidden"));
+        assert!(!records[0].2.contains("profileHome"));
+        assert!(!records[0].2.contains("test@example.invalid"));
+        for folder in ["old", "new"] {
+            assert!(root.join(folder).join(".claude.json").is_file());
+            assert!(root
+                .join(folder)
+                .join(".openquota-statusline.json")
+                .is_file());
+        }
     }
 
     #[test]

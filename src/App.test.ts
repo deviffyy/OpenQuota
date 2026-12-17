@@ -1022,6 +1022,72 @@ describe('OpenQuota dashboard', () => {
     ).toHaveLength(savesAfterRename);
   });
 
+  it('links, relinks and removes a local Claude profile without touching browser sign-in', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const id = 'claude@1234abcd';
+    const catalog = structuredClone(providerCatalog);
+    const extra = structuredClone(catalog.providers.find((p) => p.id === 'claude')!);
+    extra.id = id;
+    extra.displayName = 'Claude — Work';
+    catalog.providers.push(extra);
+    catalog.localProfileIds = [id];
+    const settings = structuredClone(settingsState);
+    for (const m of extra.metrics) m.id = m.id.replace('claude.', id + '.');
+    settings.renamableProviderIds.push(id);
+    settings.settings.providers.push({
+      id,
+      enabled: true,
+      detected: true,
+      expanded: false,
+      metrics: [{ id: id + '.session', enabled: true, section: 'alwaysVisible', pinned: true }],
+    });
+    settings.settingsRevision++;
+    settings.accountRevision++;
+    const state = structuredClone(claudeState);
+    state.snapshot!.providerId = id;
+    state.source = 'cache';
+    const link = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        catalog,
+        settings,
+        usage: { providers: { ...liveState.providers, [id]: state } },
+      })
+      .mockRejectedValueOnce('Select the same Claude account and organization to reconnect.');
+    mockInvoke((cmd, args) => {
+      if (cmd === 'link_claude_profile') return link(args);
+      if (cmd === 'remove_claude_profile')
+        return Promise.resolve({
+          catalog: providerCatalog,
+          usage: liveState,
+          settings: settingsState,
+        });
+      return fallback(cmd, args);
+    });
+    render(App);
+    await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: /Link a local status line/ }));
+    const folder = screen.getByRole('button', { name: /Choose Claude Code folder/ });
+    await fireEvent.click(folder);
+    expect(link).toHaveBeenCalledWith({ providerId: null });
+    await waitFor(() => expect(folder).toBeEnabled());
+    await fireEvent.click(folder);
+    expect(await screen.findByRole('heading', { name: 'Claude — Work' })).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: /Relink folder/ }));
+    expect(await screen.findByText(/Select the same Claude account/)).toBeVisible();
+    expect(link).toHaveBeenLastCalledWith({ providerId: id });
+    expect(screen.queryByText('Sign in again')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByText('Remove account…'));
+    expect(screen.getByText(/Claude Code will stay signed in/)).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeVisible();
+    expect(mocks.invoke).toHaveBeenCalledWith('remove_claude_profile', { providerId: id });
+    expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
+  });
+
   it('renames an observed extra Claude account card', async () => {
     const providerId = 'claude@1234abcd';
     const extraCatalog = structuredClone(providerCatalog);

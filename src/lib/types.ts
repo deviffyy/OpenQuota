@@ -210,6 +210,7 @@ export interface ProviderCatalog {
   accountAliases?: Record<string, string>;
   apiKeyProviderIds?: string[];
   profileProviderIds?: string[];
+  localProfileIds?: string[];
   browserProfileIds?: string[];
   keyProfileIds?: string[];
 }

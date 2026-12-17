@@ -57,9 +57,14 @@ times that Claude Code supplied. It has no access to model-specific limits or pl
    to run `openquota claude-statusline`. Use the full quoted path to the executable if it is
    outside your PATH. If you already use a status line, forward the same JSON to this
    command from your script and keep your current display.
-3. Start Claude Code with that directory. Once the status line has run, restart OpenQuota.
-   Automatic discovery checks hidden folders in your home directory and folders under
-   `~/.config`. Limits appear after Claude Code reports them on a supported plan.
+3. Start Claude Code with that directory. Once the status line has run, open
+   **Accounts → Add account → Claude Code → Choose Claude Code folder** and pick that
+   directory. Limits appear after Claude Code reports them on a supported plan.
+
+If the profile already appears under **Accounts**, open that card. Use **Relink folder**
+to move it to a new directory for the same user and organization. **Remove account**
+stops tracking the profile without changing your Claude Code login or files. Automatic
+discovery still checks hidden home folders and folders under `~/.config` for other logins.
 
 The command reads JSON from standard input. It saves only a hash of the account and
 organization, the observation time and the two quota windows in

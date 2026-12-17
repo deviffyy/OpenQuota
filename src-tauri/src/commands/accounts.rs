@@ -281,6 +281,106 @@ pub async fn sign_in_codex(
 }
 
 #[tauri::command]
+pub async fn link_claude_profile(
+    app: AppHandle,
+    popup: State<'_, crate::popup::PopupDismissGuard>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: Option<String>,
+) -> Result<Option<BootstrapState>, String> {
+    use crate::providers::claude;
+    let previous = provider_id
+        .as_ref()
+        .map(|id| {
+            settings
+                .registry()
+                .runtime(id)
+                .filter(|p| p.is_local_profile() && provider_family(id) == "claude")
+                .ok_or("Unknown Claude profile.")
+        })
+        .transpose()?;
+    let dialog = popup.native_dialog();
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("Select a Claude Code configuration folder")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    drop(dialog);
+    let storage = app.state::<Arc<Storage>>().inner().clone();
+    let pricing = app
+        .state::<Arc<crate::pricing::PricingStore>>()
+        .inner()
+        .clone();
+    let (home, runtime, reading) = tauri::async_runtime::spawn_blocking(move || {
+        let home = folder
+            .path()
+            .canonicalize()
+            .map_err(|_| "Cannot read that folder.")?;
+        let runtime = claude::prepare_local_profile(storage, pricing, home.clone())?;
+        let reading = runtime.refresh_for_service().map_err(|e| e.to_string())?;
+        Ok::<_, String>((home, runtime, reading))
+    })
+    .await
+    .map_err(|_| "Could not check that Claude Code profile.")??;
+    let id = runtime.definition().id;
+    let identity = runtime
+        .account_identity()
+        .ok_or("Missing Claude identity.")?
+        .to_owned();
+    let path = home.to_str().ok_or("This folder path is not supported.")?;
+    {
+        let _guard = settings.lock_command_mutation().await;
+        match (previous, settings.registry().runtime(&id)) {
+            (None, None) => {}
+            (None, Some(_)) => return Err("This Claude account is already connected.".into()),
+            (Some(old), Some(current))
+                if Arc::ptr_eq(&old, &current) && old.account_identity() == Some(&identity) => {}
+            _ => {
+                return Err("Select the same Claude account and organization to reconnect.".into())
+            }
+        }
+        if !claude::local_profile_matches(&home, &identity) {
+            return Err("Check your default Claude login and choose a separate profile.".into());
+        }
+        service.change_profile(
+            &id,
+            &identity,
+            Some((runtime, ProfileSource::Folder(path), reading)),
+        )?;
+    }
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(Some(get_bootstrap_state(app, service, settings)))
+}
+
+#[tauri::command]
+pub async fn remove_claude_profile(
+    app: AppHandle,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: String,
+) -> Result<BootstrapState, String> {
+    {
+        let _guard = settings.lock_command_mutation().await;
+        let profile = settings
+            .registry()
+            .runtime(&provider_id)
+            .filter(|p| p.is_local_profile() && provider_family(&provider_id) == "claude")
+            .ok_or("Unknown Claude profile.")?;
+        service.change_profile(
+            &provider_id,
+            profile
+                .account_identity()
+                .ok_or("Missing Claude identity.")?,
+            None,
+        )?;
+    }
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(get_bootstrap_state(app, service, settings))
+}
+
+#[tauri::command]
 pub async fn add_codex_profile(
     app: AppHandle,
     popup: State<'_, crate::popup::PopupDismissGuard>,
