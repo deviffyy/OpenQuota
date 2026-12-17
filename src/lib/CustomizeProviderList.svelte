@@ -175,9 +175,7 @@
       {@const name = catalog.accountTitle(provider.id, viewState, settings.providerNames).name}
       {@const controlName =
         accounts || catalog.isConnectedProfile(provider.id) ? name : provider.id}
-      {@const metricCount = provider.metrics.filter(
-        (metric) => !catalog.isSharedMetric(metric.id),
-      ).length}
+      {@const metricCount = catalog.customizableMetrics(provider, settings).length}
       <div
         role="listitem"
         class:inactive={!provider.enabled}

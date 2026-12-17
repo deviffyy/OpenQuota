@@ -1,8 +1,10 @@
 import { providerFamily } from './providerIconPaths';
 import type {
+  AppSettings,
   MetricDefinition,
   ProviderCatalog,
   ProviderDefinition,
+  ProviderLayout,
   ProviderSnapshot,
   UsageViewState,
 } from './types';
@@ -93,6 +95,17 @@ export class ProviderCatalogIndex {
 
   isSharedMetric(id: string) {
     return this.#sharedMetrics.has(id);
+  }
+
+  customizableMetrics(provider: ProviderLayout, settings: AppSettings) {
+    const family = this.groupId(provider.id);
+    if (!this.sharedFamilies.has(family)) return provider.metrics;
+    // Every account edits the same history layout, including profiles without local metrics.
+    const owner = settings.providers.find((item) => item.id === family);
+    return [
+      ...provider.metrics.filter((metric) => !this.isSharedMetric(metric.id)),
+      ...(owner?.metrics.filter((metric) => this.isSharedMetric(metric.id)) ?? []),
+    ];
   }
 
   showsAccountMetric(id: string, snapshot: ProviderSnapshot) {

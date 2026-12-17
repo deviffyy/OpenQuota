@@ -68,12 +68,14 @@ Reset credits on connected cards are read-only.
 With multiple accounts, one Codex card lists each account's limits and credits separately. Drag the
 heading to move the whole card or an account name to change the order inside it.
 
-Expand **Local usage** to see the trend, token counts and estimated costs for this device.
-Hover over a period's reading for the model breakdown when available. The readings use local logs
-from enabled CLI and folder connections. A browser login supplies quotas and credits only.
-Local logs can span accounts, so **Total Spend** counts them once under **Codex**. Choose which
-readings to show under **Local usage** in Customize. Removing the last profile restores the usual
-history metrics.
+By default, **Usage Trend** appears once below the accounts. Expand the arrow below the trend
+to see token counts and estimated costs for today, yesterday and the last 30 days. Hover over a
+reading for the model breakdown when available. In **Customize**, changes to these metrics apply
+to all Codex accounts.
+
+The readings use local logs from enabled CLI and folder connections. A browser login supplies
+quotas and credits only. Local logs can span accounts, so **Total Spend** counts them once
+under **Codex**. Removing the last profile restores the usual history metrics.
 
 To disconnect a profile, open it in **Accounts** and choose **Remove account**. OpenQuota clears
 its cached usage. For browser sign-ins, it asks Codex to sign out and removes the private home.

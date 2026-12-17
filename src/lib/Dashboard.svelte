@@ -185,7 +185,7 @@
     };
     (customization ? onCustomizationChange : onSettingsChange)(changed);
   }
-  function toggleDemandMetrics(provider: ProviderLayout) {
+  function beginDemandMorph() {
     window.clearTimeout(demandMorphTimer);
     demandMorphing = !reducedMotion;
     if (demandMorphing) {
@@ -195,6 +195,9 @@
       );
     }
     onContentMorph();
+  }
+  function toggleDemandMetrics(provider: ProviderLayout) {
+    beginDemandMorph();
     updateProvider({ ...provider, expanded: !provider.expanded }, false);
   }
   onDestroy(() => window.clearTimeout(demandMorphTimer));
@@ -503,7 +506,14 @@
         {@render accountCard(account, grouped, id)}
       {/each}
       {#if hasLocalSource}
-        <LocalHistory {id} {catalog} {settings} history={viewState.sharedUsage?.[id]} />
+        <LocalHistory
+          {id}
+          {catalog}
+          {settings}
+          {reducedMotion}
+          history={viewState.sharedUsage?.[id]}
+          onToggle={beginDemandMorph}
+        />
       {/if}
     </div>
   </div>

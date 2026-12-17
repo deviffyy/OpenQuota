@@ -40,8 +40,9 @@ identify the workspace, so two different keys for one workspace can show the sam
 To switch keys, remove the saved connection and add the new key. Your CLI files and environment
 variables stay in place.
 
-Each workspace has separate quota readings. The local OpenCode database contributes once to
-**Local usage** and **Total Spend** while the automatic connection is enabled.
+Each workspace has separate quota readings. When the automatic connection is enabled, **Usage
+Trend** and the daily and 30-day readings appear once below the workspaces. **Total Spend**
+counts the local OpenCode database once.
 
 ## Troubleshooting
 

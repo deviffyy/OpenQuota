@@ -59,6 +59,23 @@
   const historyOwner = $derived(
     settings.providers.find((item) => item.id === catalog.groupId(providerId)),
   );
+  const rows = $derived(provider ? catalog.customizableMetrics(provider, settings) : []);
+  const accountGroup = $derived(`customize-metrics:${providerId}`);
+  const historyGroup = $derived(`${accountGroup}:history`);
+  const sharedNote = $derived(
+    `Applies to all ${catalog.displayName(catalog.groupId(providerId))} accounts on this device.`,
+  );
+
+  // A section with only one kind of row is still a drop target for the other kind.
+  function emptyGroup(metrics: MetricLayout[]) {
+    if (!catalog.sharedFamilies.has(catalog.groupId(providerId))) return;
+    if (!metrics.some((m) => catalog.isSharedMetric(m.id))) return historyGroup;
+    if (metrics.every((m) => catalog.isSharedMetric(m.id))) return accountGroup;
+  }
+
+  function metricOwner(id: string) {
+    return catalog.isSharedMetric(id) ? historyOwner : provider;
+  }
 
   function updateProvider(next: ProviderLayout) {
     onChange({
@@ -67,10 +84,11 @@
     });
   }
   function updateMetric(metric: MetricLayout) {
-    if (!provider) return;
+    const owner = metricOwner(metric.id);
+    if (!owner) return;
     updateProvider({
-      ...provider,
-      metrics: provider.metrics.map((item) => (item.id === metric.id ? metric : item)),
+      ...owner,
+      metrics: owner.metrics.map((item) => (item.id === metric.id ? metric : item)),
     });
   }
   function togglePin(metric: MetricLayout, button: HTMLButtonElement) {
@@ -102,36 +120,21 @@
     if (messageTimer) clearTimeout(messageTimer);
     messageTimer = setTimeout(() => (message = ''), 2500);
   }
-  function reorder(
-    draggedId: string,
-    target: MetricLayout,
-    section: MetricSection = target.section,
-  ) {
-    if (!provider || draggedId === target.id) return;
-    const metrics = [...provider.metrics];
-    const from = metrics.findIndex((metric) => metric.id === draggedId);
-    const to = metrics.findIndex((metric) => metric.id === target.id);
-    if (from < 0 || to < 0) return;
-    const [source] = metrics.splice(from, 1);
-    const moved = { ...source, section };
-    metrics.splice(to, 0, moved);
-    updateProvider({ ...provider, metrics });
-  }
-  function moveIntoSection(draggedId: string, section: MetricSection) {
-    if (!provider) return;
-    const metrics = [...provider.metrics];
-    const from = metrics.findIndex((metric) => metric.id === draggedId);
+  function reorder(source: MetricLayout, targetId: string) {
+    const owner = metricOwner(source.id);
+    if (!owner || source.id === targetId) return;
+    const metrics = [...owner.metrics];
+    const from = metrics.findIndex((metric) => metric.id === source.id);
     if (from < 0) return;
-    const [source] = metrics.splice(from, 1);
-    const moved = { ...source, section };
-    const lastInSection = metrics.reduce(
-      (last, metric, index) => (metric.section === section ? index : last),
-      -1,
-    );
-    const insertAt =
-      lastInSection >= 0 ? lastInSection + 1 : section === 'alwaysVisible' ? 0 : metrics.length;
-    metrics.splice(insertAt, 0, moved);
-    updateProvider({ ...provider, metrics });
+    let to = metrics.findIndex((metric) => metric.id === targetId);
+    const section = targetId.startsWith('section:')
+      ? (targetId.slice(8) as MetricSection)
+      : metrics[to]?.section;
+    if (!section) return;
+    metrics.splice(from, 1);
+    if (to < 0) to = section === 'alwaysVisible' ? 0 : metrics.length;
+    metrics.splice(to, 0, { ...source, section });
+    updateProvider({ ...owner, metrics });
   }
 </script>
 
@@ -155,78 +158,45 @@
         <button type="button" disabled={!!cancelSignIn} onclick={onRemove}>Remove account…</button>
       </div>
     {/if}
-    {#if historyOwner && historyOwner.metrics.some((metric) => catalog.isSharedMetric(metric.id))}
-      {@const owner = historyOwner}
-      <div class="shared-history">
-        <details>
-          <summary>Local usage</summary>
-          <p>These readings appear once for all accounts on this device.</p>
-          {#each owner.metrics.filter( (metric) => catalog.isSharedMetric(metric.id) ) as metric (metric.id)}
-            <label>
-              <input
-                type="checkbox"
-                checked={metric.enabled}
-                onchange={() =>
-                  updateProvider({
-                    ...owner,
-                    metrics: owner.metrics.map((m) =>
-                      m.id === metric.id ? { ...m, enabled: !m.enabled } : m,
-                    ),
-                  })}
-              />
-              {metricDefinition(metric.id)?.label}
-            </label>
-          {/each}
-        </details>
-        {#each provider.metrics.filter((metric) => metric.pinned && catalog.isSharedMetric(metric.id)) as metric (metric.id)}
-          <button type="button" onclick={(event) => togglePin(metric, event.currentTarget)}
-            >Unpin {metricDefinition(metric.id)?.label}</button
-          >
-        {/each}
-      </div>
-    {/if}
     {#each ['alwaysVisible', 'onDemand'] as section (section)}
-      {@const sectionMetrics = provider.metrics.filter(
-        (metric) => metric.section === section && !catalog.isSharedMetric(metric.id),
-      )}
+      {@const sectionMetrics = rows.filter((metric) => metric.section === section)}
       <div
         class="metric-section"
         role="group"
         aria-label={section === 'alwaysVisible' ? 'Always Visible metrics' : 'On Demand metrics'}
       >
         <h2>{section === 'alwaysVisible' ? 'Always Visible' : 'On Demand'}</h2>
-        <div class="metric-list" role="list">
+        <div
+          class="metric-list"
+          role="list"
+          data-reorder-group={emptyGroup(sectionMetrics)}
+          data-reorder-id={`section:${section}`}
+        >
           {#if sectionMetrics.length === 0}
             <div
               class="empty-drop-zone"
               role="listitem"
-              data-reorder-group={`customize-metrics:${provider.id}`}
+              data-reorder-group={accountGroup}
               data-reorder-id={`section:${section}`}
             >
               Drag metrics here
             </div>
           {/if}
           {#each sectionMetrics as metric (metric.id)}
+            {@const group = catalog.isSharedMetric(metric.id) ? historyGroup : accountGroup}
             <div
               role="listitem"
               class:disabled={!metric.enabled}
               class="customize-metric-row"
-              data-reorder-group={`customize-metrics:${provider.id}`}
+              data-reorder-group={group}
               data-reorder-id={metric.id}
               use:pointerReorder={{
                 id: metric.id,
-                group: `customize-metrics:${provider.id}`,
+                group,
                 label: metricDefinition(metric.id)?.label ?? metric.id,
                 gripOnly: true,
                 touchGripOnly: true,
-                onReorder: (targetId) => {
-                  if (targetId.startsWith('section:')) {
-                    moveIntoSection(metric.id, targetId.slice(8) as MetricSection);
-                    return;
-                  }
-                  const target = provider.metrics.find((item) => item.id === targetId);
-                  if (target) reorder(metric.id, target, target.section);
-                },
+                onReorder: (targetId) => reorder(metric, targetId),
                 onStart: onReorderStart,
                 onEnd: onReorderEnd,
               }}
@@ -247,7 +217,16 @@
                 >{metricDefinition(metric.id)?.label ?? metric.id}</span
               >
               <span class="customize-metric-pin-slot">
-                {#if metricDefinition(metric.id)?.pinnable}<button
+                {#if catalog.isSharedMetric(metric.id) && !metric.pinned}
+                  <span
+                    class="history-info"
+                    role="img"
+                    data-tooltip={sharedNote}
+                    aria-label={sharedNote}
+                  >
+                    <Icon name="about" size={13} strokeWidth={1.9} />
+                  </span>
+                {:else if metricDefinition(metric.id)?.pinnable}<button
                     class:pinned={metric.pinned}
                     class="pin-button"
                     type="button"
@@ -291,28 +270,8 @@
 {/if}
 
 <style>
-  .shared-history {
-    margin: 0 8px 14px;
-    color: var(--secondary);
-    font-size: 12px;
-  }
-  .shared-history button {
-    display: block;
-    padding: 4px 0;
-    border: 0;
-    background: transparent;
-    color: var(--meter-fill);
-    font: inherit;
-  }
-  .shared-history summary {
-    cursor: pointer;
-    color: var(--text);
-  }
-  .shared-history label {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 0;
+  .metric-list:has(.history-info) {
+    overflow: visible;
   }
   .profile-connection {
     display: flex;

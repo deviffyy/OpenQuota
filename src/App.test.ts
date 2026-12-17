@@ -238,7 +238,12 @@ describe('OpenQuota dashboard', () => {
       );
       expect(await screen.findByRole('heading', { name: label })).toBeVisible();
       expect(screen.getByPlaceholderText('Codex · work@example.invalid')).toBeVisible();
-      expect(screen.getByText('Local usage')).toBeVisible();
+      expect(screen.queryByText('Local usage')).not.toBeInTheDocument();
+      const always = within(screen.getByRole('group', { name: 'Always Visible metrics' }));
+      const demand = within(screen.getByRole('group', { name: 'On Demand metrics' }));
+      expect(always.getByRole('checkbox', { name: 'Show Usage Trend' })).toBeChecked();
+      expect(demand.getByRole('checkbox', { name: 'Show Today' })).toBeChecked();
+      expect(demand.queryByRole('button', { name: 'Pin Today' })).not.toBeInTheDocument();
       if (source === 'browser') {
         expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', { providerId: null });
         await fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
@@ -264,16 +269,26 @@ describe('OpenQuota dashboard', () => {
         'data-tooltip',
         expect.stringContaining('multiple accounts'),
       );
-      expect(screen.queryByText('Usage Trend')).not.toBeInTheDocument();
-      const local = within(screen.getByRole('region', { name: 'Codex local usage' }));
-      await fireEvent.click(local.getByRole('button', { name: 'Local usage' }));
       expect(screen.getAllByText('Usage Trend')).toHaveLength(1);
+      const local = within(screen.getByRole('region', { name: 'Codex usage history' }));
+      expect(local.getByText('Usage Trend')).toBeVisible();
+      expect(local.getByRole('img', { name: /multiple accounts/ })).toHaveAttribute(
+        'data-tooltip',
+        expect.stringContaining('multiple accounts'),
+      );
+      expect(local.queryByText('Today')).not.toBeInTheDocument();
+      const toggle = local.getByRole('button', { name: 'Show Codex usage details' });
+      await fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
       expect(local.getByText('Today')).toBeVisible();
+      expect(local.getByText('Yesterday')).toBeVisible();
       expect(local.getByText('Last 30 Days')).toBeVisible();
       expect(local.queryByText(/@example/)).not.toBeInTheDocument();
+      await fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
       await fireEvent.click(screen.getByText('Options').closest('summary')!);
       await fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
-      expect(screen.getAllByText('6 metrics')).toHaveLength(2);
+      expect(screen.getAllByText('10 metrics')).toHaveLength(2);
       await back();
       await openAccounts();
       await fireEvent.click(screen.getByRole('button', { name: `Manage ${label}` }));
@@ -289,6 +304,9 @@ describe('OpenQuota dashboard', () => {
       expect(screen.queryByText(label)).not.toBeInTheDocument();
       await back();
       expect(screen.getByText('Plus')).toBeVisible();
+      expect(screen.queryByRole('region', { name: 'Codex usage history' })).not.toBeInTheDocument();
+      const single = within(screen.getByRole('region', { name: 'Codex usage' }));
+      expect(single.getByRole('region', { name: 'Usage Trend' })).toBeVisible();
       expect(screen.queryByText(/@example.invalid/)).not.toBeInTheDocument();
       expect(
         screen.queryByRole('img', { name: /Codex totals use local logs/ }),
