@@ -410,7 +410,9 @@
     }
   }
   function openProviderLink(providerId: string, linkIndex: number) {
-    void openProviderLinkCommand(providerId, linkIndex).catch(() => {});
+    void openProviderLinkCommand(providerId, linkIndex).catch((error: unknown) => {
+      settingsError = typeof error === 'string' ? error : 'Could not open the provider link.';
+    });
   }
   function requestCustomizationReset() {
     resetConfirmationOpen = true;

@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{client::OpenCodeClient, login::Session, OpenCodeError, OpenCodePaths, RateLimits};
 use crate::{
     hashing::sha256_hex,
-    models::{MetricSource, ProviderDefinition, ProviderErrorKind, ProviderSnapshot},
+    models::{MetricSource, ProviderDefinition, ProviderErrorKind, ProviderLink, ProviderSnapshot},
     providers::{
         api_key::ApiKeyStore, is_account_provider_id, provider_family, CacheIdentity,
         ProviderError, ProviderRefresh, UsageProvider,
@@ -16,6 +16,7 @@ use crate::{
 };
 
 const FAMILY: &str = "opencode";
+const CONSOLE: &str = super::login::SERVER;
 // Serialize only the keyring commit. An old refresh must never restore a
 // removed session or overwrite a newer sign-in to the same workspace.
 static KEYRING_WRITE: Mutex<()> = Mutex::new(());
@@ -259,6 +260,45 @@ impl Workspace {
         }
     }
 
+    fn dashboard(
+        &self,
+        lookup: impl FnOnce(&str) -> Result<String, OpenCodeError>,
+    ) -> Result<String, String> {
+        const UNAVAILABLE: &str =
+            "Could not verify the OpenCode workspace. Check its connection in Accounts.";
+        let secret = self
+            .store
+            .load()
+            .map_err(|_| keyring_error().to_string())?
+            .ok_or(UNAVAILABLE)?;
+        let org = if self.console {
+            let session: Session =
+                serde_json::from_str(secret.as_str()).map_err(|_| UNAVAILABLE)?;
+            if session.identity() != self.identity {
+                return Err(UNAVAILABLE.into());
+            }
+            session.org.clone()
+        } else {
+            if fingerprint(secret.as_str()) != self.identity {
+                return Err(UNAVAILABLE.into());
+            }
+            lookup(secret.as_str()).map_err(|_| UNAVAILABLE)?
+        };
+        // A workspace identifier must be a single path segment.
+        let Some(("org" | "wrk", value)) = org.split_once('_') else {
+            return Err(UNAVAILABLE.into());
+        };
+        if value.is_empty()
+            || org.len() > 64
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(format!("{CONSOLE}/{org}/go"))
+    }
+
     fn refresh_console(
         &self,
         client: &OpenCodeClient,
@@ -320,6 +360,7 @@ impl UsageProvider for Workspace {
         let mut definition = super::definition();
         definition.id.clone_from(&self.id);
         definition.display_name = "OpenCode Workspace".into();
+        definition.links = vec![ProviderLink::new("Go dashboard", CONSOLE)];
         definition.local_usage_source_note = None;
         definition
             .metrics
@@ -331,6 +372,12 @@ impl UsageProvider for Workspace {
     }
     fn has_local_credentials(&self) -> bool {
         true
+    }
+    fn link_url(&self, link: &ProviderLink) -> Result<String, String> {
+        if link.url != CONSOLE {
+            return Ok(link.url.clone());
+        }
+        self.dashboard(|key| OpenCodeClient::new()?.key_workspace(key))
     }
     fn is_connected_profile(&self) -> bool {
         true
@@ -419,6 +466,49 @@ mod tests {
             org: "team".into(),
             label: Some("Design".into()),
         }
+    }
+
+    #[test]
+    fn dashboard_resolves_the_current_workspace_only_on_click() {
+        let mut login = session();
+        login.org = "org_Studio123".into();
+        let workspace = console(&login);
+        workspace.store.save(&login.encode().unwrap()).unwrap();
+        let link = &workspace.definition().links[0];
+        assert_eq!(link.url, CONSOLE);
+        assert_eq!(
+            workspace.link_url(link).unwrap(),
+            "https://opencode.ai/console/org_Studio123/go"
+        );
+        login.org = "org_Other".into();
+        workspace.store.save(&login.encode().unwrap()).unwrap();
+        assert!(workspace.link_url(link).is_err());
+        let mut keyed = Workspace::new("opencode@a1b2c3d4".into(), fingerprint("saved"));
+        keyed.store = ApiKeyStore::in_memory();
+        keyed.store.save("saved").unwrap();
+        assert_eq!(
+            keyed
+                .dashboard(|key| {
+                    assert_eq!(key, "saved");
+                    Ok("wrk_Example".into())
+                })
+                .unwrap(),
+            "https://opencode.ai/console/wrk_Example/go"
+        );
+        for invalid in [
+            "",
+            "org_",
+            "org_../org_Other",
+            "wrk_foo?bar",
+            "https://other.invalid",
+            "unknown",
+        ] {
+            assert!(keyed.dashboard(|_| Ok(invalid.to_owned())).is_err());
+        }
+        keyed.store.save("replaced").unwrap();
+        assert!(keyed
+            .dashboard(|_| panic!("do not send another workspace's key"))
+            .is_err());
     }
 
     #[test]

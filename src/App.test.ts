@@ -1064,6 +1064,23 @@ describe('OpenQuota dashboard', () => {
     expect(screen.getByRole('button', { name: 'Dashboard, opens in browser' })).toBeInTheDocument();
   });
 
+  it('shows a failed dashboard lookup without sending a workspace URL from the panel', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    mockInvoke((command, args) =>
+      command === 'open_provider_link'
+        ? Promise.reject('Could not verify the workspace.')
+        : fallback(command, args),
+    );
+    render(App);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Dashboard, opens in browser' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not verify the workspace.');
+    expect(mocks.invoke).toHaveBeenCalledWith('open_provider_link', {
+      providerId: 'codex',
+      linkIndex: 1,
+    });
+  });
+
   it('keeps the expander for a provider whose only expanded content is quick links', async () => {
     const linksOnlySettings = structuredClone(settingsState);
     linksOnlySettings.settings.providers[0].metrics =

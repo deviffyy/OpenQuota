@@ -114,8 +114,8 @@ impl OpenCodeClient {
     }
 
     pub(super) fn key_workspace(&self, key: &str) -> Result<String, OpenCodeError> {
-        // The quota response has no workspace metadata. Only request the
-        // management identity when a user explicitly migrates a saved card.
+        // The quota response has no workspace metadata. Only look up the
+        // workspace on explicit migration or dashboard navigation.
         #[derive(serde::Deserialize)]
         struct Me {
             workspace: Workspace,

@@ -168,6 +168,11 @@ pub trait UsageProvider: Send + Sync {
     fn has_local_credentials(&self) -> bool;
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError>;
 
+    // Resolve account-specific paths only when the user opens a declared link.
+    fn link_url(&self, link: &crate::models::ProviderLink) -> Result<String, String> {
+        Ok(link.url.clone())
+    }
+
     fn manual_refresh_only(&self) -> bool {
         false
     }

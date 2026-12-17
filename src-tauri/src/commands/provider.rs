@@ -27,20 +27,32 @@ fn resolve_provider_link(
 }
 
 #[tauri::command]
-pub fn open_provider_link(
+pub async fn open_provider_link(
     app: AppHandle,
     registry: State<'_, Arc<ProviderRegistry>>,
     provider_id: String,
     link_index: usize,
 ) -> Result<(), String> {
+    let runtime = registry.runtime(&provider_id).ok_or("Unknown provider.")?;
     let link = resolve_provider_link(&registry, &provider_id, link_index)?;
+    // Log the public catalog URL only. The resolved path may identify a workspace.
     crate::app_debug!(
         "http",
         "opening {provider_id} provider link {}",
         crate::logging::redact_url(&link.url)
     );
+    let provider = runtime.clone();
+    let url = tauri::async_runtime::spawn_blocking(move || provider.link_url(&link))
+        .await
+        .map_err(|_| "That provider link is unavailable.")??;
+    if !registry
+        .runtime(&provider_id)
+        .is_some_and(|current| Arc::ptr_eq(&runtime, &current))
+    {
+        return Err("Account changed. Open its dashboard again.".into());
+    }
     app.opener()
-        .open_url(&link.url, None::<&str>)
+        .open_url(&url, None::<&str>)
         .map_err(|_| "That provider link could not be opened.".to_owned())
 }
 

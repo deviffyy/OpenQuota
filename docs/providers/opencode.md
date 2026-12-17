@@ -46,6 +46,11 @@ if the plan is unavailable. Use **Sign in again** on the card to reconnect the s
 workspace. To track another workspace, use **Add account**. Removing a card deletes its local
 session from the keyring.
 
+Expand a saved workspace and choose **Go dashboard** to open its Go page in your browser.
+OpenQuota uses the selected workspace ID or looks it up with the saved key when you click.
+You may need to sign in to the matching account in your browser. Your CLI selection stays
+unchanged.
+
 ### Use a Go API key
 
 Use one key per workspace. The same key cannot be added twice. The quota response does not
