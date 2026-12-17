@@ -110,6 +110,10 @@ values. Account numbers can change when you reorder accounts. Names, login IDs, 
 and free-form text stay private. A missing measurement has a null `refreshedAt`. Readings ten
 minutes or older are marked stale. Expired limits are omitted.
 
+For Kimi, MiniMax, OpenRouter and Z.ai the desktop and CLI check the current API key
+before showing saved usage. If the key changes or is unavailable, the previous
+reading stays hidden. After upgrading, refresh once to replace older, unverified readings.
+
 Exit codes are 0 for available data, 2 for invalid arguments, 3 for no measurements and 4 for
 a read or output error. An empty JSON report is still printed for exit code 3.
 

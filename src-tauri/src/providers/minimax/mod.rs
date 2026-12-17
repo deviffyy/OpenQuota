@@ -21,6 +21,14 @@ use self::{
 
 use super::{ProviderError, UsageProvider};
 
+pub(super) fn current_identity() -> Option<String> {
+    MiniMaxAuthStore::new()
+        .load()
+        .ok()
+        .flatten()
+        .map(|key| key.fingerprint())
+}
+
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
         id: "minimax".into(),
@@ -142,12 +150,19 @@ impl UsageProvider for MiniMaxProvider {
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        let api_key = self
-            .auth
-            .load()
-            .map_err(ProviderError::from)?
-            .ok_or_else(|| ProviderError::from(MiniMaxError::MissingKey))?;
-        self.refresh_snapshot(api_key.as_str())
+        self.refresh_for_service().map(|reading| reading.snapshot)
+    }
+
+    fn cache_identity(&self) -> super::CacheIdentity<'_> {
+        super::CacheIdentity::Unavailable
+    }
+
+    fn refresh_for_service(&self) -> Result<super::ProviderRefresh, ProviderError> {
+        super::api_key::refresh(
+            || self.auth.load().map_err(ProviderError::from),
+            MiniMaxError::MissingKey,
+            |key| self.refresh_snapshot(key),
+        )
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {

@@ -40,6 +40,15 @@ pub(crate) fn read(
     now: DateTime<Utc>,
 ) -> Result<Readings, StorageError> {
     let automatic = layouts.iter().any(|layout| layout.id == family);
+    let keyed = |resolve: fn() -> Option<String>| {
+        scoped(
+            storage,
+            family,
+            layouts,
+            automatic.then(resolve).flatten(),
+            Vec::new(),
+        )
+    };
     match family {
         "claude" => Ok(Readings {
             snapshots: claude::cached_readings(storage, now)?
@@ -67,6 +76,10 @@ pub(crate) fn read(
                 .map(|(identity, id, _)| (id, identity))
                 .collect(),
         ),
+        "kimi" => keyed(kimi::current_identity),
+        "minimax" => keyed(minimax::current_identity),
+        "openrouter" => keyed(openrouter::current_identity),
+        "zai" => keyed(zai::current_identity),
         _ => {
             let mut readings = Readings::default();
             if automatic {
@@ -121,7 +134,7 @@ mod tests {
     fn automatic_cache_needs_current_identity_and_a_saved_match_is_only_shown_once() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage::open(&dir.path().join("cache.db")).unwrap();
-        for family in ["codex", "opencode"] {
+        for family in ["codex", "opencode", "kimi", "minimax", "openrouter", "zai"] {
             let id = format!("{family}@12345678");
             let layout = |id: &str| ProviderLayout {
                 id: id.into(),

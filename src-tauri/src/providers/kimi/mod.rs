@@ -21,6 +21,14 @@ use self::{
 
 use super::{ProviderError, UsageProvider};
 
+pub(super) fn current_identity() -> Option<String> {
+    KimiAuthStore::new()
+        .load()
+        .ok()
+        .flatten()
+        .map(|key| key.fingerprint())
+}
+
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
         id: "kimi".into(),
@@ -138,12 +146,19 @@ impl UsageProvider for KimiProvider {
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        let api_key = self
-            .auth
-            .load()
-            .map_err(ProviderError::from)?
-            .ok_or_else(|| ProviderError::from(KimiError::MissingKey))?;
-        self.refresh_snapshot(api_key.as_str())
+        self.refresh_for_service().map(|reading| reading.snapshot)
+    }
+
+    fn cache_identity(&self) -> super::CacheIdentity<'_> {
+        super::CacheIdentity::Unavailable
+    }
+
+    fn refresh_for_service(&self) -> Result<super::ProviderRefresh, ProviderError> {
+        super::api_key::refresh(
+            || self.auth.load().map_err(ProviderError::from),
+            KimiError::MissingKey,
+            |key| self.refresh_snapshot(key),
+        )
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {
@@ -240,6 +255,42 @@ mod tests {
         "usage":{"limit":"100","used":"25","resetTime":"2026-08-10T02:17:43.139020Z"},
         "limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},
         "detail":{"limit":"100","remaining":"80","resetTime":"2026-08-07T06:17:43.139020Z"}}]}"#;
+
+    #[test]
+    fn service_readings_and_failures_belong_to_the_effective_key() {
+        let auth = auth(None);
+        let read = |status| {
+            KimiProvider::with_dependencies(
+                auth.clone(),
+                KimiClient::for_test(
+                    &test_http::serve_once(status, &[], QUOTA_BODY),
+                    Duration::from_secs(2),
+                ),
+            )
+            .refresh_for_service()
+        };
+        auth.save("first-test-key").unwrap();
+        let first = read(200)
+            .unwrap()
+            .cache_identity
+            .expect("key-bound reading");
+        assert!(!first.contains("first-test-key"));
+        let unavailable = read(429).err().unwrap();
+        assert_eq!(unavailable.attempted_identity.as_ref(), Some(&first));
+        assert!(!unavailable.discards_snapshot());
+
+        auth.save("next-test-key").unwrap();
+        let second = read(200).unwrap().cache_identity.unwrap();
+        assert_ne!(first, second);
+        for status in [401, 403, 429, 500] {
+            let error = read(status).err().unwrap();
+            assert_eq!(error.attempted_identity.as_ref(), Some(&second));
+            assert_eq!(error.discards_snapshot(), matches!(status, 401 | 403));
+            assert!(!format!("{error:?}").contains("next-test-key"));
+        }
+        auth.delete().unwrap();
+        assert!(read(200).err().unwrap().discards_snapshot());
+    }
 
     #[test]
     fn refresh_maps_usage_and_window() {

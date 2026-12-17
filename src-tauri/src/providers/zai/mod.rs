@@ -19,6 +19,14 @@ use self::{
 
 use super::{ProviderError, UsageProvider};
 
+pub(super) fn current_identity() -> Option<String> {
+    ZaiAuthStore::new()
+        .load()
+        .ok()
+        .flatten()
+        .map(|key| key.fingerprint())
+}
+
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
         id: "zai".into(),
@@ -167,12 +175,19 @@ impl UsageProvider for ZaiProvider {
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        let api_key = self
-            .auth
-            .load()
-            .map_err(ProviderError::from)?
-            .ok_or_else(|| ProviderError::from(ZaiError::MissingKey))?;
-        self.refresh_snapshot(api_key.as_str())
+        self.refresh_for_service().map(|reading| reading.snapshot)
+    }
+
+    fn cache_identity(&self) -> super::CacheIdentity<'_> {
+        super::CacheIdentity::Unavailable
+    }
+
+    fn refresh_for_service(&self) -> Result<super::ProviderRefresh, ProviderError> {
+        super::api_key::refresh(
+            || self.auth.load().map_err(ProviderError::from),
+            ZaiError::MissingKey,
+            |key| self.refresh_snapshot(key),
+        )
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {

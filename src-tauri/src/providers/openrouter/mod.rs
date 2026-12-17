@@ -25,6 +25,14 @@ use super::{ProviderError, UsageProvider};
 const ENVIRONMENT_NAMES: &[&str] = &["OPENROUTER_API_KEY", "OPENROUTER_KEY"];
 const CONFIG_PATHS: &[&str] = &["~/.config/openrouter/key.json"];
 
+pub(super) fn current_identity() -> Option<String> {
+    ApiKeyStore::new_with_sources("openrouter", ENVIRONMENT_NAMES, CONFIG_PATHS)
+        .load()
+        .ok()
+        .flatten()
+        .map(|key| key.fingerprint())
+}
+
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
         id: "openrouter".into(),
@@ -218,12 +226,23 @@ impl UsageProvider for OpenRouterProvider {
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        let api_key = self
-            .auth
-            .load()
-            .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage))?
-            .ok_or_else(|| ProviderError::from(OpenRouterError::MissingKey))?;
-        self.refresh_snapshot(api_key.as_str())
+        self.refresh_for_service().map(|reading| reading.snapshot)
+    }
+
+    fn cache_identity(&self) -> super::CacheIdentity<'_> {
+        super::CacheIdentity::Unavailable
+    }
+
+    fn refresh_for_service(&self) -> Result<super::ProviderRefresh, ProviderError> {
+        super::api_key::refresh(
+            || {
+                self.auth
+                    .load()
+                    .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage))
+            },
+            OpenRouterError::MissingKey,
+            |key| self.refresh_snapshot(key),
+        )
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {
