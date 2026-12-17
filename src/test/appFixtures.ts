@@ -116,6 +116,7 @@ export const providerCatalog: ProviderCatalog = {
         trend('codex.trend'),
         {
           ...quota('codex.credits', 'Extra Usage', 'credits'),
+          balance: { quotaId: null },
           hideWhenMissing: true,
           source: { kind: 'value', sourceId: 'credits' },
         },

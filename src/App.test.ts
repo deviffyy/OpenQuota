@@ -150,6 +150,25 @@ describe('OpenQuota dashboard', () => {
     );
   });
 
+  it('returns to priority from an individual limit and restores focus on Escape', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const usage = structuredClone(liveState);
+    usage.providers.codex.snapshot!.quotas[0].usedPercent = 92;
+    mockInvoke((cmd, args) =>
+      cmd === 'get_usage_state' ? Promise.resolve(usage) : fallback(cmd, args),
+    );
+    render(App);
+    const priority = await screen.findByRole('button', { name: 'Priority' });
+    await fireEvent.click(priority);
+    expect(screen.getByText('Running low')).toBeVisible();
+    expect(screen.getByText('8% left')).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Manage Codex' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('heading', { name: 'Priority' })).toBeVisible();
+    await fireEvent.keyDown(document, { key: 'Escape' });
+    expect(await screen.findByRole('button', { name: 'Priority' })).toHaveFocus();
+  });
+
   it('opts into a combined view while preserving account details and individual pins', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const id = 'codex@1234abcd';

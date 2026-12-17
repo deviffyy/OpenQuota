@@ -8,7 +8,7 @@
   import type { AppSettings, MetricLayout, ProviderSnapshot, ResetTarget } from './types';
 
   interface Props {
-    layout: MetricLayout;
+    layout: Pick<MetricLayout, 'id'>;
     snapshot: ProviderSnapshot;
     resetTarget?: ResetTarget;
     settings: AppSettings;

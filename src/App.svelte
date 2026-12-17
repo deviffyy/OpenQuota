@@ -45,6 +45,7 @@
   import ConfirmationSheet from './lib/ConfirmationSheet.svelte';
   import { restoreCustomization } from './lib/customizationHistory';
   import Dashboard from './lib/Dashboard.svelte';
+  import PriorityScreen from './lib/PriorityScreen.svelte';
   import Icon from './lib/Icon.svelte';
   import { createListenerRegistry } from './lib/listenerRegistry';
   import { ProviderCatalogIndex } from './lib/metrics';
@@ -82,7 +83,8 @@
   );
   let deviceCode = $state<string | null>(null);
   let removeAccountId = $state<string | null>(null);
-  let detailOrigin = $state<'accounts' | 'customize'>('customize');
+  let detailOrigin = $state<'accounts' | 'priority' | 'customize'>('customize');
+  let priorityButton = $state<HTMLButtonElement>();
   let now = $state(Date.now());
   let settingsError = $state<string | null>(null);
   let automaticUpdatesReady = $state(false);
@@ -213,17 +215,23 @@
     slidePageTransition = shouldSlideBetweenScreens(screen, next);
     slideDirection = screenRank(next) >= screenRank(screen) ? 1 : -1;
     screen = next;
+    if (next === 'priority') void focusBackButton();
   }
   async function openProviderCustomization(providerId: string, focusBack = false) {
-    detailOrigin = screen === 'accounts' ? 'accounts' : 'customize';
+    detailOrigin = screen === 'accounts' || screen === 'priority' ? screen : 'customize';
     navigate(`provider:${providerId}`);
-    if (!focusBack) return;
+    if (focusBack) await focusBackButton();
+  }
+  async function focusBackButton() {
     await tick();
     document.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Back"]')?.focus();
   }
   function back() {
     if (screen.startsWith('provider:')) navigate(detailOrigin);
-    else if (screen !== 'dashboard') navigate('dashboard');
+    else if (screen === 'priority') {
+      navigate('dashboard');
+      void tick().then(() => priorityButton?.focus());
+    } else if (screen !== 'dashboard') navigate('dashboard');
     else closeMainWindow();
   }
   function cancelSignIn() {
@@ -556,6 +564,7 @@
   function topBarTitle() {
     if (screen.startsWith('provider:')) return providerDisplayName(screen.slice(9));
     if (screen === 'accounts') return 'Accounts';
+    if (screen === 'priority') return 'Priority';
     return screen === 'settings' ? 'Settings' : 'Customize';
   }
   async function openAbout() {
@@ -904,7 +913,18 @@
           <Icon name="back" size={16} strokeWidth={2.2} />
         </button>
         <h1 title={topBarTitle()}>{topBarTitle()}</h1>
-        {#if screen === 'customize'}
+        {#if screen === 'priority'}
+          <button
+            type="button"
+            class="text-button"
+            disabled={anyRefreshing}
+            onclick={refresh}
+            aria-label="Refresh all provider usage"
+            data-tooltip="Refresh"
+          >
+            <Icon name="refresh" size={15} strokeWidth={2} />
+          </button>
+        {:else if screen === 'customize'}
           <button
             class="text-button"
             type="button"
@@ -979,6 +999,15 @@
                 updateError={updates.error}
                 onInstallUpdate={() => updates.install()}
                 onOpenUpdatePage={() => updates.openDownloadPage()}
+              />
+            {:else if screen === 'priority'}
+              <PriorityScreen
+                {viewState}
+                {catalog}
+                settings={settingsState.settings}
+                {now}
+                onSettingsChange={saveSettings}
+                onManage={(id) => void openProviderCustomization(id, true)}
               />
             {:else if screen === 'settings'}
               <SettingsScreen
@@ -1081,9 +1110,19 @@
         </button>
         {#if screen === 'dashboard'}
           <div class="footer-actions">
+            <button
+              type="button"
+              class="footer-icon"
+              aria-label="Priority"
+              data-tooltip="Priority"
+              bind:this={priorityButton}
+              onclick={() => navigate('priority')}
+            >
+              <Icon name="flame-filled" size={14} />
+            </button>
             {#if settingsState.trayAvailable}
               <button
-                class="window-mode-toggle"
+                class="footer-icon"
                 class:window-mode-toggle--active={floatingWindow}
                 type="button"
                 aria-label={floatingWindow ? 'Return to Tray Popup' : 'Keep Window Open'}
@@ -1632,7 +1671,7 @@
       margin-left: 0;
     }
 
-    .window-mode-toggle {
+    .footer-icon {
       display: grid;
       width: 26px;
       height: 26px;
@@ -1649,7 +1688,7 @@
         transform 80ms ease;
     }
 
-    .window-mode-toggle:hover {
+    .footer-icon:hover {
       color: var(--text);
       background: var(--button-hover);
     }
@@ -1658,24 +1697,24 @@
       color: var(--meter-fill);
     }
 
-    .window-mode-toggle:active {
+    .footer-icon:active {
       transform: scale(0.92);
     }
 
-    .window-mode-toggle:focus-visible {
+    .footer-icon:focus-visible {
       outline: 2px solid color-mix(in srgb, var(--meter-fill) 55%, transparent);
       outline-offset: 1px;
     }
 
-    .window-mode-toggle::after {
+    .footer-icon::after {
       top: auto;
       bottom: calc(100% + 7px);
       transform: translate(-50%, 2px) scale(0.97);
       transform-origin: bottom center;
     }
 
-    .window-mode-toggle:hover::after,
-    .window-mode-toggle:focus-visible::after {
+    .footer-icon:hover::after,
+    .footer-icon:focus-visible::after {
       transform: translate(-50%, 0) scale(1);
     }
 

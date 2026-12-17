@@ -170,6 +170,7 @@ export interface MetricDefinition {
   label: string;
   source: MetricSource;
   hideWhenMissing?: boolean;
+  balance?: { quotaId: string | null };
   pinnable: boolean;
   defaultEnabled: boolean;
   defaultSection: MetricSection;
