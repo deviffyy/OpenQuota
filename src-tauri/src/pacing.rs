@@ -145,6 +145,7 @@ pub struct PaceAlert {
     pub metric: String,
     metric_id: String,
     identity: Option<String>,
+    period: u64,
     previous_severity: Option<PaceSeverity>,
     previous_was_under_ten: bool,
 }
@@ -152,6 +153,7 @@ pub struct PaceAlert {
 #[derive(Debug, Clone, Default)]
 struct NotificationState {
     identity: Option<String>,
+    period: u64,
     resets_at: Option<DateTime<Utc>>,
     fired: HashSet<Milestone>,
     previous: Option<PaceSeverity>,
@@ -191,7 +193,7 @@ impl NotificationEvaluator {
             let Some(state) = states.get_mut(&alert.metric_id) else {
                 continue;
             };
-            if state.identity != alert.identity {
+            if state.identity != alert.identity || state.period != alert.period {
                 continue;
             }
             state.fired.remove(&alert.milestone);
@@ -256,13 +258,12 @@ impl NotificationEvaluator {
                     ..Default::default()
                 };
             }
-            let previous_severity = state.previous;
-            let previous_was_under_ten = state.was_under_ten;
             let mut new_alerts = transition(
                 state,
                 projection.severity,
                 100.0 - window.used_percent.clamp(0.0, 100.0),
                 window.resets_at,
+                now,
                 &settings.notifications,
                 &window.label,
             );
@@ -271,8 +272,6 @@ impl NotificationEvaluator {
                     .provider_display_name(provider_definition, registry.catalog())
                     .to_owned();
                 alert.metric_id.clone_from(&metric_id);
-                alert.previous_severity = previous_severity;
-                alert.previous_was_under_ten = previous_was_under_ten;
             }
             alerts.extend(new_alerts);
         }
@@ -285,6 +284,7 @@ fn transition(
     severity: PaceSeverity,
     remaining_percent: f64,
     resets_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
     toggles: &NotificationPreferences,
     metric: &str,
 ) -> Vec<PaceAlert> {
@@ -292,10 +292,18 @@ fn transition(
         PaceSeverity::Spent => PaceSeverity::RunningOut,
         value => value,
     };
-    if reset_advanced(resets_at, state.resets_at) {
-        state.fired.clear();
-        state.previous = None;
-        state.was_under_ten = false;
+    if resets_at.is_some_and(|reset| reset <= now) {
+        return Vec::new();
+    }
+    // Providers can revise a future reset with every poll. Only a boundary
+    // that actually passed can start a new alert period.
+    if let (Some(current), Some(previous)) = (resets_at, state.resets_at) {
+        if previous <= now && current.signed_duration_since(previous).num_milliseconds() > 1_000 {
+            state.period += 1;
+            state.fired.clear();
+            state.previous = None;
+            state.was_under_ten = false;
+        }
     }
     state.resets_at = resets_at.or(state.resets_at);
     if !state.primed {
@@ -307,6 +315,7 @@ fn transition(
 
     let mut milestones = Vec::new();
     let previous = state.previous;
+    let previous_was_under_ten = state.was_under_ten;
     if severity != PaceSeverity::Untracked {
         if severity == PaceSeverity::Close
             && previous.is_none_or(|value| value < PaceSeverity::Close)
@@ -360,20 +369,11 @@ fn transition(
             metric: metric.into(),
             metric_id: String::new(),
             identity: state.identity.clone(),
-            previous_severity: None,
-            previous_was_under_ten: false,
+            period: state.period,
+            previous_severity: previous,
+            previous_was_under_ten,
         })
         .collect()
-}
-
-fn reset_advanced(current: Option<DateTime<Utc>>, previous: Option<DateTime<Utc>>) -> bool {
-    match (current, previous) {
-        (Some(_), None) => true,
-        (Some(current), Some(previous)) => {
-            current.signed_duration_since(previous).num_milliseconds() > 1_000
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -497,13 +497,15 @@ mod tests {
             will_run_out: true,
             almost_out: true,
         };
-        let reset = Some(Utc.timestamp_opt(1_800_010_000, 0).unwrap());
+        let now = Utc.timestamp_opt(1_800_000_000, 0).unwrap();
+        let reset = Some(now + Duration::hours(1));
         let mut state = NotificationState::default();
         assert!(transition(
             &mut state,
             PaceSeverity::Healthy,
             50.0,
             reset,
+            now,
             &toggles,
             "Weekly"
         )
@@ -513,6 +515,7 @@ mod tests {
             PaceSeverity::Close,
             8.0,
             reset,
+            now,
             &toggles,
             "Weekly",
         );
@@ -522,10 +525,44 @@ mod tests {
             PaceSeverity::Close,
             8.0,
             reset,
+            now,
             &toggles,
             "Weekly"
         )
         .is_empty());
+    }
+
+    #[test]
+    fn sliding_reset_estimates_do_not_repeat_low_quota_or_pace_alerts() {
+        let toggles = NotificationPreferences {
+            almost_out: true,
+            will_run_out: true,
+            ..Default::default()
+        };
+        let reset = Utc.timestamp_opt(1_800_010_000, 0).unwrap();
+        let mut state = NotificationState::default();
+        let mut observe = |severity, left, end| {
+            transition(
+                &mut state,
+                severity,
+                left,
+                end,
+                reset - Duration::hours(2),
+                &toggles,
+                "Session",
+            )
+        };
+        assert!(observe(PaceSeverity::Healthy, 40.0, None).is_empty());
+        assert_eq!(observe(PaceSeverity::RunningOut, 9.0, None).len(), 2);
+        assert!(observe(PaceSeverity::RunningOut, 9.0, Some(reset)).is_empty());
+        for minutes in [1, 4, 7] {
+            assert!(observe(
+                PaceSeverity::RunningOut,
+                8.0,
+                Some(reset + Duration::minutes(minutes))
+            )
+            .is_empty());
+        }
     }
 
     #[test]
@@ -542,6 +579,7 @@ mod tests {
             PaceSeverity::Healthy,
             50.0,
             Some(reset),
+            reset - Duration::hours(1),
             &toggles,
             "Weekly",
         );
@@ -551,6 +589,7 @@ mod tests {
                 PaceSeverity::Close,
                 8.0,
                 Some(reset),
+                reset - Duration::hours(1),
                 &toggles,
                 "Weekly"
             )
@@ -562,6 +601,7 @@ mod tests {
             PaceSeverity::Close,
             8.0,
             Some(reset),
+            reset - Duration::hours(1),
             &toggles,
             "Weekly"
         )
@@ -573,6 +613,7 @@ mod tests {
                 PaceSeverity::Close,
                 8.0,
                 Some(next_reset),
+                reset,
                 &toggles,
                 "Weekly"
             )
@@ -583,7 +624,8 @@ mod tests {
 
     #[test]
     fn disabled_worsening_is_not_consumed_from_an_untracked_baseline() {
-        let reset = Some(Utc.timestamp_opt(1_800_010_000, 0).unwrap());
+        let now = Utc.timestamp_opt(1_800_000_000, 0).unwrap();
+        let reset = Some(now + Duration::hours(1));
         let mut state = NotificationState::default();
         let disabled = NotificationPreferences::default();
         transition(
@@ -591,6 +633,7 @@ mod tests {
             PaceSeverity::Untracked,
             50.0,
             reset,
+            now,
             &disabled,
             "Weekly",
         );
@@ -599,6 +642,7 @@ mod tests {
             PaceSeverity::Close,
             20.0,
             reset,
+            now,
             &disabled,
             "Weekly",
         )
@@ -615,10 +659,57 @@ mod tests {
                 PaceSeverity::Close,
                 20.0,
                 reset,
+                now,
                 &enabled,
                 "Weekly",
             )
             .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn expired_readings_and_late_delivery_failures_do_not_change_the_new_period() {
+        let toggles = NotificationPreferences {
+            almost_out: true,
+            ..Default::default()
+        };
+        let reset = Utc.timestamp_opt(1_800_010_000, 0).unwrap();
+        let before = reset - Duration::minutes(5);
+        let mut state = NotificationState::default();
+        let check = |state: &mut NotificationState, left, end, now| {
+            transition(
+                state,
+                PaceSeverity::Healthy,
+                left,
+                Some(end),
+                now,
+                &toggles,
+                "Weekly",
+            )
+        };
+        assert!(check(&mut state, 20.0, reset, before).is_empty());
+        let old = check(&mut state, 7.0, reset, before);
+        assert_eq!(old.len(), 1);
+        assert!(check(&mut state, 30.0, reset, reset).is_empty());
+        let next = reset + Duration::days(7);
+        let current = check(&mut state, 7.0, next, reset);
+        assert_eq!(current.len(), 1);
+        let evaluator = NotificationEvaluator::default();
+        evaluator
+            .states
+            .lock()
+            .unwrap()
+            .insert(String::new(), state);
+        evaluator.rollback(&old);
+        {
+            let mut states = evaluator.states.lock().unwrap();
+            assert!(check(states.get_mut("").unwrap(), 7.0, next, reset).is_empty());
+        }
+        evaluator.rollback(&current);
+        let mut states = evaluator.states.lock().unwrap();
+        assert_eq!(
+            check(states.get_mut("").unwrap(), 7.0, next, reset).len(),
             1
         );
     }
@@ -643,6 +734,7 @@ mod tests {
                 metric: "Weekly".into(),
                 metric_id: "codex.weekly".into(),
                 identity: None,
+                period: 0,
                 previous_severity: Some(PaceSeverity::Healthy),
                 previous_was_under_ten: false,
             },
@@ -652,6 +744,7 @@ mod tests {
                 metric: "Weekly".into(),
                 metric_id: "codex.weekly".into(),
                 identity: None,
+                period: 0,
                 previous_severity: Some(PaceSeverity::Healthy),
                 previous_was_under_ten: false,
             },
