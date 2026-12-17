@@ -237,6 +237,11 @@ export interface NotificationPreferences {
   willRunOut: boolean;
 }
 
+export interface QuotaThresholds {
+  warning: number;
+  critical: number;
+}
+
 export interface AppSettings {
   schemaVersion: number;
   providers: ProviderLayout[];
@@ -254,6 +259,7 @@ export interface AppSettings {
   resetDisplay: 'countdown' | 'exact';
   timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
   alwaysShowPacing: boolean;
+  quotaThresholds?: QuotaThresholds | null;
   launchAtLogin: boolean;
   autoCheckUpdates: boolean;
   dismissedUpdateVersion: string | null;

@@ -6,6 +6,7 @@ import {
   totalSpendRingCenter,
 } from './metricFormat';
 import { formatLimit, formatReset, projectPace } from './pacing';
+import { thresholdTone } from './quotaThresholds';
 import {
   providerFamily,
   providerIconColor,
@@ -334,8 +335,9 @@ function quotaShareRow(quota: QuotaWindow, settings: AppSettings, now: number): 
   }
 
   const pace = projectPace(quota, now);
-  const severity =
-    pace.severity === 'spent' || pace.severity === 'runningOut'
+  const severity = settings.quotaThresholds
+    ? thresholdTone(used, settings.quotaThresholds)
+    : pace.severity === 'spent' || pace.severity === 'runningOut'
       ? 'critical'
       : pace.severity === 'close'
         ? 'warning'

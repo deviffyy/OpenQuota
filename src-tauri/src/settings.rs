@@ -867,6 +867,9 @@ fn normalize_with_persisted_accounts(
         .retain(|id| catalog.combinable_families.contains(id));
     settings.combined_accounts.sort_unstable();
     settings.combined_accounts.dedup();
+    if let Some(limits) = &mut settings.quota_thresholds {
+        limits.normalize();
+    }
     settings.dismissed_update_version = settings
         .dismissed_update_version
         .take()

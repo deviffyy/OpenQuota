@@ -83,6 +83,8 @@ available in API-key-only sessions.
 - **Usage history.** Review today, yesterday, and the last 30 days of token usage and estimated
   spend.
 - **Pacing alerts.** See whether your current usage is likely to last until the next reset.
+- **Custom thresholds.** Choose warning and critical levels for the percentage left. The critical
+  level also controls Almost Out alerts. Leave this off to keep automatic colors and alerts.
 - **Unused quota reminders.** Enable this in Settings to get a reminder when a multi-day quota
   enters its last 24 hours with more than half left. Spending caps and estimates are excluded.
 - **Custom layouts.** Reorder providers and metrics, hide rows, and choose what stays visible.

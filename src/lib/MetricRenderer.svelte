@@ -54,6 +54,7 @@
     resetDisplay={settings.resetDisplay}
     timeFormat={settings.timeFormat}
     alwaysShowPacing={settings.alwaysShowPacing}
+    quotaThresholds={settings.quotaThresholds}
     {isSessionWindow}
     onToggleUsage={() =>
       onSettingsChange({

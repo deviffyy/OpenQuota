@@ -131,12 +131,17 @@ impl Milestone {
         }
     }
 
-    pub fn body(self) -> &'static str {
+    pub fn body(self, critical: Option<u8>) -> String {
         match self {
-            Self::UnusedQuota => "More than half remains and this limit resets within 24 hours.",
-            Self::AlmostOut => "Under 10% usage remaining for this window.",
-            Self::CuttingItClose => "Projected to finish close to your limit.",
-            Self::WillRunOut => "Projected to run out before the limit resets.",
+            Self::UnusedQuota => {
+                "More than half remains and this limit resets within 24 hours.".into()
+            }
+            Self::AlmostOut => match critical {
+                Some(limit) => format!("{limit}% or less remains for this window."),
+                None => "Under 10% usage remaining for this window.".into(),
+            },
+            Self::CuttingItClose => "Projected to finish close to your limit.".into(),
+            Self::WillRunOut => "Projected to run out before the limit resets.".into(),
         }
     }
 }
@@ -150,22 +155,29 @@ pub struct PaceAlert {
     identity: Option<String>,
     period: u64,
     previous_severity: Option<PaceSeverity>,
-    previous_was_under_ten: bool,
+    previous_was_low: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 struct NotificationState {
+    critical: Option<u8>,
     reminder_primed: bool,
     identity: Option<String>,
     period: u64,
     resets_at: Option<DateTime<Utc>>,
     fired: HashSet<Milestone>,
     previous: Option<PaceSeverity>,
-    was_under_ten: bool,
+    was_low: bool,
     primed: bool,
 }
 
 impl NotificationState {
+    fn low_quota(&self, remaining: f64) -> bool {
+        self.critical.map_or(remaining < 10.0, |limit| {
+            remaining.round() <= f64::from(limit)
+        })
+    }
+
     fn remind_if_due(
         &mut self,
         window: &QuotaWindow,
@@ -230,7 +242,7 @@ impl NotificationEvaluator {
             }
             state.fired.remove(&alert.milestone);
             match alert.milestone {
-                Milestone::AlmostOut => state.was_under_ten = alert.previous_was_under_ten,
+                Milestone::AlmostOut => state.was_low = alert.previous_was_low,
                 Milestone::UnusedQuota => {}
                 _ => state.previous = alert.previous_severity,
             }
@@ -291,10 +303,18 @@ impl NotificationEvaluator {
                     ..Default::default()
                 };
             }
+            let critical = settings.quota_thresholds.map(|limits| limits.critical);
+            let remaining = 100.0 - window.used_percent.clamp(0.0, 100.0);
+            if state.critical != critical {
+                // Changing a preference is not a quota crossing.
+                state.critical = critical;
+                state.was_low = state.low_quota(remaining);
+                state.fired.remove(&Milestone::AlmostOut);
+            }
             let mut new_alerts = transition(
                 state,
                 projection.severity,
-                100.0 - window.used_percent.clamp(0.0, 100.0),
+                remaining,
                 window.resets_at,
                 now,
                 &settings.notifications,
@@ -311,7 +331,7 @@ impl NotificationEvaluator {
                     identity: state.identity.clone(),
                     period: state.period,
                     previous_severity: None,
-                    previous_was_under_ten: false,
+                    previous_was_low: false,
                 });
             }
             for alert in &mut new_alerts {
@@ -349,20 +369,20 @@ fn transition(
             state.period += 1;
             state.fired.clear();
             state.previous = None;
-            state.was_under_ten = false;
+            state.was_low = false;
         }
     }
     state.resets_at = resets_at.or(state.resets_at);
     if !state.primed {
         state.primed = true;
         state.previous = (severity != PaceSeverity::Untracked).then_some(severity);
-        state.was_under_ten = remaining_percent < 10.0;
+        state.was_low = state.low_quota(remaining_percent);
         return Vec::new();
     }
 
     let mut milestones = Vec::new();
     let previous = state.previous;
-    let previous_was_under_ten = state.was_under_ten;
+    let previous_was_low = state.was_low;
     if severity != PaceSeverity::Untracked {
         if severity == PaceSeverity::Close
             && previous.is_none_or(|value| value < PaceSeverity::Close)
@@ -391,19 +411,15 @@ fn transition(
         }
     }
 
-    let under_ten = remaining_percent < 10.0;
-    if under_ten
-        && !state.was_under_ten
-        && toggles.almost_out
-        && !state.fired.contains(&Milestone::AlmostOut)
-    {
+    let low = state.low_quota(remaining_percent);
+    if low && !state.was_low && toggles.almost_out && !state.fired.contains(&Milestone::AlmostOut) {
         milestones.push(Milestone::AlmostOut);
     }
-    if !under_ten {
+    if !low {
         state.fired.remove(&Milestone::AlmostOut);
     }
-    if !under_ten || milestones.contains(&Milestone::AlmostOut) {
-        state.was_under_ten = under_ten;
+    if !low || milestones.contains(&Milestone::AlmostOut) {
+        state.was_low = low;
     }
     for milestone in &milestones {
         state.fired.insert(*milestone);
@@ -418,7 +434,7 @@ fn transition(
             identity: state.identity.clone(),
             period: state.period,
             previous_severity: previous,
-            previous_was_under_ten,
+            previous_was_low,
         })
         .collect()
 }
@@ -839,7 +855,7 @@ mod tests {
             NotificationState {
                 fired: [Milestone::WillRunOut].into_iter().collect(),
                 previous: Some(PaceSeverity::RunningOut),
-                was_under_ten: true,
+                was_low: true,
                 primed: true,
                 ..NotificationState::default()
             },
@@ -853,7 +869,7 @@ mod tests {
                 identity: None,
                 period: 0,
                 previous_severity: Some(PaceSeverity::Healthy),
-                previous_was_under_ten: false,
+                previous_was_low: false,
             },
             PaceAlert {
                 milestone: Milestone::AlmostOut,
@@ -863,7 +879,7 @@ mod tests {
                 identity: None,
                 period: 0,
                 previous_severity: Some(PaceSeverity::Healthy),
-                previous_was_under_ten: false,
+                previous_was_low: false,
             },
         ]);
 
@@ -871,7 +887,7 @@ mod tests {
         let state = states.get("codex.weekly").unwrap();
         assert!(state.fired.is_empty());
         assert_eq!(state.previous, Some(PaceSeverity::Healthy));
-        assert!(!state.was_under_ten);
+        assert!(!state.was_low);
     }
 
     fn custom_window() -> (ProviderRegistry, AppSettings, ProviderSnapshot) {
@@ -937,6 +953,37 @@ mod tests {
             refreshed_at: Utc::now(),
         };
         (registry, settings, snapshot)
+    }
+
+    #[test]
+    fn custom_critical_threshold_only_alerts_on_a_new_crossing() {
+        let (registry, mut settings, mut snapshot) = custom_window();
+        settings.notifications.almost_out = true;
+        let evaluator = NotificationEvaluator::default();
+        let mut observe = |used, critical: Option<u8>| {
+            snapshot.quotas[0].used_percent = used;
+            settings.quota_thresholds = critical.map(|critical| crate::models::QuotaThresholds {
+                warning: 30,
+                critical,
+            });
+            evaluator.evaluate(
+                &snapshot,
+                Some("user"),
+                true,
+                &settings,
+                &registry,
+                Utc::now(),
+            )
+        };
+        assert!(observe(70.0, None).is_empty());
+        assert!(observe(90.0, None).is_empty());
+        assert!(observe(90.0, Some(20)).is_empty());
+        assert!(observe(74.0, Some(20)).is_empty());
+        let alerts = observe(79.8, Some(20));
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].milestone, Milestone::AlmostOut);
+        assert!(alerts[0].milestone.body(Some(20)).contains("20%"));
+        assert!(observe(95.0, Some(20)).is_empty());
     }
 
     #[test]
