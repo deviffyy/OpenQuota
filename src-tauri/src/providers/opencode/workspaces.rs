@@ -33,13 +33,19 @@ fn connected(payload: &str) -> bool {
     serde_json::from_str::<Value>(payload).is_ok_and(|data| data["savedKey"] == true)
 }
 
-pub(crate) fn saved(storage: &Storage) -> Result<Vec<Arc<dyn UsageProvider>>, StorageError> {
+pub(crate) fn bindings(storage: &Storage) -> Result<Vec<(String, String, String)>, StorageError> {
     Ok(storage
         .load_provider_account_records(FAMILY)?
         .into_iter()
         .filter(|(_, id, data)| {
             provider_family(id) == FAMILY && is_account_provider_id(id) && connected(data)
         })
+        .collect())
+}
+
+pub(crate) fn saved(storage: &Storage) -> Result<Vec<Arc<dyn UsageProvider>>, StorageError> {
+    Ok(bindings(storage)?
+        .into_iter()
         .map(|(identity, id, data)| {
             let mut workspace = Workspace::new(id, identity);
             workspace.console =

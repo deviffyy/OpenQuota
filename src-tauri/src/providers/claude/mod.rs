@@ -201,6 +201,46 @@ struct ClaudeRuntimeConfig {
     include_pi: bool,
 }
 
+pub(super) fn cached_readings(
+    storage: &Storage,
+    now: chrono::DateTime<Utc>,
+) -> Result<Vec<ProviderSnapshot>, crate::storage::StorageError> {
+    let mut readings = Vec::new();
+    for config in runtime_configs(accounts::discover(storage)?) {
+        let Some(identity) = config.account_identity else {
+            continue;
+        };
+        let scope = &config.credential_scope;
+        if accounts::identity_for_scope(scope).as_deref() != Some(&identity) {
+            continue;
+        }
+        let root = auth::profile_root(scope);
+        let id = config.definition.id;
+        if matches!(scope, ClaudeCredentialScope::StatusLine { .. }) || statusline::enabled(&root) {
+            if let Ok((refreshed_at, quotas)) = statusline::read(&root, &identity, now) {
+                readings.push(ProviderSnapshot {
+                    provider_id: id,
+                    plan: None,
+                    quotas,
+                    value_metrics: Vec::new(),
+                    status_metrics: Vec::new(),
+                    notices: Vec::new(),
+                    usage: Default::default(),
+                    warnings: Vec::new(),
+                    refreshed_at,
+                });
+            }
+        } else if let Some(snapshot) = storage
+            .load_snapshot_for_identity(&id, crate::providers::CacheIdentity::Resolved(&identity))?
+        {
+            if snapshot.provider_id == id {
+                readings.push(snapshot);
+            }
+        }
+    }
+    Ok(readings)
+}
+
 pub(crate) fn runtimes(
     storage: Arc<Storage>,
     pricing: Arc<PricingStore>,

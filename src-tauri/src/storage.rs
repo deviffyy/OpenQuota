@@ -28,6 +28,7 @@ pub enum StorageError {
 
 pub struct Storage {
     connection: Mutex<Connection>,
+    read_only: bool,
 }
 
 pub struct ProviderAccountUpdate {
@@ -44,6 +45,24 @@ pub(crate) struct ClaudeRateLimit {
 }
 
 impl Storage {
+    /// Keep the settings, account bindings and readings in one SQLite snapshot.
+    /// Never run desktop migrations when another process only wants to read.
+    pub(crate) fn open_read_only(path: &Path) -> Result<Self, StorageError> {
+        let connection = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.execute_batch("BEGIN DEFERRED")?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+            read_only: true,
+        })
+    }
+
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     pub fn open(path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(StorageError::CreateDirectory)?;
@@ -130,6 +149,7 @@ impl Storage {
         }
         Ok(Self {
             connection: Mutex::new(connection),
+            read_only: false,
         })
     }
 

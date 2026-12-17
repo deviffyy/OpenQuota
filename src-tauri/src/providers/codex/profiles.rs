@@ -73,7 +73,27 @@ fn connection(id: String, payload: &str) -> Option<Connection> {
     }))
 }
 
-pub(super) fn connected(storage: &Storage) -> Result<Vec<(String, Connection)>, CodexError> {
+pub(crate) fn cache_bindings(
+    storage: &Storage,
+) -> Result<Vec<(String, String)>, crate::storage::StorageError> {
+    Ok(connected(storage)?
+        .into_iter()
+        .filter_map(|(identity, source)| {
+            let id = match source {
+                Connection::Folder(profile) => {
+                    profile.login(Some(&identity)).ok()?;
+                    profile.id
+                }
+                Connection::Browser { id, .. } => id,
+            };
+            Some((id, identity))
+        })
+        .collect())
+}
+
+pub(super) fn connected(
+    storage: &Storage,
+) -> Result<Vec<(String, Connection)>, crate::storage::StorageError> {
     Ok(storage
         .load_provider_account_records("codex")?
         .into_iter()
@@ -313,6 +333,29 @@ mod tests {
             String::new()
         };
         CodexClient::with_endpoints(&usage, &credits, "", Duration::from_secs(3)).unwrap()
+    }
+
+    #[test]
+    fn cached_folder_binding_is_rechecked_without_contacting_the_provider() {
+        let dir = tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("test.db")).unwrap();
+        let home = dir.path().join("work");
+        let identity = login(&home, "owner", "business").profile_key().unwrap();
+        let id = "codex@11111111";
+        storage
+            .save_provider_account_record(
+                "codex",
+                &identity,
+                id,
+                &json!({"profileHome":home}).to_string(),
+            )
+            .unwrap();
+        assert_eq!(
+            super::cache_bindings(&storage).unwrap(),
+            vec![(id.to_owned(), identity)]
+        );
+        login(&home, "other", "business");
+        assert!(super::cache_bindings(&storage).unwrap().is_empty());
     }
 
     #[test]

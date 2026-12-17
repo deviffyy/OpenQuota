@@ -1,5 +1,6 @@
 pub mod antigravity;
 pub mod api_key;
+pub(crate) mod cached;
 pub mod claude;
 pub mod codex;
 pub mod copilot;

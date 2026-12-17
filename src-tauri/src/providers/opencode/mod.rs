@@ -159,14 +159,24 @@ pub struct OpenCodeProvider {
 }
 
 impl OpenCodeProvider {
-    pub fn new(pricing: Arc<PricingStore>) -> Self {
-        let paths = OpenCodePaths::new();
-        let key = std::env::var("OPENCODE_GO_API_KEY")
+    fn configured_key() -> Option<zeroize::Zeroizing<String>> {
+        std::env::var("OPENCODE_GO_API_KEY")
             .ok()
-            .map(zeroize::Zeroizing::new);
+            .filter(|key| !key.trim().is_empty())
+            .map(zeroize::Zeroizing::new)
+    }
+
+    pub(super) fn current_identity() -> Option<String> {
+        Self::identity(&Self::resolve_key(
+            Self::configured_key().as_deref(),
+            &OpenCodePaths::new(),
+        ))
+    }
+
+    pub fn new(pricing: Arc<PricingStore>) -> Self {
         Self::build(
-            paths,
-            key,
+            OpenCodePaths::new(),
+            Self::configured_key(),
             OpenCodeClient::new(),
             pricing,
             Arc::new(Utc::now),
@@ -205,12 +215,19 @@ impl OpenCodeProvider {
     }
 
     fn go_key(&self) -> Result<Option<zeroize::Zeroizing<String>>, OpenCodeError> {
-        if let Some(value) = &self.configured_go_key {
+        Self::resolve_key(self.configured_go_key.as_deref(), &self.paths)
+    }
+
+    fn resolve_key(
+        key: Option<&String>,
+        paths: &OpenCodePaths,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, OpenCodeError> {
+        if let Some(value) = key {
             if !value.trim().is_empty() {
                 return Ok(Some(zeroize::Zeroizing::new(value.trim().to_owned())));
             }
         }
-        self.paths.go_api_key()
+        paths.go_api_key()
     }
 
     fn identity(key: &Result<Option<zeroize::Zeroizing<String>>, OpenCodeError>) -> Option<String> {

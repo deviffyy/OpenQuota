@@ -268,6 +268,9 @@ fn reconcile_account(
         credential_scope: account.credential_scope,
         log_roots: account.log_roots,
     };
+    if storage.is_read_only() {
+        return Ok(reconciled);
+    }
     let payload = serde_json::to_string(&StoredClaudeAccountPayload {
         label: reconciled.label.clone(),
         ..record
@@ -705,6 +708,10 @@ mod tests {
         )
         .unwrap();
         let discover = || discover_in(dir.path(), None, None, Duration::from_secs(2)).unwrap();
+        let reader = Storage::open_read_only(&dir.path().join("openquota.db")).unwrap();
+        let found = reconcile_accounts(&reader, discover()).unwrap();
+        assert_eq!(found.accounts[0].identity, key);
+        drop(reader);
         for _ in 0..2 {
             let found = reconcile_accounts(&db, discover()).unwrap();
             assert_eq!(found.accounts.len(), 1);

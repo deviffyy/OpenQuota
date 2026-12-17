@@ -205,6 +205,10 @@ pub struct CodexProvider {
     client: CodexClient,
 }
 
+pub(super) fn current_identity() -> Option<String> {
+    CodexAuthState::observed_login()?.identity_key()
+}
+
 impl CodexProvider {
     pub fn new(storage: Arc<Storage>, pricing: Arc<PricingStore>) -> Result<Self, CodexError> {
         let login = CodexAuthState::observed_login();
@@ -257,7 +261,7 @@ impl CodexProvider {
             candidates.len()
         );
         let connected = if self.profile.is_none() {
-            profiles::connected(&self.storage)?
+            profiles::connected(&self.storage).map_err(CodexError::from)?
         } else {
             Vec::new()
         };
