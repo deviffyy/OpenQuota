@@ -90,6 +90,31 @@ available in API-key-only sessions.
 
 OpenQuota runs locally and has no account, cloud backend, analytics, or usage telemetry of its own.
 
+## Network proxy
+
+OpenQuota can use an HTTP, HTTPS or SOCKS5 proxy for its own provider requests, model pricing
+and update checks and downloads. Set `OPENQUOTA_PROXY` to a proxy URL, or create `proxy.json`
+in the application data folder and restart OpenQuota.
+
+```json
+{ "enabled": true, "url": "socks5h://127.0.0.1:1080" }
+```
+
+| System  | Application data folder                                                                        |
+| ------- | ---------------------------------------------------------------------------------------------- |
+| Windows | `%APPDATA%\io.github.deviffyy.openquota`                                                       |
+| macOS   | `~/Library/Application Support/io.github.deviffyy.openquota`                                   |
+| Linux   | `$XDG_DATA_HOME/io.github.deviffyy.openquota` or `~/.local/share/io.github.deviffyy.openquota` |
+
+The environment variable takes precedence. Use `off` to ignore the file, or set
+`"enabled": false` in the file to restore normal networking. An invalid configuration pauses
+these requests until you correct it and restart. Settings shows a warning without the address.
+For authentication, prefer setting the URL through a secret manager. Keep credentials out of
+shared files and logs. Use `socks5h://` to resolve domain names through the proxy.
+
+Loopback connections stay local. External CLIs, browser sign-in and operating system services
+use their own network settings.
+
 ## Development
 
 Requirements:

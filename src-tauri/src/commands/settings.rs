@@ -592,6 +592,12 @@ pub(crate) fn settings_view_state(app: &AppHandle, service: &SettingsService) ->
                 Some("The saved global shortcut is currently unavailable.".to_owned());
         }
     }
+    if let Some(message) = crate::network::configuration_error() {
+        integration_error = Some(match integration_error {
+            Some(existing) => format!("{existing} {message}"),
+            None => message.into(),
+        });
+    }
     let mut state = service.view_state(
         notification_permission(app),
         integration_error,

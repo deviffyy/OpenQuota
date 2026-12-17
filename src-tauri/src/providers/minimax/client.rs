@@ -24,7 +24,7 @@ impl MiniMaxClient {
     }
 
     fn with_endpoint(url: &str, timeout: Duration) -> Result<Self, MiniMaxError> {
-        let client = Client::builder()
+        let client = crate::network::client()
             .connect_timeout(Duration::from_secs(8))
             .timeout(timeout)
             .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))

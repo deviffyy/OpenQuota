@@ -31,7 +31,7 @@ impl OpenCodeClient {
 
     fn with_endpoint(usage_url: &str, timeout: Duration) -> Result<Self, OpenCodeError> {
         Ok(Self {
-            client: Client::builder()
+            client: crate::network::client()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(timeout)

@@ -180,7 +180,9 @@ pub async fn check_for_updates(
     })?;
     let current_version = app.package_info().version.to_string();
     let update = app
-        .updater()
+        .updater_builder()
+        .configure_client(crate::network::configure_update)
+        .build()
         .map_err(|_| {
             UpdateFailure::new(
                 "not_configured",
@@ -247,7 +249,9 @@ pub async fn install_update(
         )
     })?;
     let update = app
-        .updater()
+        .updater_builder()
+        .configure_client(crate::network::configure_update)
+        .build()
         .map_err(|_| {
             UpdateFailure::new(
                 "not_configured",

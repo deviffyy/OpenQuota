@@ -6,6 +6,7 @@ mod logging;
 #[cfg(any(target_os = "macos", test))]
 mod menu_bar;
 mod models;
+mod network;
 mod notifications;
 mod pacing;
 mod policy;
@@ -377,6 +378,7 @@ pub fn run() {
             app.manage(desktop_integration.clone());
 
             let app_data_dir = app.path().app_data_dir()?;
+            network::initialize(&app_data_dir);
             let database_path = app_data_dir.join("openquota.db");
             let storage = Arc::new(Storage::open(&database_path)?);
             provider_environment::initialize(storage.load_provider_environment()?);

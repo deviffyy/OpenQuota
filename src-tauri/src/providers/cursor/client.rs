@@ -67,7 +67,7 @@ impl CursorClient {
     }
 
     pub(super) fn with_endpoints(endpoints: Endpoints) -> Result<Self, CursorError> {
-        let client = Client::builder()
+        let client = crate::network::client()
             .connect_timeout(Duration::from_secs(8))
             .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))
             .build()

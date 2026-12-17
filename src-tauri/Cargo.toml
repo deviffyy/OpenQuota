@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 notify-rust = "4.18.0"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls", "socks"] }
 regex = "1"
 rfd = "0.17"
 roxmltree = "0.21"
@@ -32,11 +32,12 @@ tauri-plugin-global-shortcut = "2.3.2"
 tauri-plugin-notification = "2.3.3"
 tauri-plugin-opener = "2"
 tauri-plugin-positioner = { version = "2", features = ["tray-icon"] }
-tauri-plugin-updater = "2.14.1"
+tauri-plugin-updater = "~2.14.1"
 tempfile = "3"
 thiserror = "2"
 tiny-skia = { version = "0.12", default-features = false, features = ["simd", "std"] }
 tokio = { version = "1", features = ["sync", "time", "io-util", "process", "macros"] }
+tower = { version = "0.5", default-features = false, features = ["filter"] }
 walkdir = "2"
 zeroize = "1.8"
 

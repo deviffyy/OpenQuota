@@ -51,7 +51,7 @@ impl ClaudeClient {
     fn with_timeout(timeout: std::time::Duration) -> Result<Self, ClaudeError> {
         Ok(Self {
             timeout,
-            client: Client::builder()
+            client: crate::network::client()
                 .https_only(true)
                 .timeout(timeout)
                 .build()
