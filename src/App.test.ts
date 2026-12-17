@@ -115,6 +115,41 @@ describe('OpenQuota dashboard', () => {
   });
   afterEach(cleanup);
 
+  it('hides saved names across the dashboard and account details without clearing the name', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const saved = structuredClone(settingsState);
+    saved.settings.providerNames.codex = 'Personal';
+    saved.renamableProviderIds = ['codex'];
+    mockInvoke((command, args) => {
+      if (command === 'get_app_settings') return Promise.resolve(saved);
+      if (command === 'save_app_settings')
+        return Promise.resolve({ ...saved, settings: args?.settings });
+      return fallback(command, args);
+    });
+    render(App);
+    expect(await screen.findByRole('heading', { name: 'Personal' })).toBeVisible();
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: /Hide Account Names/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByRole('heading', { name: 'Codex' })).toBeVisible();
+    expect(screen.queryByText('Personal')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Manage Codex' }));
+    expect(screen.queryByDisplayValue('Personal')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: /Name for/ })).not.toBeInTheDocument();
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      'save_app_settings',
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          hideAccountNames: true,
+          providerNames: { codex: 'Personal' },
+        }),
+      }),
+    );
+  });
+
   it('omits the covered CLI card from the share menu', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     mockInvoke((command, args) => {

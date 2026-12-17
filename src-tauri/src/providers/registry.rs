@@ -75,17 +75,29 @@ impl ProviderRegistry {
         }
         // Keep the tray, notifications and exports distinct without using login emails.
         let mut families = BTreeMap::<_, Vec<_>>::new();
-        for id in &profile_provider_ids {
+        for id in definitions
+            .iter()
+            .map(|d| &d.id)
+            .filter(|id| super::is_account_provider_id(id))
+        {
             families
-                .entry(super::provider_family(id))
+                .entry(super::provider_family(id).to_owned())
                 .or_default()
                 .push(definition_indices[id]);
         }
-        for indices in families.values().filter(|ids| ids.len() > 1) {
+        let mut account_aliases = BTreeMap::new();
+        for (family, indices) in families {
+            let prefix = definition_indices
+                .get(&family)
+                .map(|&slot| format!("{} ", definitions[slot].display_name))
+                .unwrap_or_default();
             for (index, &slot) in indices.iter().enumerate() {
-                definitions[slot]
-                    .display_name
-                    .push_str(&format!(" {}", index + 1));
+                let definition = &mut definitions[slot];
+                let alias = format!("{prefix}Account {}", index + 1);
+                if indices.len() > 1 && profile_provider_ids.contains(&definition.id) {
+                    definition.display_name.clone_from(&alias);
+                }
+                account_aliases.insert(definition.id.clone(), alias);
             }
         }
         if !definitions
@@ -99,6 +111,7 @@ impl ProviderRegistry {
             runtimes,
             catalog: ProviderCatalog {
                 providers: definitions,
+                account_aliases,
                 api_key_provider_ids,
                 profile_provider_ids,
                 browser_profile_ids,
@@ -433,6 +446,27 @@ mod tests {
 
     fn runtime(definition: ProviderDefinition) -> Arc<dyn UsageProvider> {
         Arc::new(StubProvider(definition))
+    }
+
+    #[test]
+    fn private_labels_ignore_custom_names_and_discovered_account_names() {
+        let mut extra = definition("claude@12345678");
+        extra.display_name = "Private organization".into();
+        let registry =
+            ProviderRegistry::new(vec![runtime(definition("claude")), runtime(extra)]).unwrap();
+        let catalog = registry.catalog();
+        let account = &catalog.providers[1];
+        let mut settings = crate::models::AppSettings::default();
+        settings
+            .provider_names
+            .insert(account.id.clone(), "Client".into());
+        assert_eq!(settings.provider_display_name(account, &catalog), "Client");
+        settings.hide_account_names = true;
+        assert_eq!(
+            settings.provider_display_name(account, &catalog),
+            "Provider Account 1"
+        );
+        assert_eq!(settings.provider_names[&account.id], "Client");
     }
 
     #[test]

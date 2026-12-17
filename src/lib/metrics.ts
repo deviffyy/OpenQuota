@@ -17,8 +17,16 @@ export class ProviderCatalogIndex {
   readonly #metricsById: Map<string, MetricDefinition>;
   readonly #apiKeyProviderIds: Set<string>;
 
-  constructor(catalog: ProviderCatalog) {
-    this.providers = catalog.providers;
+  readonly hideAccountNames: boolean;
+
+  constructor(catalog: ProviderCatalog, hideAccountNames = false) {
+    this.hideAccountNames = hideAccountNames;
+    this.providers = hideAccountNames
+      ? catalog.providers.map((provider) => {
+          const alias = catalog.accountAliases?.[provider.id];
+          return alias ? { ...provider, displayName: alias } : provider;
+        })
+      : catalog.providers;
     this.#profileIds = new Set(catalog.profileProviderIds);
     this.#browserIds = new Set(catalog.browserProfileIds);
     this.sharedFamilies = new Set([...this.#profileIds].map(providerFamily));
@@ -26,7 +34,7 @@ export class ProviderCatalogIndex {
     this.#metricsById = new Map();
     this.#apiKeyProviderIds = new Set(catalog.apiKeyProviderIds ?? []);
 
-    for (const provider of catalog.providers) {
+    for (const provider of this.providers) {
       if (this.#providersById.has(provider.id)) {
         throw new Error(`Duplicate provider definition: ${provider.id}`);
       }
@@ -96,7 +104,7 @@ export class ProviderCatalogIndex {
       const family = providerFamily(id);
       return this.provider(family)?.displayName ?? family;
     }
-    const customName = providerNames?.[id]?.trim();
+    const customName = !this.hideAccountNames && providerNames?.[id]?.trim();
     if (customName) return customName;
     return this.provider(id)?.displayName ?? id;
   }
@@ -106,10 +114,10 @@ export class ProviderCatalogIndex {
     const family = providerFamily(id);
     const state = view.providers[id];
     const plan = state?.snapshot?.plan ?? null;
-    const email = state?.accountLabel?.trim();
+    const email = !this.hideAccountNames && state?.accountLabel?.trim();
     const base = this.displayName(family);
     const name = this.displayName(id, names);
-    if (names?.[id]?.trim()) return { name, plan };
+    if (!this.hideAccountNames && names?.[id]?.trim()) return { name, plan };
     if (!email || !this.sharedFamilies.has(family)) {
       if (!grouped) return { name, plan };
       if (id === family) return { name: 'Default', plan };
@@ -161,5 +169,3 @@ export function usageSourceNote(catalog: ProviderCatalogIndex, snapshot: Provide
     catalog.localUsageSourceNote(snapshot.providerId)
   );
 }
-
-export const emptyProviderCatalog = new ProviderCatalogIndex({ providers: [] });

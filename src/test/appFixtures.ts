@@ -348,6 +348,7 @@ export const settingsState: SettingsViewState = {
     providerNames: {},
     knownProviderIds: ['claude', 'codex', 'antigravity'],
     showTotalSpend: true,
+    hideAccountNames: false,
     theme: 'system',
     density: 'default',
     reduceAnimations: false,

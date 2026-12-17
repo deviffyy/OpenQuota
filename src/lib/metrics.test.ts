@@ -25,6 +25,23 @@ describe('provider catalog index', () => {
     });
     const work = { ...codexState, accountLabel: email };
 
+    it('uses non-identifying aliases for account titles and exports when names are hidden', () => {
+      const hidden = new ProviderCatalogIndex(
+        {
+          providers: [main, { ...main, id, displayName: 'Internal workspace', metrics: [] }],
+          profileProviderIds: [id],
+          accountAliases: { [id]: 'Codex Account 1' },
+        },
+        true,
+      );
+      const names = { [id]: 'Client name', codex: 'My name' };
+      const view = { providers: { [id]: work, codex: work } };
+      expect(hidden.accountTitle(id, view, names, true).name).toBe('Account 1');
+      expect(hidden.accountTitle('codex', view, names, true).name).toBe('Default');
+      expect(hidden.displayName(id, names)).toBe('Codex Account 1');
+      expect(hidden.displayName('codex', names)).toBe('Codex');
+    });
+
     it('keeps group and account order without modifying the stored layout', () => {
       const items = [id, 'claude', 'codex'].map((key) => ({ provider: { id: key } }));
       expect(catalog.groupAccounts(items)).toEqual([

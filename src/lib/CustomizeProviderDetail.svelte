@@ -42,7 +42,11 @@
   }: Props = $props();
   const metricDefinition = (id: string) => catalog.metric(id);
   const defaultName = $derived(suggestedName ?? catalog.displayName(providerId));
-  const displayName = $derived(settings.providerNames[providerId]?.trim() || defaultName);
+  const displayName = $derived(
+    catalog.hideAccountNames
+      ? defaultName
+      : settings.providerNames[providerId]?.trim() || defaultName,
+  );
   let message = $state('');
   let messageKind = $state<'success' | 'denied'>('success');
   let messageTimer: ReturnType<typeof setTimeout> | undefined;

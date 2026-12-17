@@ -39,6 +39,10 @@ email, their plan or a number distinguishes them. A name you choose takes priori
 Clear it to restore the automatic label. OpenQuota keeps the detected email out of
 saved settings, cached quota readings and shared images.
 
+Before sharing your screen, turn on **Settings → Hide Account Names**. The panel, tray,
+notifications and copied cards will use generic labels. Turn it off to see your names again.
+Usage amounts and plan names remain visible.
+
 Codex handles sign-in and renewal in a separate home with keyring storage. Your usual CLI
 login stays in place. **Cancel sign-in** stops a pending request. If a session expires,
 open its card in **Accounts** and choose **Sign in again** with the same account and workspace.
