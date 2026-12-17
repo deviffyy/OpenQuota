@@ -30,7 +30,9 @@ export function signInCodex(providerId?: string) {
 }
 
 export function onAccountDeviceCode(handler: PayloadHandler<string>) {
-  return listen<string>('account-device-code', (event) => handler(event.payload), { target: 'main' });
+  return listen<string>('account-device-code', (event) => handler(event.payload), {
+    target: 'main',
+  });
 }
 
 export function signInCodexWithDevice(providerId?: string) {
