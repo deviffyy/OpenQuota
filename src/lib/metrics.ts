@@ -65,6 +65,16 @@ export class ProviderCatalogIndex {
     return this.#sharedMetrics.has(id);
   }
 
+  showsAccountMetric(id: string, snapshot: ProviderSnapshot) {
+    if (this.isSharedMetric(id)) return false;
+    const metric = this.metric(id);
+    if (metric?.hideWhenMissing && metric.source.kind === 'value') {
+      const { sourceId } = metric.source;
+      return snapshot.valueMetrics.some((value) => value.id === sourceId);
+    }
+    return true;
+  }
+
   displayName(id: string, providerNames?: Record<string, string>) {
     if (id.endsWith('@shared')) {
       const family = providerFamily(id);

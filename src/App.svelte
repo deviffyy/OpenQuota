@@ -100,6 +100,15 @@
   const shortcuts = shortcutLabels(platform);
   const settingsController = new SettingsController((message) => (settingsError = message));
   const settingsState = $derived(settingsController.state);
+  const shareableProviders = $derived(
+    settingsState?.settings.providers.filter(
+      ({ id, enabled }) =>
+        enabled &&
+        catalog.provider(id) &&
+        !viewState.providers[id]?.covered &&
+        viewState.providers[id]?.snapshot,
+    ) ?? [],
+  );
   const reducedMotion = $derived(
     systemReducedMotion || Boolean(settingsState?.settings.reduceAnimations),
   );
@@ -227,6 +236,7 @@
       customizationHistory = [];
       if (action === 'remove' && screen === `provider:${id}`) navigate(detailOrigin);
       if (added && screen === 'accounts') await openProviderCustomization(added, true);
+      if (state.accountWarning) settingsError = state.accountWarning;
     } catch (error) {
       settingsError = typeof error === 'string' ? error : 'Could not update the account.';
     } finally {
@@ -1065,29 +1075,31 @@
                   ><Icon name="gear" /><span>Settings</span><kbd>{shortcuts.settings}</kbd></button
                 >
                 <hr />
-                <details
-                  bind:this={shareMenuElement}
-                  class="share-menu"
-                  ontoggle={(event) => (shareMenuOpen = event.currentTarget.open)}
-                >
-                  <summary
-                    ><span class="share-menu__direction"
-                      ><Icon name="chevron-left" size={12} /></span
-                    ><span>Share Screenshot</span></summary
+                {#if shareableProviders.length}
+                  <details
+                    bind:this={shareMenuElement}
+                    class="share-menu"
+                    ontoggle={(event) => (shareMenuOpen = event.currentTarget.open)}
                   >
-                  <div>
-                    {#if shareMenuOpen}
-                      {#each settingsState.settings.providers.filter((provider) => provider.enabled && catalog.provider(provider.id)) as provider (provider.id)}
-                        <button
-                          type="button"
-                          title={providerDisplayName(provider.id)}
-                          onclick={() => shareProvider(provider.id)}
-                          >{providerDisplayName(provider.id)}</button
-                        >
-                      {/each}
-                    {/if}
-                  </div>
-                </details>
+                    <summary
+                      ><span class="share-menu__direction"
+                        ><Icon name="chevron-left" size={12} /></span
+                      ><span>Share Screenshot</span></summary
+                    >
+                    <div>
+                      {#if shareMenuOpen}
+                        {#each shareableProviders as provider (provider.id)}
+                          <button
+                            type="button"
+                            title={providerDisplayName(provider.id)}
+                            onclick={() => shareProvider(provider.id)}
+                            >{providerDisplayName(provider.id)}</button
+                          >
+                        {/each}
+                      {/if}
+                    </div>
+                  </details>
+                {/if}
                 <button class="menu-item" type="button" onclick={() => void checkForUpdates(true)}
                   ><Icon name="refresh" /><span>Check for Updates…</span></button
                 >

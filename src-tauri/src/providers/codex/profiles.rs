@@ -361,6 +361,39 @@ mod tests {
     }
 
     #[test]
+    fn saved_profiles_get_distinct_export_and_notification_labels() {
+        let dir = tempdir().unwrap();
+        let profiles = profiles(dir.path());
+        let primary = login(&dir.path().join("primary"), "alice", "personal");
+        for workspace in ["one", "two"] {
+            let home = dir.path().join(workspace);
+            let member = login(&home, "alice", workspace);
+            let id = profiles
+                .prepare_for(&home, Some(&primary))
+                .unwrap()
+                .definition()
+                .id;
+            profiles
+                .storage
+                .save_provider_account_record(
+                    "codex",
+                    &member.identity_key().unwrap(),
+                    &id,
+                    &json!({"profileHome":home}).to_string(),
+                )
+                .unwrap();
+        }
+        let (_, settings) = make_service(&profiles, &primary);
+        let names: Vec<_> = settings
+            .catalog()
+            .providers
+            .into_iter()
+            .map(|p| p.display_name)
+            .collect();
+        assert_eq!(names, ["Codex", "Codex Account 1", "Codex Account 2"]);
+    }
+
+    #[test]
     fn shared_history_only_scans_enabled_profiles_with_the_expected_login() {
         let dir = tempdir().unwrap();
         let profiles = profiles(dir.path());

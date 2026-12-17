@@ -126,19 +126,22 @@
   const dashboardProviders = $derived(
     enabledProviders.map((provider) => {
       const state = viewState.providers[provider.id];
+      const snapshot = state?.snapshot ?? emptyProviderSnapshot(provider.id);
       return {
         provider,
         state,
-        snapshot: state?.snapshot ?? emptyProviderSnapshot(provider.id),
+        snapshot,
         alwaysMetrics: provider.metrics.filter(
           (metric) =>
             metric.enabled &&
             metric.section === 'alwaysVisible' &&
-            !catalog.isSharedMetric(metric.id),
+            catalog.showsAccountMetric(metric.id, snapshot),
         ),
         demandMetrics: provider.metrics.filter(
           (metric) =>
-            metric.enabled && metric.section === 'onDemand' && !catalog.isSharedMetric(metric.id),
+            metric.enabled &&
+            metric.section === 'onDemand' &&
+            catalog.showsAccountMetric(metric.id, snapshot),
         ),
         links: catalog.provider(provider.id)?.links ?? [],
       };
@@ -521,7 +524,11 @@
             >
             <span class="provider-error-row__message" role="alert">{state.error}</span>
             <span class="provider-error-row__actions">
-              {#if catalog.supportsApiKeyConfiguration(provider.id) && (state.errorKind === 'authentication' || state.errorKind === 'permission' || state.errorKind === 'credentialStorage')}
+              {#if catalog.isBrowserProfile(provider.id) && state.errorKind === 'authentication'}
+                <button type="button" onclick={() => onOpenProviderCustomize(provider.id)}
+                  >Fix</button
+                >
+              {:else if catalog.supportsApiKeyConfiguration(provider.id) && (state.errorKind === 'authentication' || state.errorKind === 'permission' || state.errorKind === 'credentialStorage')}
                 <button
                   type="button"
                   aria-label={`Configure ${title.name}`}

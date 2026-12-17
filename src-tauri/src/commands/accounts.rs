@@ -64,11 +64,14 @@ pub async fn sign_in_codex(
             Ok::<_, String>(Some(old))
         })()
     };
+    let mut warning = None;
     match saved {
         Ok(Some(previous)) => {
             let _ = home.keep();
             if let Some(path) = previous {
-                browser::disconnect(&path).await;
+                if !browser::disconnect(&path).await {
+                    warning = Some("Account reconnected. Codex could not confirm cleanup of the previous sign-in.");
+                }
             }
         }
         other => {
@@ -78,7 +81,10 @@ pub async fn sign_in_codex(
     }
     service.refresh_shared_usage().await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
-    Ok(Some(get_bootstrap_state(app, service, settings)))
+    Ok(Some(BootstrapState {
+        account_warning: warning,
+        ..get_bootstrap_state(app, service, settings)
+    }))
 }
 
 #[tauri::command]
@@ -147,9 +153,12 @@ pub async fn remove_codex_profile(
         service.change_profile(&provider_id, &identity, None)?;
         previous
     };
-    if let Some(path) = previous {
-        browser::disconnect(&path).await;
-    }
+    let warning = match previous {
+        Some(path) if !browser::disconnect(&path).await => {
+            Some("Account removed. Codex could not confirm sign-out and cleanup on this device.")
+        }
+        _ => None,
+    };
     if service
         .state()
         .providers
@@ -166,5 +175,8 @@ pub async fn remove_codex_profile(
         service.refresh_family_history("codex").await;
     }
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
-    Ok(get_bootstrap_state(app, service, settings))
+    Ok(BootstrapState {
+        account_warning: warning,
+        ..get_bootstrap_state(app, service, settings)
+    })
 }

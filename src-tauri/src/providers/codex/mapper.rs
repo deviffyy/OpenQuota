@@ -392,15 +392,19 @@ fn credits_metric(remaining: f64) -> ValueMetric {
 }
 
 fn read_credits_remaining(response: &UsageResponse) -> Option<f64> {
-    if let Some(credits) = response.body.get("credits") {
-        if let Some(balance) = number(credits.get("balance")) {
-            return Some(balance);
-        }
-        if credits.get("has_credits").and_then(Value::as_bool) == Some(false) {
-            return Some(0.0);
-        }
+    let credits = &response.body["credits"];
+    let enabled = credits["has_credits"].as_bool().or_else(|| {
+        response
+            .headers
+            .get("x-codex-credits-has-credits")?
+            .trim()
+            .parse()
+            .ok()
+    });
+    if enabled == Some(false) {
+        return None;
     }
-    header_number(response, "x-codex-credits-balance")
+    number(credits.get("balance")).or_else(|| header_number(response, "x-codex-credits-balance"))
 }
 
 fn parse_expiry(value: Option<&Value>) -> Option<DateTime<Utc>> {
@@ -762,12 +766,36 @@ mod tests {
         assert_eq!(value_metric(&mapped, "credits").values[1].number, 12.0);
 
         let mapped = map_usage(
-            &response(json!({"credits": {"has_credits": false}})),
+            &response(json!({"credits": {"has_credits": true, "balance": 0}})),
             None,
             Utc::now(),
         )
         .unwrap();
         assert_eq!(value_metric(&mapped, "credits").values[1].number, 0.0);
+    }
+
+    #[test]
+    fn disabled_credits_hide_even_a_previously_reported_balance() {
+        for body in [
+            json!({"has_credits": false}),
+            json!({"has_credits": false, "balance": 42}),
+        ] {
+            let usage = response(json!({"credits": body}));
+            assert!(map_usage(&usage, None, Utc::now())
+                .unwrap()
+                .value_metrics
+                .is_empty());
+        }
+        let mut usage = response(json!({}));
+        usage
+            .headers
+            .insert("x-codex-credits-has-credits".into(), "false".into());
+        usage
+            .headers
+            .insert("x-codex-credits-balance".into(), "31".into());
+        assert!(super::read_credits_remaining(&usage).is_none());
+        usage.body = json!({"credits":{"has_credits": true}});
+        assert_eq!(super::read_credits_remaining(&usage), Some(31.0));
     }
 
     #[test]

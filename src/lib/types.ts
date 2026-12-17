@@ -145,6 +145,7 @@ export interface MetricDefinition {
   id: string;
   label: string;
   source: MetricSource;
+  hideWhenMissing?: boolean;
   pinnable: boolean;
   defaultEnabled: boolean;
   defaultSection: MetricSection;
@@ -268,6 +269,7 @@ export interface SettingsViewState {
 }
 
 export interface BootstrapState {
+  accountWarning?: string;
   usage: UsageViewState;
   settings: SettingsViewState;
   catalog: ProviderCatalog;

@@ -287,26 +287,29 @@ impl ProviderService {
                 .remove(family);
             return;
         }
-        let Ok(Some(history)) =
-            tauri::async_runtime::spawn_blocking(move || runtime.shared_history(&enabled)).await
-        else {
-            return;
-        };
+        let history =
+            tauri::async_runtime::spawn_blocking(move || runtime.shared_history(&enabled))
+                .await
+                .ok()
+                .flatten();
         if catalog
             .catalog()
             .profile_provider_ids
             .iter()
             .any(|id| provider_family(id) == family)
         {
-            self.shared_usage
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(family.to_owned(), history);
+            let mut shared = self.shared_usage.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(history) = history {
+                shared.insert(family.to_owned(), history);
+            } else {
+                // A previous scan may include a folder that is no longer enabled.
+                shared.remove(family);
+            }
         } else {
             // Removing the final profile restores local metrics without an extra quota request.
             self.update_state(family, |state| {
                 if let Some(snapshot) = &mut state.snapshot {
-                    snapshot.usage = history;
+                    snapshot.usage = history.unwrap_or_default();
                 }
             });
         }

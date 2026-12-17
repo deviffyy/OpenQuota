@@ -344,6 +344,8 @@ pub struct MetricDefinition {
     pub id: String,
     pub label: String,
     pub source: MetricSource,
+    #[serde(default)]
+    pub hide_when_missing: bool,
     pub pinnable: bool,
     pub default_enabled: bool,
     pub default_section: MetricSection,
@@ -352,6 +354,11 @@ pub struct MetricDefinition {
 }
 
 impl MetricDefinition {
+    pub fn hide_when_missing(mut self) -> Self {
+        self.hide_when_missing = true;
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: impl Into<String>,
@@ -368,6 +375,7 @@ impl MetricDefinition {
             id: id.into(),
             label: label.into(),
             source,
+            hide_when_missing: false,
             pinnable,
             default_enabled,
             default_section,

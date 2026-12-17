@@ -8,11 +8,40 @@ describe('provider catalog index', () => {
     const email = 'work@example.invalid';
     const main = providerCatalog.providers.find((p) => p.id === 'codex')!;
     const catalog = new ProviderCatalogIndex({
-      providers: [main, { ...main, id, displayName: 'Codex Account', metrics: [] }],
+      providers: [
+        main,
+        {
+          ...main,
+          id,
+          displayName: 'Codex Account',
+          metrics: main.metrics.map((metric) => ({
+            ...metric,
+            id: metric.id.replace('codex.', `${id}.`),
+          })),
+        },
+      ],
       profileProviderIds: [id],
       apiKeyProviderIds: [],
     });
     const work = { ...codexState, accountLabel: email };
+
+    it('hides missing credits for Codex accounts but keeps a measured zero', () => {
+      const snapshot = { ...work.snapshot!, providerId: id, valueMetrics: [] };
+      expect(catalog.showsAccountMetric(`${id}.credits`, snapshot)).toBe(false);
+      expect(
+        catalog.showsAccountMetric(`${id}.credits`, {
+          ...snapshot,
+          valueMetrics: [
+            {
+              id: 'credits',
+              label: 'Extra Usage',
+              values: [{ number: 0, kind: 'dollars', label: null, estimated: true }],
+              expiriesAt: [],
+            },
+          ],
+        }),
+      ).toBe(true);
+    });
 
     it('keeps detected emails out of exports, totals and single-account titles', () => {
       const view = { providers: { codex: codexState, [id]: work } };

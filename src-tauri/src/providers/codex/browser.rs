@@ -186,14 +186,13 @@ impl Server {
             loop {
                 let mut response = self.next().await?;
                 if response["id"] == self.id && response.get("method").is_none() {
-                    if response["error"]["code"] == -32601 {
-                        return Err(CodexError::CliUnavailable);
+                    if let Some(error) = response.get("error") {
+                        return Err(rpc_error(error));
                     }
-                    // Never forward raw RPC errors, URLs or account metadata.
                     return response
                         .get_mut("result")
                         .map(Value::take)
-                        .ok_or(CodexError::ConnectionFailed);
+                        .ok_or(CodexError::InvalidResponse);
                 }
             }
         })
@@ -208,8 +207,7 @@ impl Server {
     ) -> Result<bool, CodexError> {
         let result = self
             .call("account/login/start", json!({"type":"chatgpt"}))
-            .await
-            .map_err(|_| CodexError::SignInFailed)?;
+            .await?;
         let id = result["loginId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -262,6 +260,24 @@ impl Server {
         {
             let _ = self.child.kill().await;
         }
+    }
+}
+
+// Only interpret structured errors. CLI messages can contain URLs and account metadata.
+fn rpc_error(error: &Value) -> CodexError {
+    let data = &error["data"];
+    let info = &data["codexErrorInfo"];
+    let status = data["httpStatusCode"]
+        .as_u64()
+        .or_else(|| info["httpConnectionFailed"]["httpStatusCode"].as_u64());
+    match (error["code"].as_i64(), status) {
+        (Some(-32601 | -32602), _) => CodexError::CliUnavailable,
+        (_, Some(401)) => CodexError::SessionExpired,
+        (Some(-32001), _) | (_, Some(429)) => CodexError::Busy,
+        (_, Some(403)) => CodexError::AccessDenied,
+        (_, Some(500..=599)) => CodexError::ConnectionFailed,
+        _ if info == "unauthorized" => CodexError::SessionExpired,
+        _ => CodexError::CliRequestFailed,
     }
 }
 
@@ -393,9 +409,9 @@ pub(super) async fn refresh(home: &Path, expected: &str) -> Result<Reading, Code
     Ok(reading)
 }
 
-pub(crate) async fn disconnect(home: &Path) {
+pub(crate) async fn disconnect(home: &Path) -> bool {
     if !private_home(home) {
-        return;
+        return false;
     }
     let logout = async {
         let mut server = Server::start(home).await.ok()?;
@@ -403,23 +419,52 @@ pub(crate) async fn disconnect(home: &Path) {
         server.stop().await;
         result.ok()
     };
-    if !matches!(timeout(Duration::from_secs(6), logout).await, Ok(Some(_))) {
+    let signed_out = matches!(timeout(Duration::from_secs(6), logout).await, Ok(Some(_)));
+    if !signed_out {
         crate::app_warn!(
             "auth:codex",
             "Could not confirm sign-out for a disconnected profile"
         );
     }
-    if private_home(home) && fs::remove_dir_all(home).is_err() {
+    if !private_home(home) || fs::remove_dir_all(home).is_err() {
         crate::app_warn!(
             "auth:codex",
             "Could not remove a disconnected profile directory"
         );
+        return false;
     }
+    signed_out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpc_errors_use_structured_details_only() {
+        assert!(matches!(
+            rpc_error(&json!({"code":-32601})),
+            CodexError::CliUnavailable
+        ));
+        assert!(matches!(
+            rpc_error(&json!({"code":-32001})),
+            CodexError::Busy
+        ));
+        assert!(matches!(
+            rpc_error(
+                &json!({"data":{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":429}}}})
+            ),
+            CodexError::Busy
+        ));
+        assert!(matches!(
+            rpc_error(&json!({"data":{"httpStatusCode":401}})),
+            CodexError::SessionExpired
+        ));
+        assert!(matches!(
+            rpc_error(&json!({"message":"401 private@example.invalid"})),
+            CodexError::CliRequestFailed
+        ));
+    }
 
     #[test]
     fn login_accepts_only_trusted_urls_and_matching_completions() {

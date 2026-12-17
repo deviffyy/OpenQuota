@@ -97,7 +97,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "E",
                 None,
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::value(
                 "codex.rateLimitResets",
                 "Rate Limit Resets",
@@ -137,6 +138,12 @@ pub(crate) fn definition() -> ProviderDefinition {
 pub enum CodexError {
     #[error("Install or update the Codex CLI to sign in with ChatGPT.")]
     CliUnavailable,
+    #[error("Codex could not complete this request. Retry or update the Codex CLI.")]
+    CliRequestFailed,
+    #[error("Codex is busy. Wait a bit before retrying.")]
+    Busy,
+    #[error("Access denied. Check your Codex workspace permissions.")]
+    AccessDenied,
     #[error("Codex sign-in failed. Check your system keyring and try again.")]
     SignInFailed,
     #[error("Sign-in timed out. Try again.")]
@@ -365,11 +372,13 @@ fn provider_error(error: CodexError) -> crate::providers::ProviderError {
         | CodexError::AccountChanged
         | CodexError::ProfileChanged
         | CodexError::AlreadyLinked => Kind::Authentication,
-        CodexError::ApiKeyOnly => Kind::Permission,
-        CodexError::RequestFailed(429) => Kind::RateLimited,
+        CodexError::ApiKeyOnly | CodexError::AccessDenied => Kind::Permission,
+        CodexError::RequestFailed(429) | CodexError::Busy => Kind::RateLimited,
         CodexError::RequestFailed(_) | CodexError::ConnectionFailed => Kind::Network,
         CodexError::InvalidResponse => Kind::InvalidResponse,
-        CodexError::CliUnavailable | CodexError::LocalUsage => Kind::LocalData,
+        CodexError::CliUnavailable | CodexError::CliRequestFailed | CodexError::LocalUsage => {
+            Kind::LocalData
+        }
         CodexError::Storage => Kind::Storage,
     };
     match error {

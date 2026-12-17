@@ -115,6 +115,24 @@ describe('OpenQuota dashboard', () => {
   });
   afterEach(cleanup);
 
+  it('omits the covered CLI card from the share menu', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    mockInvoke((command, args) => {
+      if (command === 'get_usage_state')
+        return Promise.resolve({
+          ...liveState,
+          providers: {
+            ...liveState.providers,
+            codex: { ...codexState, covered: true, snapshot: null },
+          },
+        });
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    expect(screen.queryByText('Share Screenshot')).not.toBeInTheDocument();
+  });
+
   it.each(['browser', 'folder'])(
     'adds and removes a Codex card via %s without restarting the panel',
     async (source) => {
@@ -159,6 +177,7 @@ describe('OpenQuota dashboard', () => {
           });
         if (command === 'remove_codex_profile')
           return Promise.resolve({
+            accountWarning: source === 'browser' ? 'Could not confirm sign-out.' : undefined,
             settings: {
               ...settingsState,
               settingsRevision: saved.settingsRevision + 1,
@@ -219,6 +238,8 @@ describe('OpenQuota dashboard', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
       await waitFor(() => expect(screen.getByRole('heading', { name: 'Accounts' })).toBeVisible());
       expect(mocks.invoke).toHaveBeenCalledWith('remove_codex_profile', { providerId: id });
+      if (source === 'browser')
+        expect(screen.getByText('Could not confirm sign-out.')).toBeVisible();
       expect(screen.queryByText(label)).not.toBeInTheDocument();
       await back();
       expect(screen.getByText('Plus')).toBeVisible();

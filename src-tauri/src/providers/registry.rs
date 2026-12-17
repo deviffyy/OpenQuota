@@ -73,6 +73,21 @@ impl ProviderRegistry {
             runtimes.insert(definition.id.clone(), provider);
             definitions.push(definition);
         }
+        // Keep the tray, notifications and exports distinct without using login emails.
+        let mut families = BTreeMap::<_, Vec<_>>::new();
+        for id in &profile_provider_ids {
+            families
+                .entry(super::provider_family(id))
+                .or_default()
+                .push(definition_indices[id]);
+        }
+        for indices in families.values().filter(|ids| ids.len() > 1) {
+            for (index, &slot) in indices.iter().enumerate() {
+                definitions[slot]
+                    .display_name
+                    .push_str(&format!(" {}", index + 1));
+            }
+        }
         if !definitions
             .iter()
             .any(|definition| definition.fallback_enabled)
