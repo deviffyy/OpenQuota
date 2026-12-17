@@ -132,6 +132,38 @@ fn opens_an_existing_database_read_only_without_creating_or_mutating_it() {
 }
 
 #[test]
+fn saved_api_key_readings_use_only_the_matching_profile_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let storage = Storage::open(&path).unwrap();
+    let now = Utc::now();
+    for family in ["kimi", "minimax", "zai", "openrouter"] {
+        let id = format!("{family}@12345678");
+        storage
+            .save_settings(&crate::models::AppSettings {
+                providers: vec![layout(&id)],
+                ..Default::default()
+            })
+            .unwrap();
+        storage
+            .save_provider_account_record(family, "current", &id, r#"{"savedKey":true}"#)
+            .unwrap();
+        let request = parse(&["usage", family, "--json"]).unwrap();
+        for identity in ["old", "current"] {
+            storage
+                .save_snapshot_for_identity(&reading(&id, now), Some(identity))
+                .unwrap();
+            let report = read(&path, &request, now).unwrap();
+            assert_eq!(report.accounts.len(), 1);
+            assert_eq!(
+                report.accounts[0].refreshed_at.is_some(),
+                identity == "current"
+            );
+        }
+    }
+}
+
+#[test]
 fn saved_accounts_obey_bindings_enabled_order_and_provider_filters() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.db");

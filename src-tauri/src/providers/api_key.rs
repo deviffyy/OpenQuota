@@ -40,19 +40,21 @@ impl SecretString {
     }
 }
 
+pub trait KeySource {
+    fn load_key(&self) -> Result<SecretString, ProviderError>;
+    fn fetch_usage(&self, key: &str) -> Result<ProviderSnapshot, ProviderError>;
+}
+
 /// Read the effective key again after I/O. A config file or keyring change
 /// can race a refresh even when no settings command is running.
 pub(super) fn refresh(
-    load: impl Fn() -> Result<Option<SecretString>, ProviderError>,
-    missing: impl Into<ProviderError>,
-    fetch: impl FnOnce(&str) -> Result<ProviderSnapshot, ProviderError>,
+    load: impl Fn() -> Result<SecretString, ProviderError>,
+    fetch: impl FnOnce(&SecretString) -> Result<ProviderSnapshot, ProviderError>,
 ) -> Result<ProviderRefresh, ProviderError> {
-    let key = load()
-        .map_err(ProviderError::without_snapshot)?
-        .ok_or_else(|| missing.into().without_snapshot())?;
-    let result = fetch(key.as_str());
+    let key = load().map_err(ProviderError::without_snapshot)?;
+    let result = fetch(&key);
     let current = load().map_err(ProviderError::without_snapshot)?;
-    if current.as_ref().map(SecretString::as_str) != Some(key.as_str()) {
+    if current.as_str() != key.as_str() {
         return Err(ProviderError::new(
             ProviderErrorKind::Authentication,
             "The API key changed. Refresh to read usage for the new key.",
@@ -375,10 +377,13 @@ mod tests {
         for remove in [false, true] {
             store.save("before").unwrap();
             let error = super::refresh(
-                || Ok(store.load().unwrap()),
-                ProviderError::new(ProviderErrorKind::Authentication, "Missing"),
+                || {
+                    store.load().unwrap().ok_or_else(|| {
+                        ProviderError::new(ProviderErrorKind::Authentication, "Missing")
+                    })
+                },
                 |key| {
-                    assert_eq!(key, "before");
+                    assert_eq!(key.as_str(), "before");
                     if remove {
                         store.delete().unwrap();
                     } else {

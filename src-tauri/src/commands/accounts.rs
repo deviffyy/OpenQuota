@@ -5,8 +5,10 @@ use tauri_plugin_opener::OpenerExt;
 use crate::{
     commands::bootstrap::{get_bootstrap_state, BootstrapState},
     providers::{
+        api_key::ApiKeyStore,
         codex::{browser, profiles::CodexProfiles},
         is_account_provider_id,
+        key_profiles::KeyProfile,
         opencode::{login, workspaces::Workspace},
         provider_family, ProviderRefresh,
     },
@@ -120,7 +122,7 @@ pub async fn add_opencode_workspace(
         .await
         .map_err(|_| "Could not save the workspace.")??;
     }
-    refresh_covered_opencode(&service, &settings).await;
+    refresh_covered_default(&service, &settings, "opencode").await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(Some(get_bootstrap_state(app.clone(), service, settings)))
 }
@@ -139,48 +141,131 @@ impl WorkspaceLogin {
     }
 }
 
-async fn refresh_covered_opencode(service: &Arc<ProviderService>, settings: &SettingsService) {
+async fn refresh_covered_default(
+    service: &Arc<ProviderService>,
+    settings: &SettingsService,
+    family: &str,
+) {
     if service
         .state()
         .providers
-        .get("opencode")
+        .get(family)
         .is_some_and(|s| s.covered)
         && settings
             .enabled_provider_ids()
             .iter()
-            .any(|id| id == "opencode")
+            .any(|id| id == family)
     {
-        service.refresh("opencode", true).await;
+        service.refresh(family, true).await;
     }
 }
 
 #[tauri::command]
-pub async fn remove_opencode_workspace(
+pub async fn save_key_profile(
+    app: AppHandle,
+    storage: State<'_, Arc<Storage>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    family: String,
+    provider_id: Option<String>,
+    key: String,
+) -> Result<BootstrapState, String> {
+    let key = zeroize::Zeroizing::new(key);
+    let registry = settings.registry();
+    let primary = registry
+        .runtime(&family)
+        .filter(|p| p.key_source().is_some())
+        .ok_or("Unknown API key provider.")?;
+    let previous = provider_id
+        .as_deref()
+        .map(|id| {
+            registry
+                .runtime(id)
+                .filter(|p| p.is_key_profile() && provider_family(id) == family)
+                .ok_or("Unknown account.")
+        })
+        .transpose()?;
+    // Keep the network request outside both mutation locks.
+    let db = storage.inner().clone();
+    let (profile, reading, primary, key) = tauri::async_runtime::spawn_blocking(move || {
+        let profile = Arc::new(KeyProfile::prepare(
+            &db,
+            primary.clone(),
+            key.trim(),
+            provider_id.as_deref(),
+        )?);
+        let reading = profile.verify(key.trim())?;
+        Ok::<_, String>((profile, reading, primary, key))
+    })
+    .await
+    .map_err(|_| "Could not verify the API key.")??;
+    {
+        let _credential = settings.lock_credential_mutation().await;
+        let _guard = settings.lock_command_mutation().await;
+        match (&previous, registry.runtime(&profile.id)) {
+            (None, None) => {}
+            (Some(old), Some(current)) if Arc::ptr_eq(old, &current) => {}
+            _ => return Err("Account changed. Try again.".into()),
+        }
+        let db = storage.inner().clone();
+        let service = service.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let target = previous.as_ref().map(|_| profile.id.as_str());
+            if KeyProfile::prepare(&db, primary, key.trim(), target)?.id != profile.id {
+                return Err("Account changed. Try again.".into());
+            }
+            let source = match &previous {
+                Some(old) => {
+                    ProfileSource::ReplaceKey(old.account_identity().ok_or("Unknown account.")?)
+                }
+                None => ProfileSource::SavedKey,
+            };
+            profile.change_key(key.trim(), || {
+                service.change_profile(
+                    &profile.id,
+                    &profile.identity,
+                    Some((profile.clone(), source, reading)),
+                )
+            })
+        })
+        .await
+        .map_err(|_| "Could not save the API key.")??;
+    }
+    refresh_covered_default(&service, &settings, &family).await;
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(get_bootstrap_state(app, service, settings))
+}
+
+#[tauri::command]
+pub async fn remove_key_profile(
     app: AppHandle,
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
     provider_id: String,
 ) -> Result<BootstrapState, String> {
+    let family = provider_family(&provider_id).to_owned();
     {
+        let _credential = settings.lock_credential_mutation().await;
         let _guard = settings.lock_command_mutation().await;
-        if !settings.catalog().key_profile_ids.contains(&provider_id)
-            || provider_family(&provider_id) != "opencode"
-        {
-            return Err("Unknown OpenCode workspace.".into());
+        if !settings.catalog().key_profile_ids.contains(&provider_id) {
+            return Err("Unknown account.".into());
         }
         let identity = settings
             .active_account_identity(&provider_id)
-            .ok_or("Unknown workspace.")?;
+            .ok_or("Unknown account.")?;
         let service = service.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            Workspace::change_key(&provider_id, None, || {
-                service.change_profile(&provider_id, &identity, None)
-            })
+            let commit = || service.change_profile(&provider_id, &identity, None);
+            if provider_family(&provider_id) == "opencode" {
+                Workspace::change_key(&provider_id, None, commit)
+            } else {
+                ApiKeyStore::new_with_sources(&provider_id, &[], &[]).change_with(None, commit)
+            }
         })
         .await
-        .map_err(|_| "Could not remove the workspace.")??;
+        .map_err(|_| "Could not remove the account.")??;
     }
-    refresh_covered_opencode(&service, &settings).await;
+    refresh_covered_default(&service, &settings, &family).await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(get_bootstrap_state(app, service, settings))
 }

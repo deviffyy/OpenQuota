@@ -95,13 +95,18 @@ impl ProviderRegistry {
         }
         let mut account_aliases = BTreeMap::new();
         for (family, indices) in families {
+            let kind = if api_key_provider_ids.contains(&family) {
+                "Key"
+            } else {
+                "Account"
+            };
             let prefix = definition_indices
                 .get(&family)
                 .map(|&slot| format!("{} ", definitions[slot].display_name))
                 .unwrap_or_default();
             for (index, &slot) in indices.iter().enumerate() {
                 let definition = &mut definitions[slot];
-                let alias = format!("{prefix}Account {}", index + 1);
+                let alias = format!("{prefix}{kind} {}", index + 1);
                 if indices.len() > 1 && profile_provider_ids.contains(&definition.id) {
                     definition.display_name.clone_from(&alias);
                 }

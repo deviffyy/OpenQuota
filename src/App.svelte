@@ -10,7 +10,7 @@
     removeClaudeProfile,
     saveOpenCodeWorkspace,
     signInOpenCode,
-    removeOpenCodeWorkspace,
+    removeKeyProfile,
     cancelAccountSignIn,
     signInCodex,
     onAccountDeviceCode,
@@ -238,7 +238,7 @@
       let state;
       if (action === 'remove' && id) {
         if (catalog.isLocalProfile(id)) state = await removeClaudeProfile(id);
-        else if (catalog.isKeyProfile(id)) state = await removeOpenCodeWorkspace(id);
+        else if (catalog.isKeyProfile(id)) state = await removeKeyProfile(id);
         else state = await removeCodexProfile(id);
       } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id);
       else if (action === 'console') state = await signInOpenCode(id);

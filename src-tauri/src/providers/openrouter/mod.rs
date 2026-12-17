@@ -167,8 +167,16 @@ impl OpenRouterProvider {
             client: Arc::new(client),
         }
     }
+}
+impl super::api_key::KeySource for OpenRouterProvider {
+    fn load_key(&self) -> Result<super::api_key::SecretString, ProviderError> {
+        self.auth
+            .load()
+            .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage))?
+            .ok_or_else(|| OpenRouterError::MissingKey.into())
+    }
 
-    fn refresh_snapshot(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
+    fn fetch_usage(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
         let (credits, key) = std::thread::scope(|scope| {
             let credits = scope.spawn(|| self.client.fetch_credits(api_key));
             let key = scope.spawn(|| self.client.fetch_key(api_key));
@@ -237,16 +245,8 @@ impl UsageProvider for OpenRouterProvider {
         super::CacheIdentity::Unavailable
     }
 
-    fn refresh_for_service(&self) -> Result<super::ProviderRefresh, ProviderError> {
-        super::api_key::refresh(
-            || {
-                self.auth
-                    .load()
-                    .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage))
-            },
-            OpenRouterError::MissingKey,
-            |key| self.refresh_snapshot(key),
-        )
+    fn key_source(&self) -> Option<&dyn super::api_key::KeySource> {
+        Some(self)
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {
@@ -255,10 +255,6 @@ impl UsageProvider for OpenRouterProvider {
                 .status()
                 .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage)),
         )
-    }
-
-    fn supports_api_key_configuration(&self) -> bool {
-        true
     }
 
     fn save_api_key(&self, value: &str) -> Result<(), ProviderError> {

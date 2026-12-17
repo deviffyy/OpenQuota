@@ -126,8 +126,16 @@ impl MiniMaxProvider {
             client: Arc::new(client),
         }
     }
+}
+impl super::api_key::KeySource for MiniMaxProvider {
+    fn load_key(&self) -> Result<super::api_key::SecretString, ProviderError> {
+        self.auth
+            .load()
+            .map_err(ProviderError::from)?
+            .ok_or_else(|| MiniMaxError::MissingKey.into())
+    }
 
-    fn refresh_snapshot(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
+    fn fetch_usage(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
         let response = required_response(self.client.fetch(api_key))?;
         let mapped = map_usage(&response.body)?;
         Ok(ProviderSnapshot {
@@ -161,20 +169,12 @@ impl UsageProvider for MiniMaxProvider {
         super::CacheIdentity::Unavailable
     }
 
-    fn refresh_for_service(&self) -> Result<super::ProviderRefresh, ProviderError> {
-        super::api_key::refresh(
-            || self.auth.load().map_err(ProviderError::from),
-            MiniMaxError::MissingKey,
-            |key| self.refresh_snapshot(key),
-        )
+    fn key_source(&self) -> Option<&dyn super::api_key::KeySource> {
+        Some(self)
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {
         Some(self.auth.status().map_err(ProviderError::from))
-    }
-
-    fn supports_api_key_configuration(&self) -> bool {
-        true
     }
 
     fn save_api_key(&self, value: &str) -> Result<(), ProviderError> {

@@ -176,6 +176,12 @@ pub async fn save_provider_api_key(
         .runtime(&provider_id)
         .ok_or_else(|| "Unknown provider.".to_owned())?;
     let credential_guard = settings.lock_credential_mutation().await;
+    if registry.snapshot().has_profile(
+        &provider_id,
+        &crate::hashing::sha256_hex(api_key.trim().as_bytes()),
+    ) {
+        return Err("This API key is already linked in Accounts.".into());
+    }
     settings.record_provider_credential_mutation();
     let provider_for_save = provider_id.clone();
     let applied = tauri::async_runtime::spawn_blocking(move || {

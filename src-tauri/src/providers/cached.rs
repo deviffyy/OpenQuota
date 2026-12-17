@@ -40,15 +40,15 @@ pub(crate) fn read(
     now: DateTime<Utc>,
 ) -> Result<Readings, StorageError> {
     let automatic = layouts.iter().any(|layout| layout.id == family);
-    let keyed = |resolve: fn() -> Option<String>| {
-        scoped(
+    if let Some(resolve) = super::key_profiles::resolver(family) {
+        return scoped(
             storage,
             family,
             layouts,
             automatic.then(resolve).flatten(),
-            Vec::new(),
-        )
-    };
+            super::key_profiles::bindings(storage, family)?,
+        );
+    }
     match family {
         "claude" => Ok(Readings {
             snapshots: claude::cached_readings(storage, now)?
@@ -76,10 +76,6 @@ pub(crate) fn read(
                 .map(|(identity, id, _)| (id, identity))
                 .collect(),
         ),
-        "kimi" => keyed(kimi::current_identity),
-        "minimax" => keyed(minimax::current_identity),
-        "openrouter" => keyed(openrouter::current_identity),
-        "zai" => keyed(zai::current_identity),
         _ => {
             let mut readings = Readings::default();
             if automatic {

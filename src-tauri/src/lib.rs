@@ -420,6 +420,7 @@ pub fn run() {
                 Arc::new(KimiProvider::new()?) as Arc<dyn UsageProvider>,
                 Arc::new(MiniMaxProvider::new()?) as Arc<dyn UsageProvider>,
             ]);
+            providers::key_profiles::append_saved(&storage, &mut providers)?;
             let registry = Arc::new(ProviderRegistry::new(providers)?);
             let (settings_service, credential_detection_plan) =
                 SettingsService::new_deferred(storage.clone(), registry.clone())?;
@@ -524,7 +525,8 @@ pub fn run() {
             commands::accounts::claude_statusline_settings,
             commands::accounts::remove_claude_profile,
             commands::accounts::add_opencode_workspace,
-            commands::accounts::remove_opencode_workspace,
+            commands::accounts::save_key_profile,
+            commands::accounts::remove_key_profile,
             commands::accounts::sign_in_codex,
             commands::accounts::cancel_account_sign_in,
             commands::accounts::remove_codex_profile,

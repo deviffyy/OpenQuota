@@ -122,8 +122,16 @@ impl KimiProvider {
             client: Arc::new(client),
         }
     }
+}
+impl super::api_key::KeySource for KimiProvider {
+    fn load_key(&self) -> Result<super::api_key::SecretString, ProviderError> {
+        self.auth
+            .load()
+            .map_err(ProviderError::from)?
+            .ok_or_else(|| KimiError::MissingKey.into())
+    }
 
-    fn refresh_snapshot(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
+    fn fetch_usage(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
         let response = required_response(self.client.fetch(api_key))?;
         let mapped = map_usage(&response.body)?;
         Ok(ProviderSnapshot {
@@ -157,20 +165,12 @@ impl UsageProvider for KimiProvider {
         super::CacheIdentity::Unavailable
     }
 
-    fn refresh_for_service(&self) -> Result<super::ProviderRefresh, ProviderError> {
-        super::api_key::refresh(
-            || self.auth.load().map_err(ProviderError::from),
-            KimiError::MissingKey,
-            |key| self.refresh_snapshot(key),
-        )
+    fn key_source(&self) -> Option<&dyn super::api_key::KeySource> {
+        Some(self)
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {
         Some(self.auth.status().map_err(ProviderError::from))
-    }
-
-    fn supports_api_key_configuration(&self) -> bool {
-        true
     }
 
     fn save_api_key(&self, value: &str) -> Result<(), ProviderError> {
@@ -294,6 +294,146 @@ mod tests {
         }
         auth.delete().unwrap();
         assert!(read(200).err().unwrap().discards_snapshot());
+    }
+
+    #[test]
+    fn saved_key_lifecycle_keeps_the_automatic_card_and_keyring_separate() {
+        use crate::{
+            providers::{
+                key_profiles::{self, KeyProfile},
+                ProviderRegistry,
+            },
+            service::ProviderService,
+            settings::{ProfileSource, SettingsService},
+            storage::Storage,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Storage::open(&dir.path().join("test.db")).unwrap());
+        let auth = auth(Some("automatic-key"));
+        let primary = |status| {
+            Arc::new(KimiProvider::with_dependencies(
+                auth.clone(),
+                KimiClient::for_test(
+                    &test_http::serve_once(status, &[], QUOTA_BODY),
+                    Duration::from_secs(2),
+                ),
+            )) as Arc<dyn UsageProvider>
+        };
+        let base = primary(200);
+        let start = || {
+            let mut fallback = crate::providers::opencode::definition();
+            fallback.fallback_enabled = true;
+            let mut runtimes = ProviderRegistry::from_definitions(vec![fallback])
+                .unwrap()
+                .snapshot()
+                .runtimes();
+            runtimes.push(base.clone());
+            key_profiles::append_saved(&db, &mut runtimes).unwrap();
+            let registry = Arc::new(ProviderRegistry::new(runtimes).unwrap());
+            let (settings, _) =
+                SettingsService::new_deferred(db.clone(), registry.clone()).unwrap();
+            let settings = Arc::new(settings);
+            (
+                ProviderService::new_with_settings(registry, db.clone(), settings.clone()),
+                settings,
+            )
+        };
+        let vault = ApiKeyStore::in_memory();
+        let prepare = |primary, key: &str, replace: Option<&str>| {
+            KeyProfile::prepare(&db, primary, key, replace)
+                .map(|p| Arc::new(p.with_store(vault.clone())))
+        };
+        for invalid in ["", "two words", "automatic-key"] {
+            assert!(prepare(base.clone(), invalid, None).is_err());
+        }
+        let (service, settings) = start();
+        let service = Arc::new(service);
+        auth.save("work-key").unwrap();
+        let previous = tauri::async_runtime::block_on(service.refresh("kimi", true));
+        assert!(previous.snapshot.is_some());
+        auth.delete().unwrap();
+        let profile = prepare(primary(200), "work-key", None).unwrap();
+        let id = profile.id.as_str();
+        let reading = profile.verify("work-key").unwrap();
+        assert!(vault.load().unwrap().is_none());
+        profile
+            .change_key("work-key", || {
+                service.change_profile(
+                    id,
+                    &profile.identity,
+                    Some((profile.clone(), ProfileSource::SavedKey, reading)),
+                )
+            })
+            .unwrap();
+        assert!(settings.enabled_provider_ids().contains(&id.to_owned()));
+        assert!(service.state().providers["kimi"].covered);
+        assert!(prepare(base.clone(), "work-key", None).is_err());
+        assert!(
+            !format!("{:?}", db.load_provider_account_records("kimi").unwrap())
+                .contains("work-key")
+        );
+        assert_eq!(auth.load().unwrap().unwrap().as_str(), "automatic-key");
+        let (restored, settings) = start();
+        assert_eq!(
+            restored.state().providers[id]
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .quotas
+                .len(),
+            2
+        );
+        assert_eq!(
+            settings.active_account_identity(id).as_deref(),
+            Some(profile.identity.as_str())
+        );
+
+        // A later automatic switch must stop before the network request.
+        auth.save("work-key").unwrap();
+        let covered = base
+            .refresh_for_catalog(&settings.registry().snapshot())
+            .err()
+            .unwrap();
+        assert!(covered.covered && covered.discards_snapshot());
+        auth.delete().unwrap();
+        let failed = prepare(primary(401), "bad-key", Some(id)).unwrap();
+        assert!(failed.verify("bad-key").is_err());
+        assert_eq!(vault.load().unwrap().unwrap().as_str(), "work-key");
+
+        let replacement = prepare(primary(200), "new-key", Some(id)).unwrap();
+        assert_eq!(replacement.id, id);
+        assert!(replacement
+            .change_key("new-key", || Err("Write failed".into()))
+            .is_err());
+        assert_eq!(vault.load().unwrap().unwrap().as_str(), "work-key");
+        let next = replacement.verify("new-key").unwrap();
+        replacement
+            .change_key("new-key", || {
+                restored.change_profile(
+                    id,
+                    &replacement.identity,
+                    Some((
+                        replacement.clone(),
+                        ProfileSource::ReplaceKey(&profile.identity),
+                        next,
+                    )),
+                )
+            })
+            .unwrap();
+        assert!(profile.refresh().unwrap_err().discards_snapshot());
+        assert!(restored
+            .change_profile(id, &profile.identity, None)
+            .is_err());
+        assert_eq!(vault.load().unwrap().unwrap().as_str(), "new-key");
+        vault
+            .change_with(None, || {
+                restored.change_profile(id, &replacement.identity, None)
+            })
+            .unwrap();
+        assert!(vault.load().unwrap().is_none());
+        assert!(key_profiles::bindings(&db, "kimi").unwrap().is_empty());
+        assert!(!restored.state().providers.contains_key(id));
+        assert_eq!(prepare(base, "new-key", None).unwrap().id, id);
     }
 
     #[test]
