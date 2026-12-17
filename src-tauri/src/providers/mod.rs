@@ -100,6 +100,7 @@ pub struct ProviderError {
     message: String,
     discard_snapshot: bool,
     pub(crate) covered: bool,
+    pub(crate) attempted_identity: Option<String>,
 }
 
 impl ProviderError {
@@ -109,6 +110,7 @@ impl ProviderError {
             message: message.into(),
             discard_snapshot: false,
             covered: false,
+            attempted_identity: None,
         }
     }
 

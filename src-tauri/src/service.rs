@@ -94,33 +94,33 @@ impl ProviderService {
         let catalog = registry.snapshot();
         for definition in &catalog.catalog().providers {
             let id = definition.id.clone();
-            let mut state =
-                match storage.load_snapshot_for_identity(&id, catalog.cache_identity(&id)) {
-                    Ok(Some(snapshot)) => {
-                        crate::app_debug!("cache", "loaded cached snapshot for {id}");
-                        let recent_read = (Utc::now() - snapshot.refreshed_at)
-                            .to_std()
-                            .ok()
-                            .filter(|age| *age < REFRESH_INTERVAL)
-                            .and_then(|age| Instant::now().checked_sub(age));
-                        if let Some(last_read) = recent_read.filter(|_| {
-                            registry.runtime(&id).is_some_and(|provider| {
-                                provider.can_reuse_saved_snapshot(&snapshot)
-                            })
-                        }) {
-                            last_live_refresh.insert(id.clone(), last_read);
-                        }
-                        ProviderViewState::from_cache(snapshot)
+            let identity = catalog.cache_identity(&id);
+            let mut state = match storage.load_snapshot_for_identity(&id, identity) {
+                Ok(Some(snapshot)) => {
+                    crate::app_debug!("cache", "loaded cached snapshot for {id}");
+                    let recent_read = (Utc::now() - snapshot.refreshed_at)
+                        .to_std()
+                        .ok()
+                        .filter(|age| *age < REFRESH_INTERVAL)
+                        .and_then(|age| Instant::now().checked_sub(age));
+                    if let Some(last_read) = recent_read.filter(|_| {
+                        registry
+                            .runtime(&id)
+                            .is_some_and(|provider| provider.can_reuse_saved_snapshot(&snapshot))
+                    }) {
+                        last_live_refresh.insert(id.clone(), last_read);
                     }
-                    Ok(None) => ProviderViewState::default(),
-                    Err(error) => {
-                        crate::app_warn!(
-                            "cache",
-                            "cached snapshot for {id} could not be loaded: {error}"
-                        );
-                        ProviderViewState::default()
-                    }
-                };
+                    ProviderViewState::from_cache(snapshot, identity.resolved_value())
+                }
+                Ok(None) => ProviderViewState::default(),
+                Err(error) => {
+                    crate::app_warn!(
+                        "cache",
+                        "cached snapshot for {id} could not be loaded: {error}"
+                    );
+                    ProviderViewState::default()
+                }
+            };
             if catalog.covered_at_launch(&id) {
                 state = ProviderViewState {
                     covered: true,
@@ -799,7 +799,8 @@ impl ProviderService {
             Err(ProviderError::new(
                 ProviderErrorKind::Storage,
                 "The refreshed account state could not be saved.",
-            ))
+            )
+            .without_snapshot())
         } else {
             result
         };
@@ -984,14 +985,19 @@ fn merge_refresh_result(
                 && (!refresh.snapshot.quotas.is_empty()
                     || !refresh.snapshot.value_metrics.is_empty());
             state.snapshot = Some(refresh.snapshot);
+            state.snapshot_identity = refresh.cache_identity;
             state.account_label = refresh.account_label;
             state.source = refresh.source;
             state.error = None;
             state.error_kind = None;
         }
         Err(error) => {
-            if error.discards_snapshot() {
+            // Only keep a last-good reading if the failed request was for the same login.
+            let switched = error.attempted_identity.is_some()
+                && error.attempted_identity != state.snapshot_identity;
+            if error.discards_snapshot() || switched {
                 state.snapshot = None;
+                state.snapshot_identity = None;
                 state.account_label = None;
                 state.source = SnapshotSource::None;
                 state.stale = false;
@@ -1475,6 +1481,26 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(cached.plan.as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn failed_cli_switch_drops_the_previous_reading_but_same_account_retries_keep_it() {
+        let mut state = ProviderViewState::from_cache(test_snapshot("codex"), Some("member-key"));
+        state.account_label = Some("personal@example.invalid".into());
+        assert!(!serde_json::to_string(&state)
+            .unwrap()
+            .contains("member-key"));
+        let fail = |identity: &str| {
+            let mut error = ProviderError::new(ProviderErrorKind::Network, "Offline");
+            error.attempted_identity = Some(identity.to_owned());
+            Err(error)
+        };
+        merge_refresh_result(&mut state, fail("member-key"));
+        assert!(state.snapshot.is_some() && state.account_label.is_some());
+        merge_refresh_result(&mut state, fail("other-member"));
+        assert!(state.snapshot.is_none() && state.account_label.is_none());
+        assert!(state.snapshot_identity.is_none());
+        assert_eq!(state.error_kind, Some(ProviderErrorKind::Network));
     }
 
     #[test]
