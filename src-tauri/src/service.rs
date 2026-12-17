@@ -20,6 +20,8 @@ use crate::{
 // Cursor can make several bounded requests in sequence; allow its full healthy network budget
 // before quarantining the synchronous provider worker.
 const PROVIDER_REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
+// Each connected profile may start a separate CLI process or network request.
+const MAX_CONCURRENT_PROFILE_REFRESHES: usize = 4;
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +46,7 @@ pub struct ProviderService {
     shared_usage: RwLock<BTreeMap<String, UsageHistory>>,
     pub(crate) history_scan: tokio::sync::Mutex<()>,
     refresh_flights: Mutex<HashMap<String, Arc<RefreshFlight>>>,
+    profile_slots: Arc<tokio::sync::Semaphore>,
     last_live_refresh: Mutex<HashMap<String, Instant>>,
     last_failed_refresh: Mutex<HashMap<String, Instant>>,
     last_full_refresh_at: RwLock<Option<chrono::DateTime<Utc>>>,
@@ -135,6 +138,9 @@ impl ProviderService {
             shared_usage: RwLock::new(BTreeMap::new()),
             history_scan: tokio::sync::Mutex::new(()),
             refresh_flights: Mutex::new(refresh_flights),
+            profile_slots: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_PROFILE_REFRESHES,
+            )),
             last_live_refresh: Mutex::new(last_live_refresh),
             last_failed_refresh: Mutex::new(HashMap::new()),
             last_full_refresh_at: RwLock::new(None),
@@ -467,6 +473,24 @@ impl ProviderService {
                 .ok()
                 .and_then(|state| state.attempt_generation)
                 .unwrap_or_default();
+            // Wait outside the blocking pool, then recheck the flight in case the
+            // account was removed or reconnected while it was queued.
+            let slot = if provider.is_connected_profile() {
+                match tokio::time::timeout(
+                    self.refresh_timeout,
+                    self.profile_slots.clone().acquire_owned(),
+                )
+                .await
+                {
+                    Ok(Ok(permit)) => Ok(Some(permit)),
+                    _ => Err(ProviderError::new(
+                        ProviderErrorKind::Network,
+                        "Account refresh queue timed out.",
+                    )),
+                }
+            } else {
+                Ok(None)
+            };
             let started = Instant::now();
             let tag = format!("plugin:{provider_id}");
             crate::app_info!(&tag, "refresh start (force={force})");
@@ -490,8 +514,11 @@ impl ProviderService {
                 });
             }
             let worker_provider = provider.clone();
-            let mut worker =
-                tauri::async_runtime::spawn_blocking(move || worker_provider.refresh_for_service());
+            let mut worker = tauri::async_runtime::spawn_blocking(move || {
+                // A timed-out worker still occupies a slot until it actually exits.
+                let _slot = slot?;
+                worker_provider.refresh_for_service()
+            });
             let mut late_worker = None;
             let refresh_result = match tokio::time::timeout(self.refresh_timeout, &mut worker).await
             {
@@ -1331,6 +1358,15 @@ mod tests {
 
     #[test]
     fn removing_and_reconnecting_during_refresh_discards_the_old_result() {
+        check_reconnect_during_refresh(false);
+    }
+
+    #[test]
+    fn reconnecting_a_queued_profile_never_starts_the_old_worker() {
+        check_reconnect_during_refresh(true);
+    }
+
+    fn check_reconnect_during_refresh(queued: bool) {
         let directory = tempdir().unwrap();
         let storage = Arc::new(Storage::open(&directory.path().join("db")).unwrap());
         let main = Arc::new(AccountSwitchProvider {
@@ -1395,10 +1431,20 @@ mod tests {
         assert!(late_automatic.covered && late_automatic.snapshot.is_none());
         assert!(late_automatic.account_label.is_none());
         let previous = service.refresh_flights.lock().unwrap()[id].clone();
+        let slots = queued.then(|| {
+            service
+                .profile_slots
+                .try_acquire_many(super::MAX_CONCURRENT_PROFILE_REFRESHES as u32)
+                .unwrap()
+        });
         let worker = service.clone();
         let refresh = tauri::async_runtime::spawn(async move { worker.refresh(id, true).await });
         wait_until("refresh did not start", || {
-            calls.load(Ordering::SeqCst) == 1
+            if queued {
+                !refresh_runner_is_idle(&service, id)
+            } else {
+                calls.load(Ordering::SeqCst) == 1
+            }
         });
         service.change_profile(id, "work", None).unwrap();
         let settings = service.settings.as_ref().unwrap();
@@ -1411,10 +1457,16 @@ mod tests {
         );
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
+        if queued {
+            let primary = tauri::async_runtime::block_on(service.refresh("codex", true));
+            assert!(primary.snapshot.is_some());
+        }
+        drop(slots);
         tauri::async_runtime::block_on(refresh).unwrap();
         wait_until("old worker did not drain", || {
             Arc::strong_count(&previous) == 1
         });
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(!queued));
         let current = service.provider_state(id);
         assert_eq!(current.snapshot.unwrap().plan.as_deref(), Some("second"));
         assert!(!current.refreshing);
