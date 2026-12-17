@@ -545,6 +545,14 @@
 {#snippet accountCard(account: Account, grouped: boolean, groupId: string)}
   {@const { provider, state, snapshot, alwaysMetrics, demandMetrics, links } = account}
   {@const title = catalog.accountTitle(provider.id, viewState, settings.providerNames, grouped)}
+  {@const resetTarget =
+    state?.source === 'live' &&
+    !state.refreshing &&
+    !state.stale &&
+    !state.error &&
+    !catalog.isConnectedProfile(provider.id)
+      ? { providerId: provider.id, refreshedAt: snapshot.refreshedAt, name: title.name }
+      : undefined}
   {@const dragGroup = grouped ? `accounts:${groupId}` : 'dashboard-providers'}
   {@const dragId = grouped ? provider.id : groupId}
   <section
@@ -684,6 +692,7 @@
             ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
           >
           <MetricRenderer
+            {resetTarget}
             layout={metric}
             {snapshot}
             {settings}
@@ -742,6 +751,7 @@
                   ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
                 >
                 <MetricRenderer
+                  {resetTarget}
                   layout={metric}
                   {snapshot}
                   {settings}

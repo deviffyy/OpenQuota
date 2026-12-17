@@ -2,10 +2,51 @@ use std::{collections::HashMap, sync::Mutex};
 
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{auth::CodexAuthState, client::CodexClient};
+use crate::models::{ProviderViewState, SnapshotSource};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetRequest {
+    pub provider_id: String,
+    pub refreshed_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub redeem_request_id: String,
+}
+
+impl ResetRequest {
+    // Consent belongs to the exact live reading in the confirmation dialog.
+    // Account identity and the credit ID never come from the webview.
+    pub fn matches(&self, state: &ProviderViewState, identity: &str) -> bool {
+        if state.source != SnapshotSource::Live
+            || state.covered
+            || state.refreshing
+            || state.stale
+            || state.error.is_some()
+            || state.snapshot_identity.as_deref() != Some(identity)
+            || self.expires_at <= Utc::now()
+        {
+            return false;
+        }
+        state.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.provider_id == self.provider_id
+                && snapshot.refreshed_at == self.refreshed_at
+                && snapshot.value_metrics.iter().any(|metric| {
+                    metric.id == "rateLimitResets"
+                        && metric.values.first().is_some_and(|v| v.number >= 1.0)
+                        && metric
+                            .expiries_at
+                            .iter()
+                            .filter(|expiry| **expiry == self.expires_at)
+                            .count()
+                            == 1
+                })
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -17,13 +58,22 @@ pub enum ResetClaimOutcome {
 }
 
 pub struct CodexResetClaimService {
+    pub(crate) in_flight: tokio::sync::Mutex<()>,
     client: CodexClient,
-    matched_credit_ids: Mutex<HashMap<(String, String), String>>,
+    matched_credit_ids: Mutex<HashMap<String, MatchedCredit>>,
+}
+
+#[derive(Clone)]
+struct MatchedCredit {
+    identity: String,
+    expiry: DateTime<Utc>,
+    id: String,
 }
 
 impl CodexResetClaimService {
     pub fn new() -> Result<Self, super::CodexError> {
         Ok(Self {
+            in_flight: tokio::sync::Mutex::new(()),
             client: CodexClient::new()?,
             matched_credit_ids: Mutex::new(HashMap::new()),
         })
@@ -49,16 +99,18 @@ impl CodexResetClaimService {
 
         let candidates = candidates
             .into_iter()
-            .filter(|candidate| candidate.identity_key().as_deref() == Some(identity))
+            .filter(|candidate| candidate.profile_key().as_deref() == Some(identity))
             .collect::<Vec<_>>();
-        let cache_key = (identity.to_owned(), redeem_request_id.to_owned());
         let cached_credit_id = self
             .matched_credit_ids
             .lock()
             .ok()
-            .and_then(|cache| cache.get(&cache_key).cloned());
-        let (credit_id, preferred_index) = if let Some(credit_id) = cached_credit_id {
-            (credit_id, None)
+            .and_then(|cache| cache.get(redeem_request_id).cloned());
+        let (credit_id, preferred_index) = if let Some(cached) = cached_credit_id {
+            if cached.identity != identity || cached.expiry != expiry {
+                return ResetClaimOutcome::Failed;
+            }
+            (cached.id, None)
         } else {
             let mut matched = None;
             for (index, candidate) in candidates.iter().enumerate() {
@@ -99,7 +151,14 @@ impl CodexResetClaimService {
                 if cache.len() >= 256 {
                     cache.clear();
                 }
-                cache.insert(cache_key, credit_id.clone());
+                cache.insert(
+                    redeem_request_id.to_owned(),
+                    MatchedCredit {
+                        identity: identity.to_owned(),
+                        expiry,
+                        id: credit_id.clone(),
+                    },
+                );
             }
             (credit_id, Some(index))
         };
@@ -111,7 +170,7 @@ impl CodexResetClaimService {
             let candidate = &candidates[index];
             if !candidate
                 .reload()
-                .is_ok_and(|current| current.identity_key().as_deref() == Some(identity))
+                .is_ok_and(|current| current.profile_key().as_deref() == Some(identity))
             {
                 return ResetClaimOutcome::Failed;
             }
@@ -148,22 +207,34 @@ impl CodexResetClaimService {
 }
 
 fn credit_id_for_expiry(body: &Value, expiry: DateTime<Utc>) -> Option<String> {
-    body.get("credits")?.as_array()?.iter().find_map(|credit| {
-        if credit
-            .get("status")
-            .and_then(Value::as_str)
-            .is_some_and(|status| status != "available")
-        {
-            return None;
-        }
-        let candidate = parse_expiry(credit.get("expires_at")?)?;
-        (candidate
-            .signed_duration_since(expiry)
-            .num_milliseconds()
-            .abs()
-            < 1_000)
-            .then(|| credit.get("id")?.as_str().map(str::to_owned))?
-    })
+    let mut matches = body
+        .get("credits")?
+        .as_array()?
+        .iter()
+        .filter_map(|credit| {
+            if credit
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| status != "available")
+            {
+                return None;
+            }
+            let candidate = parse_expiry(credit.get("expires_at")?)?;
+            (candidate
+                .signed_duration_since(expiry)
+                .num_milliseconds()
+                .abs()
+                < 1_000)
+                .then(|| {
+                    credit
+                        .get("id")?
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())
+                        .map(str::to_owned)
+                })?
+        });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 fn parse_expiry(value: &Value) -> Option<DateTime<Utc>> {
@@ -195,6 +266,70 @@ mod tests {
     use serde_json::json;
 
     use super::{credit_id_for_expiry, outcome_from_consume, ResetClaimOutcome};
+
+    #[test]
+    fn confirmation_is_bound_to_a_live_member_and_the_exact_visible_credit() {
+        use crate::models::{ProviderSnapshot, ProviderViewState, SnapshotSource};
+        let now = Utc::now();
+        let expiry = now + chrono::Duration::hours(1);
+        let mut request = super::ResetRequest {
+            provider_id: "codex".into(),
+            refreshed_at: now,
+            expires_at: expiry,
+            redeem_request_id: "request".into(),
+        };
+        let mut state=ProviderViewState{
+            source:SnapshotSource::Live,
+            snapshot_identity:Some("member-a".into()),
+            snapshot:Some(ProviderSnapshot{
+                provider_id:"codex".into(),plan:None,quotas:vec![],status_metrics:vec![],notices:vec![],
+                value_metrics:vec![serde_json::from_value(json!({
+                    "id":"rateLimitResets","label":"Rate Limit Resets","values":[{"number":1,"kind":"count"}],"expiriesAt":[expiry]
+                })).unwrap()],
+                usage:Default::default(),warnings:vec![],refreshed_at:now
+            }),
+            ..Default::default()
+        };
+        assert!(request.matches(&state, "member-a"));
+        assert!(!request.matches(&state, "member-b"));
+        request.refreshed_at -= chrono::Duration::seconds(1);
+        assert!(!request.matches(&state, "member-a"));
+        request.refreshed_at = now;
+        request.provider_id = "codex@11112222".into();
+        assert!(!request.matches(&state, "member-a"));
+        request.provider_id = "codex".into();
+        for change in [
+            (|s: &mut ProviderViewState| s.covered = true) as fn(&mut ProviderViewState),
+            |s| s.source = SnapshotSource::Cache,
+            |s| s.stale = true,
+            |s| s.refreshing = true,
+            |s| s.error = Some("429".into()),
+            |s| s.snapshot_identity = None,
+            |s| s.snapshot = None,
+            |s| s.snapshot.as_mut().unwrap().value_metrics.clear(),
+        ] {
+            let mut invalid = state.clone();
+            change(&mut invalid);
+            assert!(!request.matches(&invalid, "member-a"));
+        }
+        state.snapshot.as_mut().unwrap().value_metrics[0]
+            .expiries_at
+            .push(expiry);
+        assert!(!request.matches(&state, "member-a"));
+        request.expires_at = now;
+        state.snapshot.as_mut().unwrap().value_metrics[0].expiries_at = vec![now];
+        assert!(!request.matches(&state, "member-a"));
+    }
+
+    #[test]
+    fn ambiguous_expiries_cannot_select_an_arbitrary_credit() {
+        let expiry = Utc::now();
+        let body = json!({"credits":[
+            {"id":"one","expires_at":expiry.timestamp()},
+            {"id":"two","expires_at":expiry.timestamp()}
+        ]});
+        assert!(credit_id_for_expiry(&body, expiry).is_none());
+    }
 
     #[test]
     fn matches_only_an_available_credit_at_the_selected_expiry() {

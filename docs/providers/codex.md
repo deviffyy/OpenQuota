@@ -66,6 +66,11 @@ reference locally and keeps login tokens out of its database. If your
 CLI switches to the same account, the connected card keeps its name and pins and appears only once.
 Reset credits on connected cards are read-only.
 
+On the automatically detected card, open **Rate Limit Resets**, choose a credit and check the
+account before selecting **Use reset**. This spends one reset credit and cannot be undone.
+OpenQuota requires a live reading and a verified member and workspace. Refresh if the reading
+is stale. A change of account or a new reading cancels an open confirmation.
+
 With multiple accounts, one Codex card lists each account's limits and credits separately. Drag the
 heading to move the whole card or an account name to change the order inside it.
 

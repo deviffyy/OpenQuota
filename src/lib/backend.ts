@@ -6,6 +6,7 @@ import type {
   BootstrapState,
   ProviderApiKeyState,
   ResetClaimOutcome,
+  ResetTarget,
   SettingsViewState,
   UpdateProgress,
   UpdateStatus,
@@ -80,8 +81,14 @@ export function refreshProviderUsage(providerId: string) {
   return invoke<UsageViewState>('refresh_provider_usage', { providerId });
 }
 
-export function claimCodexResetCredit(expiresAt: string, redeemRequestId: string) {
-  return invoke<ResetClaimOutcome>('claim_codex_reset_credit', { expiresAt, redeemRequestId });
+export function claimCodexResetCredit(
+  { providerId, refreshedAt }: ResetTarget,
+  expiresAt: string,
+  redeemRequestId: string,
+) {
+  return invoke<ResetClaimOutcome>('claim_codex_reset_credit', {
+    request: { providerId, refreshedAt, expiresAt, redeemRequestId },
+  });
 }
 
 export function openProviderLink(providerId: string, linkIndex: number) {
