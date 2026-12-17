@@ -870,6 +870,7 @@ fn normalize_with_persisted_accounts(
     if let Some(limits) = &mut settings.quota_thresholds {
         limits.normalize();
     }
+    settings.tray_account_limit = settings.tray_account_limit.filter(|n| (1..=5).contains(n));
     settings.dismissed_update_version = settings
         .dismissed_update_version
         .take()

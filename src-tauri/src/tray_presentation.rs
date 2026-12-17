@@ -13,8 +13,39 @@ use crate::{
 };
 
 mod combined;
+mod priority;
 
 const TRAY_ID: &str = "openquota-tray";
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn tooltip(groups: &[TrayGroup], windows: bool) -> String {
+    let details: Vec<_> = groups
+        .iter()
+        .flat_map(|group| &group.metrics)
+        .map(|metric| metric.detail.as_str())
+        .collect();
+    if details.is_empty() {
+        return "OpenQuota".into();
+    }
+    let full = format!("OpenQuota\n{}", details.join(" · "));
+    // The native Windows buffer holds 128 UTF-16 units including the terminator.
+    if !windows || full.encode_utf16().count() < 128 {
+        return full;
+    }
+    let mut text = "OpenQuota\n".to_owned();
+    for (index, detail) in details.iter().enumerate() {
+        let remaining = details.len() - index;
+        let separator = if index == 0 { "" } else { " · " };
+        let candidate = format!("{text}{separator}{detail}");
+        let length = candidate.encode_utf16().count()
+            + format!(" · +{}", remaining - 1).encode_utf16().count();
+        if length >= 128 {
+            return format!("{text}{separator}+{remaining}");
+        }
+        text = candidate;
+    }
+    text
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct TrayMetric {
@@ -60,25 +91,13 @@ pub fn update(
         return;
     };
     let groups = resolved_groups(state, settings, registry);
-    let tooltip = if groups.is_empty() {
-        "OpenQuota".to_owned()
-    } else {
-        format!(
-            "OpenQuota\n{}",
-            groups
-                .iter()
-                .flat_map(|group| group.metrics.iter())
-                .map(|metric| metric.detail.as_str())
-                .collect::<Vec<_>>()
-                .join(" · ")
-        )
-    };
     #[cfg(not(target_os = "linux"))]
-    if tray.set_tooltip(Some(tooltip)).is_err() {
+    if tray
+        .set_tooltip(Some(tooltip(&groups, cfg!(windows))))
+        .is_err()
+    {
         crate::app_warn!("tray", "tray tooltip update failed");
     }
-    #[cfg(target_os = "linux")]
-    let _ = tooltip;
 
     #[cfg(not(target_os = "macos"))]
     {
@@ -214,6 +233,7 @@ fn resolved_groups(
     registry: &ProviderRegistry,
 ) -> Vec<TrayGroup> {
     let registry = registry.snapshot();
+    let now = chrono::Utc::now();
     let visible = settings.providers.iter().filter(|p| {
         p.enabled
             && registry.definition(&p.id).is_some()
@@ -222,7 +242,9 @@ fn resolved_groups(
     let mut families = std::collections::BTreeMap::<_, Vec<_>>::new();
     for provider in visible.clone() {
         let family = provider_family(&provider.id);
-        if settings.combined_accounts.iter().any(|id| id == family) {
+        // Match the Priority screen. A healthy average can hide a depleted account.
+        if !settings.tray_priority_only && settings.combined_accounts.iter().any(|id| id == family)
+        {
             families.entry(family).or_default().push(provider);
         }
     }
@@ -249,6 +271,7 @@ fn resolved_groups(
         let Some(snapshot) = state
             .providers
             .get(&provider.id)
+            .filter(|row| !settings.tray_priority_only || priority::current(row, &provider.id, now))
             .and_then(|s| s.snapshot.as_ref())
         else {
             continue;
@@ -263,6 +286,9 @@ fn resolved_groups(
             .filter(|m| m.pinned)
             .filter_map(|pin| registry.metric(&pin.id))
             .filter(|metric| combined.is_none() || !combined::supports(&metric.source))
+            .filter(|metric| {
+                !settings.tray_priority_only || priority::matches(metric, snapshot, settings, now)
+            })
             .filter_map(|metric| {
                 let mut result = tray_metric(metric, snapshot, settings.usage_display)?;
                 result.detail = format!("{name} {}", result.detail);
@@ -275,6 +301,21 @@ fn resolved_groups(
                 metrics,
             });
         }
+    }
+    if let Some(limit) = settings.tray_account_limit {
+        let mut selected = std::collections::HashSet::new();
+        groups.retain(|group| {
+            let family = provider_family(&group.provider_id);
+            let id = if families.contains_key(family) {
+                family
+            } else {
+                &group.provider_id
+            };
+            if selected.contains(id) {
+                return true;
+            }
+            selected.len() < usize::from(limit) && selected.insert(id.to_owned())
+        });
     }
     groups
 }
@@ -764,6 +805,89 @@ mod tests {
             );
         }
         (catalog, settings, state)
+    }
+
+    #[test]
+    fn tray_account_limit_counts_readings_after_filtering_and_keeps_both_pins() {
+        let (registry, mut settings, mut state) = combined_fixture();
+        let all = resolved_groups(&state, &settings, &registry);
+        assert_eq!(all.len(), 2);
+        settings.tray_account_limit = Some(1);
+        let one = resolved_groups(&state, &settings, &registry);
+        assert_eq!(one, all[..1]);
+        assert_eq!(one[0].metrics.len(), 2);
+        state.providers.get_mut("codex").unwrap().snapshot = None;
+        assert_eq!(resolved_groups(&state, &settings, &registry), all[1..]);
+    }
+
+    #[test]
+    fn priority_pins_keep_individual_accounts_private_and_exclude_stale_readings() {
+        let (registry, mut settings, mut state) = combined_fixture();
+        settings.tray_priority_only = true;
+        settings.tray_account_limit = Some(1);
+        settings.combined_accounts.push("codex".into());
+        settings.hide_account_names = true;
+        let original = settings.providers.clone();
+        assert!(resolved_groups(&state, &settings, &registry).is_empty());
+        settings.quota_thresholds = Some(crate::models::QuotaThresholds {
+            warning: 35,
+            critical: 10,
+        });
+        let groups = resolved_groups(&state, &settings, &registry);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].provider_id, EXTRA);
+        assert_eq!(bar_fractions(&groups), vec![0.35]);
+        assert!(!groups[0].metrics[0].detail.contains("Secret"));
+        assert_eq!(settings.providers, original);
+        let account = state.providers.get_mut(EXTRA).unwrap();
+        account.source = SnapshotSource::Cache;
+        assert!(resolved_groups(&state, &settings, &registry).is_empty());
+        let account = state.providers.get_mut(EXTRA).unwrap();
+        account.source = SnapshotSource::Live;
+        account.error = Some("rate limit".into());
+        assert!(resolved_groups(&state, &settings, &registry).is_empty());
+    }
+
+    #[test]
+    fn priority_uses_live_measurements_for_forecasts_and_unused_quota() {
+        let (registry, mut settings, mut state) = combined_fixture();
+        settings.tray_priority_only = true;
+        settings.providers[1].enabled = false;
+        let now = Utc::now();
+        let mut snapshot = codex_snapshot();
+        snapshot.quotas[0].resets_at = Some(now + chrono::Duration::hours(4));
+        snapshot.quotas[0].used_percent = 40.0;
+        snapshot.quotas[1].used_percent = 20.0;
+        snapshot.quotas[1].resets_at = Some(now + chrono::Duration::hours(12));
+        snapshot.refreshed_at = now;
+        let mut render = |snapshot: &ProviderSnapshot| {
+            state.providers.get_mut("codex").unwrap().snapshot = Some(snapshot.clone());
+            bar_fractions(&resolved_groups(&state, &settings, &registry))
+        };
+        assert_eq!(render(&snapshot), vec![0.6, 0.8]);
+        snapshot.quotas[0].estimated = true;
+        assert_eq!(render(&snapshot), vec![0.8]);
+        snapshot.quotas[1].resets_at = Some(now - chrono::Duration::seconds(5));
+        assert!(render(&snapshot).is_empty());
+        snapshot.quotas[0].estimated = false;
+        snapshot.refreshed_at = now - chrono::Duration::minutes(11);
+        assert!(render(&snapshot).is_empty());
+    }
+
+    #[test]
+    fn windows_tooltip_fits_the_native_utf16_buffer_and_reports_hidden_readings() {
+        let metric = |s: &str| TrayMetric {
+            detail: s.into(),
+            value: s.into(),
+            gauge: None,
+        };
+        let groups = vec![TrayGroup {
+            provider_id: "test".into(),
+            metrics: vec![metric("A 18%"), metric(&"🚀".repeat(74)), metric("C 25%")],
+        }];
+        assert_eq!(super::tooltip(&groups, true), "OpenQuota\nA 18% · +2");
+        assert!(super::tooltip(&groups, false).contains("C 25%"));
+        assert_eq!(super::tooltip(&[], true), "OpenQuota");
     }
 
     #[test]

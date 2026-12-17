@@ -222,6 +222,38 @@
         />
       </div>
     {/if}
+    {#if settingsView.trayAvailable}
+      {#if platform !== 'linux'}
+        <div class="setting-row">
+          <span><b>{platform === 'macos' ? 'Max Menu Bar Accounts' : 'Max Tray Accounts'}</b></span>
+          <SelectMenu
+            label="Max accounts shown"
+            value={String(settings.trayAccountLimit ?? 'all')}
+            options={['1', '2', '3', '4', '5', 'all'].map((value) => ({
+              value,
+              label: value === 'all' ? 'All' : value,
+            }))}
+            onChange={(value) =>
+              patch({ trayAccountLimit: value === 'all' ? null : Number(value) })}
+          />
+        </div>
+      {/if}
+      <label class="setting-row"
+        ><span
+          ><b>Priority Pins Only</b><i
+            class="setting-info"
+            data-tooltip="Show only pinned limits that need attention. Check each account separately even when combined."
+            aria-label="Show only pinned limits that need attention. Check each account separately even when combined."
+            ><Icon name="about" size={12} strokeWidth={1.8} /></i
+          ></span
+        >
+        <input
+          type="checkbox"
+          checked={settings.trayPriorityOnly ?? false}
+          onchange={(event) => patch({ trayPriorityOnly: event.currentTarget.checked })}
+        />
+      </label>
+    {/if}
     <div class="setting-row">
       <span><b>Theme</b></span><SelectMenu
         label="Theme"

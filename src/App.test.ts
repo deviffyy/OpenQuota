@@ -1561,6 +1561,7 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByLabelText('Open options'));
     await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(screen.getByText('GNOME · Wayland · standalone window')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /Priority Pins Only/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Window Mode' })).not.toBeInTheDocument();
   });
 
@@ -1591,6 +1592,41 @@ describe('OpenQuota dashboard', () => {
     });
     expect(screen.getByRole('checkbox', { name: /Almost Out/ })).toBeChecked();
   });
+
+  it.each(['Windows', 'Macintosh'])(
+    'limits tray accounts and filters pins while keeping the layout on %s',
+    async (platform) => {
+      const userAgent = navigator.userAgent;
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: platform });
+      try {
+        render(App);
+        await screen.findByText('Plus');
+        await fireEvent.click(screen.getByLabelText('Open options'));
+        await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+        const max = screen.getByRole('combobox', { name: 'Max accounts shown' });
+        expect(max).toHaveTextContent('All');
+        await fireEvent.click(max);
+        await fireEvent.click(screen.getByRole('option', { name: '2' }));
+        const filter = screen.getByRole('checkbox', { name: /Priority Pins Only/ });
+        expect(filter).not.toBeChecked();
+        await fireEvent.click(filter);
+        await waitFor(() =>
+          expect(mocks.invoke).toHaveBeenCalledWith(
+            'save_app_settings',
+            expect.objectContaining({
+              settings: expect.objectContaining({
+                trayPriorityOnly: true,
+                trayAccountLimit: 2,
+                providers: settingsState.settings.providers,
+              }),
+            }),
+          ),
+        );
+      } finally {
+        Object.defineProperty(navigator, 'userAgent', { configurable: true, value: userAgent });
+      }
+    },
+  );
 
   it('opts into remaining quota thresholds and keeps critical below warning', async () => {
     render(App);

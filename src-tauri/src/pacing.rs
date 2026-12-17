@@ -184,25 +184,35 @@ impl NotificationState {
         observed: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> bool {
-        if window.estimated
-            || window.period_seconds <= 86_400
-            || window.format == QuotaFormat::Dollars
-            || !(0.0..=100.0).contains(&window.used_percent)
-            || observed > now
-        {
-            return false;
-        }
-        let Some(reset) = window.resets_at.filter(|end| *end > now) else {
+        let Some(due) = unused_near_reset(window, observed, now) else {
             return false;
         };
         let primed = std::mem::replace(&mut self.reminder_primed, true);
-        // Use the reading's own timestamp. Another provider refreshing later
-        // cannot move an old observation into the final day.
-        if reset - observed > Duration::hours(24) || (100.0 - window.used_percent).round() <= 50.0 {
+        if !due {
             return false;
         }
         self.fired.insert(Milestone::UnusedQuota) && primed
     }
+}
+
+// Use the reading's own timestamp. Another provider refreshing later
+// cannot move an old observation into the final day.
+pub(crate) fn unused_near_reset(
+    window: &QuotaWindow,
+    observed: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Option<bool> {
+    if window.estimated
+        || window.period_seconds <= 86_400
+        || window.format == QuotaFormat::Dollars
+        || !(0.0..=100.0).contains(&window.used_percent)
+        || observed > now
+    {
+        return None;
+    }
+
+    let reset = window.resets_at.filter(|end| *end > now)?;
+    Some(reset - observed <= Duration::hours(24) && (100.0 - window.used_percent).round() > 50.0)
 }
 
 #[derive(Default)]

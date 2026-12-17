@@ -792,6 +792,10 @@ pub struct AppSettings {
     pub reduce_animations: bool,
     pub window_mode: WindowMode,
     pub menu_bar_style: MenuBarStyle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tray_account_limit: Option<u8>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tray_priority_only: bool,
     pub usage_display: UsageDisplay,
     pub reset_display: ResetDisplay,
     pub time_format: TimeFormatPreference,
@@ -825,6 +829,8 @@ impl Default for AppSettings {
             reduce_animations: false,
             window_mode: WindowMode::Popup,
             menu_bar_style: MenuBarStyle::Text,
+            tray_account_limit: None,
+            tray_priority_only: false,
             usage_display: UsageDisplay::Left,
             reset_display: ResetDisplay::Countdown,
             time_format: TimeFormatPreference::System,

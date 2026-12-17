@@ -256,6 +256,8 @@ export interface AppSettings {
   reduceAnimations: boolean;
   windowMode: 'popup' | 'floating';
   menuBarStyle: 'text' | 'bars';
+  trayAccountLimit?: number | null;
+  trayPriorityOnly?: boolean;
   usageDisplay: 'used' | 'left';
   resetDisplay: 'countdown' | 'exact';
   timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
