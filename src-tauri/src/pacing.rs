@@ -144,12 +144,14 @@ pub struct PaceAlert {
     pub provider: String,
     pub metric: String,
     metric_id: String,
+    identity: Option<String>,
     previous_severity: Option<PaceSeverity>,
     previous_was_under_ten: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 struct NotificationState {
+    identity: Option<String>,
     resets_at: Option<DateTime<Utc>>,
     fired: HashSet<Milestone>,
     previous: Option<PaceSeverity>,
@@ -189,6 +191,9 @@ impl NotificationEvaluator {
             let Some(state) = states.get_mut(&alert.metric_id) else {
                 continue;
             };
+            if state.identity != alert.identity {
+                continue;
+            }
             state.fired.remove(&alert.milestone);
             if alert.milestone == Milestone::AlmostOut {
                 state.was_under_ten = alert.previous_was_under_ten;
@@ -201,6 +206,7 @@ impl NotificationEvaluator {
     pub fn evaluate(
         &self,
         snapshot: &ProviderSnapshot,
+        identity: Option<&str>,
         settings: &AppSettings,
         registry: &ProviderRegistry,
         now: DateTime<Utc>,
@@ -243,6 +249,13 @@ impl NotificationEvaluator {
             let metric_id = metric_definition.id.clone();
             let projection = project(window, now);
             let state = states.entry(metric_id.clone()).or_default();
+            // The automatic card keeps its metric IDs when the CLI switches accounts.
+            if state.identity.as_deref() != identity {
+                *state = NotificationState {
+                    identity: identity.map(str::to_owned),
+                    ..Default::default()
+                };
+            }
             let previous_severity = state.previous;
             let previous_was_under_ten = state.was_under_ten;
             let mut new_alerts = transition(
@@ -346,6 +359,7 @@ fn transition(
             provider: String::new(),
             metric: metric.into(),
             metric_id: String::new(),
+            identity: state.identity.clone(),
             previous_severity: None,
             previous_was_under_ten: false,
         })
@@ -628,6 +642,7 @@ mod tests {
                 provider: "Codex".into(),
                 metric: "Weekly".into(),
                 metric_id: "codex.weekly".into(),
+                identity: None,
                 previous_severity: Some(PaceSeverity::Healthy),
                 previous_was_under_ten: false,
             },
@@ -636,6 +651,7 @@ mod tests {
                 provider: "Codex".into(),
                 metric: "Weekly".into(),
                 metric_id: "codex.weekly".into(),
+                identity: None,
                 previous_severity: Some(PaceSeverity::Healthy),
                 previous_was_under_ten: false,
             },
@@ -714,7 +730,7 @@ mod tests {
         let evaluator = NotificationEvaluator::default();
 
         assert!(evaluator
-            .evaluate(&snapshot, &settings, &registry, Utc::now())
+            .evaluate(&snapshot, None, &settings, &registry, Utc::now())
             .is_empty());
         let states = evaluator.states.lock().unwrap();
         assert!(states.contains_key("custom.rolling"));
@@ -808,6 +824,7 @@ mod tests {
 
         evaluator.evaluate(
             &snapshot("session", "Session", 10.0),
+            Some("personal"),
             &settings,
             &registry,
             now,
@@ -820,6 +837,7 @@ mod tests {
 
         evaluator.evaluate(
             &snapshot("weekly", "Weekly", 20.0),
+            Some("personal"),
             &settings,
             &registry,
             now,
@@ -831,12 +849,33 @@ mod tests {
 
         let alerts = evaluator.evaluate(
             &snapshot("session", "Session", 80.0),
+            Some("personal"),
             &settings,
             &registry,
             now,
         );
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].milestone, Milestone::WillRunOut);
+
+        // The other account's first reading must prime its own alert state.
+        let work = |used| {
+            evaluator.evaluate(
+                &snapshot("weekly", "Weekly", used),
+                Some("work"),
+                &settings,
+                &registry,
+                now,
+            )
+        };
+        assert!(work(90.0).is_empty());
+        assert!(work(10.0).is_empty());
+        let alerts = work(90.0);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].identity.as_deref(), Some("work"));
+        let mut late = alerts[0].clone();
+        late.identity = Some("personal".into());
+        evaluator.rollback(&[late]);
+        assert!(work(90.0).is_empty());
     }
 
     #[test]
