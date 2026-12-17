@@ -23,11 +23,22 @@ pub async fn add_opencode_workspace(
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
     key: String,
+    provider_id: Option<String>,
 ) -> Result<BootstrapState, String> {
     let db = storage.inner().clone();
     let key = zeroize::Zeroizing::new(key);
+    let previous = provider_id
+        .as_deref()
+        .map(|id| {
+            settings
+                .registry()
+                .runtime(id)
+                .filter(|runtime| runtime.is_key_profile() && provider_family(id) == "opencode")
+                .ok_or("Unknown OpenCode workspace.")
+        })
+        .transpose()?;
     let (workspace, reading, key) = tauri::async_runtime::spawn_blocking(move || {
-        let workspace = Arc::new(Workspace::prepare(&db, key.trim())?);
+        let workspace = Arc::new(Workspace::prepare(&db, key.trim(), provider_id.as_deref())?);
         let snapshot = workspace
             .check(key.trim())
             .map_err(|error| error.to_string())?;
@@ -46,29 +57,31 @@ pub async fn add_opencode_workspace(
         let _guard = settings.lock_command_mutation().await;
         let id = workspace.id.clone();
         let identity = workspace.identity.clone();
-        if settings.registry().runtime(&id).is_some() {
-            return Err("This Go key is already connected.".into());
+        // The workspace may have been removed or edited during the network read.
+        match (&previous, settings.registry().runtime(&id)) {
+            (None, None) => {}
+            (Some(old), Some(current)) if Arc::ptr_eq(old, &current) => {}
+            _ => return Err("Workspace changed. Try again.".into()),
         }
         let service = service.inner().clone();
+        let db = storage.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            workspace.save(key.trim())?;
-            if let Err(error) = service.change_profile(
-                &id,
-                &identity,
-                Some((workspace, ProfileSource::SavedKey, reading)),
-            ) {
-                if !Workspace::forget(&id) {
-                    return Err(
-                        "Could not add this workspace or clear its key from the system keyring."
-                            .to_owned(),
-                    );
-                }
-                return Err(error);
+            let target = previous.as_ref().map(|_| id.as_str());
+            if Workspace::prepare(&db, key.trim(), target)?.id != id {
+                return Err("Workspace changed. Try again.".into());
             }
-            Ok(())
+            let source = match &previous {
+                Some(old) => {
+                    ProfileSource::ReplaceKey(old.account_identity().ok_or("Unknown workspace.")?)
+                }
+                None => ProfileSource::SavedKey,
+            };
+            Workspace::change_key(&id, Some(key.trim()), || {
+                service.change_profile(&id, &identity, Some((workspace, source, reading)))
+            })
         })
         .await
-        .map_err(|_| "Could not add the workspace.")??;
+        .map_err(|_| "Could not save the workspace.")??;
     }
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(get_bootstrap_state(app, service, settings))
@@ -81,7 +94,7 @@ pub async fn remove_opencode_workspace(
     settings: State<'_, Arc<SettingsService>>,
     provider_id: String,
 ) -> Result<BootstrapState, String> {
-    let removed = {
+    {
         let _guard = settings.lock_command_mutation().await;
         if !settings.catalog().key_profile_ids.contains(&provider_id)
             || provider_family(&provider_id) != "opencode"
@@ -91,17 +104,17 @@ pub async fn remove_opencode_workspace(
         let identity = settings
             .active_account_identity(&provider_id)
             .ok_or("Unknown workspace.")?;
-        service.change_profile(&provider_id, &identity, None)?;
-        tauri::async_runtime::spawn_blocking(move || Workspace::forget(&provider_id))
-            .await
-            .unwrap_or(false)
-    };
+        let service = service.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            Workspace::change_key(&provider_id, None, || {
+                service.change_profile(&provider_id, &identity, None)
+            })
+        })
+        .await
+        .map_err(|_| "Could not remove the workspace.")??;
+    }
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
-    Ok(BootstrapState {
-        account_warning: (!removed)
-            .then_some("Workspace removed. Could not delete its Go key from the system keyring."),
-        ..get_bootstrap_state(app, service, settings)
-    })
+    Ok(get_bootstrap_state(app, service, settings))
 }
 
 #[tauri::command]

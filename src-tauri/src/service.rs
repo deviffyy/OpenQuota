@@ -186,10 +186,20 @@ impl ProviderService {
                 return Err("This account is already connected.".into());
             }
             if let Some(previous) = catalog.runtime(id) {
-                if !previous.is_browser_profile()
-                    || !runtime.is_browser_profile()
-                    || previous.account_identity() != Some(identity)
-                {
+                let replace = match source {
+                    crate::settings::ProfileSource::ReplaceKey(expected) => {
+                        previous.is_key_profile()
+                            && runtime.is_key_profile()
+                            && previous.account_identity() == Some(expected)
+                    }
+                    crate::settings::ProfileSource::Browser(_) => {
+                        previous.is_browser_profile()
+                            && runtime.is_browser_profile()
+                            && previous.account_identity() == Some(identity)
+                    }
+                    _ => false,
+                };
+                if !replace {
                     return Err("This account is already connected.".into());
                 }
                 let slot = providers
@@ -198,6 +208,9 @@ impl ProviderService {
                     .ok_or("Unknown account.")?;
                 *slot = runtime;
             } else {
+                if matches!(source, crate::settings::ProfileSource::ReplaceKey(_)) {
+                    return Err("Workspace changed. Try again.".into());
+                }
                 let index = catalog
                     .catalog()
                     .providers

@@ -207,6 +207,29 @@ impl ApiKeyStore {
         self.secrets.delete(&self.provider_id)
     }
 
+    /// Called under the account mutation lock. Only restore the saved override,
+    /// never a key inherited from the environment or a configuration file.
+    pub(crate) fn change_with(
+        &self,
+        key: Option<&str>,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let previous = self
+            .saved_key()
+            .map_err(|_| "Could not read the system keyring.")?;
+        let write = |value: Option<&str>| match value {
+            Some(value) => self.save(value),
+            None => self.delete(),
+        };
+        write(key).map_err(|_| "Could not update the system keyring. Try again.")?;
+        if let Err(error) = commit() {
+            write(previous.as_ref().map(SecretString::as_str))
+                .map_err(|_| "Could not restore the saved key. Check the system keyring.")?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn saved_key(&self) -> Result<Option<SecretString>, String> {
         let Some(value) = self.secrets.read(&self.provider_id)? else {
             return Ok(None);
@@ -394,6 +417,41 @@ mod tests {
             store.load().unwrap().as_ref().map(|value| value.as_str()),
             Some("environment-key")
         );
+    }
+
+    #[test]
+    fn failed_account_changes_restore_only_the_previous_saved_key() {
+        let store = store(
+            Arc::new(MemorySecrets::default()),
+            &[("PROVIDER_API_KEY", "external")],
+        );
+        let fail = || Err("Could not save account.".to_owned());
+        assert!(store.change_with(Some("new"), fail).is_err());
+        assert!(store.saved_key().unwrap().is_none());
+        store.save("old").unwrap();
+        for value in [Some("replacement"), None] {
+            assert!(store.change_with(value, fail).is_err());
+            assert_eq!(store.saved_key().unwrap().unwrap().as_str(), "old");
+        }
+        store.change_with(Some("new"), || Ok(())).unwrap();
+        assert_eq!(store.saved_key().unwrap().unwrap().as_str(), "new");
+        store.change_with(None, || Ok(())).unwrap();
+        assert!(store.saved_key().unwrap().is_none());
+    }
+
+    #[test]
+    fn unavailable_keyring_leaves_the_account_untouched() {
+        let store = ApiKeyStore::with_backends(
+            "provider",
+            "",
+            Arc::new(ReadErrorSecrets),
+            Arc::new(MemoryEnvironment(HashMap::new())),
+        );
+        for value in [Some("new"), None] {
+            assert!(store
+                .change_with(value, || panic!("must not commit"))
+                .is_err());
+        }
     }
 
     #[test]

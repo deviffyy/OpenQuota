@@ -6,6 +6,7 @@
   import Icon from './Icon.svelte';
   import ProviderApiKeySection from './ProviderApiKeySection.svelte';
   import ProviderNameSection from './ProviderNameSection.svelte';
+  import WorkspaceKeyForm from './WorkspaceKeyForm.svelte';
   import { reorderFlip } from './motion';
   import { pointerReorder } from './pointerReorder';
   import { canRenameProvider } from './providerNames';
@@ -19,6 +20,8 @@
     onChange: (settings: AppSettings) => void;
     onNameChange: (settings: AppSettings) => void;
     onRemove?: () => void;
+    onReplaceKey?: (key: string) => Promise<boolean>;
+    pending?: boolean;
     onReconnect?: () => void;
     onDevice?: () => void;
     cancelSignIn?: () => void;
@@ -35,6 +38,8 @@
     onChange,
     onNameChange,
     onRemove,
+    onReplaceKey,
+    pending = false,
     onReconnect,
     onDevice,
     cancelSignIn,
@@ -50,6 +55,7 @@
       : settings.providerNames[providerId]?.trim() || defaultName,
   );
   let message = $state('');
+  let editingKey = $state(false);
   let messageKind = $state<'success' | 'denied'>('success');
   let messageTimer: ReturnType<typeof setTimeout> | undefined;
   onDestroy(() => {
@@ -152,11 +158,35 @@
           {#if onDevice && !cancelSignIn}
             <button class="reconnect" type="button" onclick={onDevice}>Use device code</button>
           {/if}
+        {:else if onReplaceKey}
+          <button
+            class="reconnect"
+            type="button"
+            disabled={pending}
+            aria-expanded={editingKey}
+            onclick={() => (editingKey = !editingKey)}
+          >
+            {editingKey ? 'Cancel' : 'Replace Go key…'}
+          </button>
         {:else}
-          <span>{catalog.isKeyProfile(provider.id) ? 'Go API key' : 'Connected profile'}</span>
+          <span>Connected profile</span>
         {/if}
-        <button type="button" disabled={!!cancelSignIn} onclick={onRemove}>Remove account…</button>
+        <button type="button" disabled={pending || !!cancelSignIn} onclick={onRemove}
+          >Remove account…</button
+        >
       </div>
+      {#if editingKey && onReplaceKey}
+        <WorkspaceKeyForm
+          {pending}
+          replace
+          onSave={async (key) => {
+            if (await onReplaceKey?.(key)) {
+              editingKey = false;
+              showMessage('Go key updated', 'success');
+            }
+          }}
+        />
+      {/if}
     {/if}
     {#each ['alwaysVisible', 'onDemand'] as section (section)}
       {@const sectionMetrics = rows.filter((metric) => metric.section === section)}
@@ -256,7 +286,9 @@
         </div>
       </div>
     {/each}
-    <ProviderApiKeySection providerId={provider.id} providerName={displayName} />
+    {#if catalog.supportsApiKeyConfiguration(provider.id)}
+      <ProviderApiKeySection providerId={provider.id} providerName={displayName} />
+    {/if}
     {#if message}
       <div class:denied={messageKind === 'denied'} class="customization-pill" role="status">
         <Icon

@@ -6,7 +6,7 @@
     dismissMainWindow,
     getBootstrapState,
     addCodexProfile,
-    addOpenCodeWorkspace,
+    saveOpenCodeWorkspace,
     removeOpenCodeWorkspace,
     cancelCodexSignIn,
     signInCodex,
@@ -225,7 +225,7 @@
     void cancelCodexSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
   }
   async function changeAccount(action: AccountAction, id?: string, key = '') {
-    if (accountPending) return;
+    if (accountPending) return false;
     accountPending = action;
     settingsError = null;
     try {
@@ -234,12 +234,12 @@
         state = catalog.isKeyProfile(id)
           ? await removeOpenCodeWorkspace(id)
           : await removeCodexProfile(id);
-      } else if (action === 'workspace') state = await addOpenCodeWorkspace(key);
+      } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id);
       else if (action === 'folder') state = await addCodexProfile();
       else if (action === 'device') state = await signInCodexWithDevice(id);
       else state = await signInCodex(id);
       accountPending = null;
-      if (!state) return;
+      if (!state) return false;
       const added = state.catalog.profileProviderIds?.find((id) => !catalog.provider(id));
       providerCatalog = state.catalog;
       viewState = state.usage;
@@ -248,8 +248,10 @@
       if (action === 'remove' && screen === `provider:${id}`) navigate(detailOrigin);
       if (added && screen === 'accounts') await openProviderCustomization(added, true);
       if (state.accountWarning) settingsError = state.accountWarning;
+      return true;
     } catch (error) {
       settingsError = typeof error === 'string' ? error : 'Could not update the account.';
+      return false;
     } finally {
       deviceCode = null;
       accountPending = null;
@@ -1008,6 +1010,10 @@
             {:else if screen.startsWith('provider:')}
               <CustomizeProviderDetail
                 suggestedName={catalog.accountTitle(screen.slice(9), viewState).name}
+                onReplaceKey={catalog.isKeyProfile(screen.slice(9))
+                  ? (key) => changeAccount('workspace', screen.slice(9), key)
+                  : undefined}
+                pending={accountPending !== null}
                 onReconnect={catalog.isBrowserProfile(screen.slice(9))
                   ? () => void changeAccount('browser', screen.slice(9))
                   : undefined}

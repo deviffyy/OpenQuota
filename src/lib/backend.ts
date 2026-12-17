@@ -48,8 +48,11 @@ export function addCodexProfile() {
   return invoke<BootstrapState | null>('add_codex_profile');
 }
 
-export function addOpenCodeWorkspace(key: string) {
-  return invoke<BootstrapState>('add_opencode_workspace', { key });
+export function saveOpenCodeWorkspace(key: string, providerId?: string) {
+  return invoke<BootstrapState>(
+    'add_opencode_workspace',
+    providerId ? { key, providerId } : { key },
+  );
 }
 
 export function removeOpenCodeWorkspace(providerId: string) {

@@ -45,6 +45,7 @@ pub(crate) enum ProfileSource<'a> {
     Folder(&'a str),
     Browser(&'a str),
     SavedKey,
+    ReplaceKey(&'a str),
 }
 
 pub struct SettingsService {
@@ -220,13 +221,19 @@ impl SettingsService {
             .map_err(|_| StorageError::Poisoned)?;
         let family = crate::providers::provider_family(id);
         let records = self.storage.load_provider_account_records(family)?;
-        let (_, mut payload) = account_record(&records, family, identity);
+        let previous = match source {
+            Some(ProfileSource::ReplaceKey(previous)) => Some(previous),
+            _ => None,
+        };
+        let (_, mut payload) = account_record(&records, family, previous.unwrap_or(identity));
         let mut next = current.clone();
         let mut detected = detected_provider_set(&next);
         let mut retained = persisted_account_provider_ids(&self.storage)?;
         if let Some(source) = source {
             match source {
-                ProfileSource::SavedKey => payload["savedKey"] = Value::Bool(true),
+                ProfileSource::SavedKey | ProfileSource::ReplaceKey(_) => {
+                    payload["savedKey"] = Value::Bool(true)
+                }
                 ProfileSource::Browser(name) => {
                     payload["codexLogin"] = Value::String(name.to_owned())
                 }
@@ -254,8 +261,11 @@ impl SettingsService {
             provider_id: id.to_owned(),
             payload: serde_json::to_string(&payload)?,
         };
-        self.storage
-            .save_account_changes(&next, &[update], source.is_none().then_some(id))?;
+        self.storage.save_account_changes(
+            &next,
+            &[update],
+            (source.is_none() || previous.is_some()).then_some(id),
+        )?;
         if source.is_some() {
             // The CLI may have switched to a connected profile since its last
             // successful reading. Only the new card should write this name.

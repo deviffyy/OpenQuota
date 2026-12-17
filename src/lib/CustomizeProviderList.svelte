@@ -4,6 +4,7 @@
   import type { ProviderCatalogIndex } from './metrics';
   import Icon from './Icon.svelte';
   import ProviderIcon from './ProviderIcon.svelte';
+  import WorkspaceKeyForm from './WorkspaceKeyForm.svelte';
   import { reorderFlip } from './motion';
   import { pointerReorder } from './pointerReorder';
 
@@ -137,32 +138,7 @@
           <span><b>OpenCode Go</b><small>Connect a workspace with its API key</small></span>
         </button>
         {#if workspace}
-          <form
-            class="workspace-key"
-            onsubmit={(event) => {
-              event.preventDefault();
-              const form = event.currentTarget;
-              const key = String(new FormData(form).get('key') ?? '').trim();
-              if (!key || accounts?.pending) return;
-              form.reset();
-              accounts?.workspace(key);
-            }}
-          >
-            <input
-              name="key"
-              type="password"
-              autocomplete="off"
-              required
-              maxlength="4096"
-              aria-label="OpenCode Go API key"
-              placeholder="Go API key"
-              disabled={accounts.pending}
-            />
-            <button type="submit" disabled={accounts.pending}
-              >{accounts.pending ? 'Checking…' : 'Connect'}</button
-            >
-            <small>Use one key per workspace. Saved in your system keyring.</small>
-          </form>
+          <WorkspaceKeyForm pending={accounts.pending} onSave={accounts.workspace} />
         {/if}
       {/if}
     {/if}
@@ -248,29 +224,6 @@
   }
   .account-option {
     margin: 0 0 6px;
-  }
-  .workspace-key {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px;
-    margin: 0 6px 12px;
-  }
-  .workspace-key input {
-    min-width: 0;
-    background: var(--card);
-    border: 1px solid var(--separator);
-    border-radius: 6px;
-    padding: 6px;
-    color: var(--text);
-  }
-  .workspace-key button {
-    color: var(--meter-fill);
-    font-size: 12px;
-  }
-  .workspace-key small {
-    grid-column: 1/-1;
-    color: var(--secondary);
-    font-size: 11px;
   }
   .profile-action {
     display: block;

@@ -376,12 +376,12 @@ impl Storage {
         &self,
         settings: &AppSettings,
         account_updates: &[ProviderAccountUpdate],
-        removed_provider: Option<&str>,
+        reset_provider: Option<&str>,
     ) -> Result<(), StorageError> {
         let payload = serde_json::to_string(settings)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        if let Some(id) = removed_provider {
+        if let Some(id) = reset_provider {
             transaction.execute(
                 "DELETE FROM provider_snapshots WHERE provider_id = ?1",
                 [id],
@@ -390,6 +390,19 @@ impl Storage {
             transaction.execute("DELETE FROM log_file_cache WHERE provider_id = ?1", [id])?;
         }
         for update in account_updates {
+            if reset_provider == Some(update.provider_id.as_str()) {
+                // A replacement key changes the identity while keeping the same card.
+                // The unique identity constraint rejects a key assigned elsewhere.
+                transaction.execute(
+                    "UPDATE provider_account_records SET identity_key = ?1
+                     WHERE provider_family = ?2 AND provider_id = ?3 AND identity_key != ?1",
+                    params![
+                        update.identity_key,
+                        update.provider_family,
+                        update.provider_id
+                    ],
+                )?;
+            }
             transaction.execute(
                 "INSERT INTO provider_account_records(
                    provider_family, identity_key, provider_id, payload

@@ -56,7 +56,7 @@ impl Workspace {
         }
     }
 
-    pub fn prepare(storage: &Storage, key: &str) -> Result<Self, String> {
+    pub fn prepare(storage: &Storage, key: &str, replace: Option<&str>) -> Result<Self, String> {
         if key.is_empty() || key.len() > 4096 || key.chars().any(char::is_whitespace) {
             return Err("Enter a valid OpenCode Go key.".into());
         }
@@ -68,24 +68,47 @@ impl Workspace {
         if automatic.is_some_and(|value| value.trim() == key) {
             return Err("This key is already tracked by OpenCode.".into());
         }
-        Self::select(storage, key)
+        let workspace = Self::select(storage, key, replace)?;
+        if replace.is_some()
+            && workspace
+                .store
+                .load()
+                .map_err(|_| "Could not read the system keyring.")?
+                .is_some_and(|saved| saved.as_str() == key)
+        {
+            return Err("This workspace already uses that key.".into());
+        }
+        Ok(workspace)
     }
 
-    fn select(storage: &Storage, key: &str) -> Result<Self, String> {
+    fn select(storage: &Storage, key: &str, replace: Option<&str>) -> Result<Self, String> {
         let identity = fingerprint(key);
         let records = storage
             .load_provider_account_records(FAMILY)
             .map_err(|_| "Could not read OpenCode workspaces.")?;
         let id = match records.iter().find(|(known, _, _)| known == &identity) {
+            // The card can outlive its keyring entry. Only that card can restore it.
+            Some((_, id, data)) if replace == Some(id.as_str()) && connected(data) => id.clone(),
             Some((_, id, data))
-                if !connected(data)
+                if replace.is_none()
+                    && !connected(data)
                     && is_account_provider_id(id)
                     && provider_family(id) == FAMILY =>
             {
                 id.clone()
             }
             Some(_) => return Err("This Go key is already connected.".into()),
-            None => allocate_account_provider_id(&records, FAMILY, &identity),
+            None => match replace {
+                Some(id)
+                    if records
+                        .iter()
+                        .any(|(_, known, data)| known == id && connected(data)) =>
+                {
+                    id.to_owned()
+                }
+                Some(_) => return Err("Workspace changed. Try again.".into()),
+                None => allocate_account_provider_id(&records, FAMILY, &identity),
+            },
         };
         Ok(Self::new(id, identity))
     }
@@ -102,7 +125,7 @@ impl Workspace {
         if fingerprint(key) != self.identity {
             return Err(ProviderError::new(
                 ProviderErrorKind::Authentication,
-                "This Go key changed. Remove the workspace and connect it again.",
+                "This Go key changed. Replace it in Accounts.",
             )
             .without_snapshot());
         }
@@ -112,14 +135,12 @@ impl Workspace {
         Ok(snapshot)
     }
 
-    pub fn save(&self, key: &str) -> Result<(), String> {
-        self.store
-            .save(key)
-            .map_err(|_| "Could not save the Go key in the system keyring.".into())
-    }
-
-    pub fn forget(id: &str) -> bool {
-        ApiKeyStore::new_with_sources(id, &[], &[]).delete().is_ok()
+    pub fn change_key(
+        id: &str,
+        key: Option<&str>,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        ApiKeyStore::new_with_sources(id, &[], &[]).change_with(key, commit)
     }
 }
 
@@ -171,7 +192,7 @@ impl UsageProvider for Workspace {
             .ok_or_else(|| {
                 ProviderError::new(
                     ProviderErrorKind::Authentication,
-                    "Go key missing. Remove the workspace and connect it again.",
+                    "Go key missing. Replace it in Accounts.",
                 )
             })?;
         self.check(key.as_str())
@@ -211,7 +232,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Storage::open(&dir.path().join("test.db")).unwrap());
         let key = "test-go-workspace";
-        let workspace = Workspace::select(&db, key).unwrap();
+        let workspace = Workspace::select(&db, key, None).unwrap();
         let url = crate::providers::test_http::serve_once(
             200,
             &[],
@@ -282,8 +303,11 @@ mod tests {
                 .len(),
             3
         );
-        assert!(Workspace::select(&db, key).is_err());
-        assert_ne!(Workspace::select(&db, "second").unwrap().id, workspace.id);
+        assert!(Workspace::select(&db, key, None).is_err());
+        assert_ne!(
+            Workspace::select(&db, "second", None).unwrap().id,
+            workspace.id
+        );
         assert_eq!(saved(&db).unwrap().len(), 1);
         assert!(!format!("{:?}", db.load_provider_account_records(FAMILY).unwrap()).contains(key));
         let (restored, active) = start();
@@ -291,11 +315,90 @@ mod tests {
             active.active_account_identity(&workspace.id).as_deref(),
             Some(workspace.identity.as_str())
         );
+        let mut custom = active.get();
+        custom
+            .provider_names
+            .insert(workspace.id.clone(), "Studio".into());
+        custom
+            .providers
+            .iter_mut()
+            .find(|item| item.id == workspace.id)
+            .unwrap()
+            .metrics[0]
+            .pinned = true;
+        active
+            .update_from_view(
+                custom,
+                active.settings_revision(),
+                active.account_revision(),
+            )
+            .unwrap();
+        let before = active.get();
+        let replace = |key: &str| {
+            let runtime = Arc::new(Workspace::select(&db, key, Some(&workspace.id)).unwrap());
+            let mut snapshot = restored.state().providers[&workspace.id]
+                .snapshot
+                .clone()
+                .unwrap();
+            snapshot.quotas[0].used_percent = 77.0;
+            let reading = crate::providers::ProviderRefresh {
+                snapshot,
+                source: crate::models::SnapshotSource::Live,
+                cache_identity: Some(runtime.identity.clone()),
+                account_label: None,
+                account: None,
+            };
+            restored.change_profile(
+                &workspace.id,
+                &runtime.identity,
+                Some((
+                    runtime.clone(),
+                    crate::settings::ProfileSource::ReplaceKey(&workspace.identity),
+                    reading,
+                )),
+            )
+        };
+        replace("second").unwrap();
+        assert!(replace("late").is_err());
+        assert_eq!(
+            Workspace::select(&db, "second", Some(&workspace.id))
+                .unwrap()
+                .id,
+            workspace.id
+        );
+        assert!(Workspace::select(&db, "second", Some("opencode@eeeeeeee")).is_err());
+        assert_eq!(active.get().providers, before.providers);
+        assert_eq!(active.get().provider_names, before.provider_names);
+        assert!(db
+            .load_snapshot_for_identity(&workspace.id, CacheIdentity::Resolved(&workspace.identity))
+            .unwrap()
+            .is_none());
+        let (restored, active) = start();
+        let new_identity = fingerprint("second");
+        assert_eq!(
+            active.active_account_identity(&workspace.id).as_ref(),
+            Some(&new_identity)
+        );
+        assert_eq!(active.get().provider_names[&workspace.id], "Studio");
+        assert_eq!(
+            restored.state().providers[&workspace.id]
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .quotas[0]
+                .used_percent,
+            77.0
+        );
+        assert_eq!(saved(&db).unwrap().len(), 1);
         restored
-            .change_profile(&workspace.id, &workspace.identity, None)
+            .change_profile(&workspace.id, &new_identity, None)
             .unwrap();
         assert!(!restored.state().providers.contains_key(&workspace.id));
         assert!(saved(&db).unwrap().is_empty());
-        assert_eq!(Workspace::select(&db, key).unwrap().id, workspace.id);
+        assert_eq!(
+            Workspace::select(&db, "second", None).unwrap().id,
+            workspace.id
+        );
+        assert!(Workspace::select(&db, "late", Some(&workspace.id)).is_err());
     }
 }

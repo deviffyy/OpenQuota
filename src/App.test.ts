@@ -349,6 +349,60 @@ describe('OpenQuota dashboard', () => {
     expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
   });
 
+  it('replaces a Go key on the same card only after validation', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const id = 'opencode@1234abcd';
+    const saved = structuredClone(settingsState);
+    saved.settings.providers.push({
+      id,
+      enabled: true,
+      expanded: false,
+      detected: true,
+      metrics: [],
+    });
+    saved.renamableProviderIds.push(id);
+    saved.settings.providerNames[id] = 'Studio';
+    const catalog = structuredClone(providerCatalog);
+    catalog.providers.push({
+      ...catalog.providers[0],
+      id,
+      displayName: 'OpenCode Workspace',
+      metrics: [],
+    });
+    catalog.profileProviderIds = [id];
+    catalog.keyProfileIds = [id];
+    let attempts = 0;
+    mockInvoke((command, args) => {
+      if (command === 'get_app_settings') return Promise.resolve(saved);
+      if (command === 'add_opencode_workspace') {
+        if (++attempts === 1) return Promise.reject('Invalid Go key');
+        return Promise.resolve({ settings: saved, usage: liveState, catalog });
+      }
+      return fallback(command, args);
+    }, catalog);
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Manage Studio' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace Go key…' }));
+    const field = screen.getByLabelText('OpenCode Go API key');
+    expect(field).toHaveAttribute('type', 'password');
+    await fireEvent.input(field, { target: { value: 'rejected' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid Go key');
+    expect(field).toHaveValue('');
+    await fireEvent.input(field, { target: { value: ' replacement ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(await screen.findByText('Go key updated')).toBeVisible();
+    expect(mocks.invoke).toHaveBeenCalledWith('add_opencode_workspace', {
+      providerId: id,
+      key: 'replacement',
+    });
+    expect(screen.queryByLabelText('OpenCode Go API key')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Studio' })).toBeVisible();
+    expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
+  });
+
   it('keeps existing accounts after cancelling or failing to add a profile', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     let attempt = 0;
