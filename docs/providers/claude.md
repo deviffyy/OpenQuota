@@ -36,6 +36,33 @@ Spend history is calculated locally from Claude usage logs. It can also include 
 usage recorded by pi and, on macOS, Claude's local agent-mode sessions. These local records are not
 uploaded by OpenQuota.
 
+## Use the Claude Code status line for a separate profile
+
+For a dedicated Claude Code configuration directory, you can have Claude Code report
+limits locally. This mode reads the last five-hour and seven-day percentages and reset
+times that Claude Code supplied. It has no access to model-specific limits or plan details.
+
+1. In your terminal, set `CLAUDE_CONFIG_DIR` to the absolute path of a separate directory
+   such as `~/.config/claude-work` (expand `~` first). Sign in and renew the session in Claude Code.
+2. Configure that profile's [Claude Code status line](https://code.claude.com/docs/en/statusline)
+   to run `openquota claude-statusline`. Use the full quoted path to the executable if it is
+   outside your PATH. If you already use a status line, forward the same JSON to this
+   command from your script and keep your current display.
+3. Start Claude Code with that directory. Once the status line has run, restart OpenQuota.
+   Automatic discovery checks hidden folders in your home directory and folders under
+   `~/.config`. Limits appear after Claude Code reports them on a supported plan.
+
+The command reads JSON from standard input. It saves only a hash of the account and
+organization, the observation time and the two quota windows in
+`.openquota-statusline.json` inside the chosen profile. It prints a short summary for the
+terminal. It never changes Claude Code settings or signs you in. OpenQuota treats those
+limits as cached and drops each window at reset. While the file is present, that profile
+uses local readings without requesting subscription limits over the network.
+
+Keep a directory dedicated to one account and organization. To stop reporting, remove
+the command from that profile's status line. Removing the file and restarting OpenQuota
+restores automatic discovery for that directory.
+
 ## Troubleshooting
 
 - **Not logged in** — run `claude`, complete sign-in, then refresh OpenQuota.

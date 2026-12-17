@@ -134,7 +134,7 @@ fn append_window(
     );
 }
 
-fn append_percent(
+pub(super) fn append_percent(
     output: &mut Vec<QuotaWindow>,
     id: &str,
     label: &str,

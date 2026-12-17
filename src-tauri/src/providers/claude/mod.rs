@@ -3,6 +3,7 @@ pub mod auth;
 mod client;
 mod local_usage;
 mod mapper;
+pub(crate) mod statusline;
 
 use std::{
     path::PathBuf,
@@ -162,6 +163,8 @@ pub enum ClaudeError {
     ConnectionFailed,
     #[error("Local Claude usage logs could not be processed.")]
     LocalUsage,
+    #[error("Claude Code status line unavailable. Check the profile and restart Claude Code.")]
+    StatusLine,
     #[error("Claude account settings could not be loaded.")]
     AccountStore(#[from] crate::storage::StorageError),
     #[error("Claude refresh state is unavailable.")]
@@ -169,6 +172,7 @@ pub enum ClaudeError {
 }
 
 pub struct ClaudeProvider {
+    statusline_only: bool,
     definition: ProviderDefinition,
     credential_scope: ClaudeCredentialScope,
     account_identity: Option<String>,
@@ -272,6 +276,12 @@ impl ClaudeProvider {
                 })
         });
         Self {
+            statusline_only: matches!(
+                config.credential_scope,
+                ClaudeCredentialScope::StatusLine { .. }
+            ) || statusline::enabled(&auth::profile_root(
+                &config.credential_scope,
+            )),
             definition: config.definition,
             credential_scope: config.credential_scope,
             account_identity: config.account_identity,
@@ -293,6 +303,9 @@ impl ClaudeProvider {
     }
 
     fn refresh_inner(&self) -> Result<ProviderRefresh, ClaudeError> {
+        if self.uses_statusline() {
+            return self.refresh_statusline();
+        }
         let (base, _) = api_base_and_keychain_suffix();
         let endpoint = UsageEndpoint::from_base(&base)?;
         self.refresh_inner_with_endpoint(&endpoint)
@@ -370,14 +383,46 @@ impl ClaudeProvider {
             .ok_or(ClaudeError::AccountChanged)
     }
 
-    fn refresh_candidate(
+    fn uses_statusline(&self) -> bool {
+        self.statusline_only || statusline::enabled(&auth::profile_root(&self.credential_scope))
+    }
+
+    fn refresh_statusline(&self) -> Result<ProviderRefresh, ClaudeError> {
+        let identity = self
+            .account_identity
+            .as_deref()
+            .ok_or(ClaudeError::AccountChanged)?;
+        let root = auth::profile_root(&self.credential_scope);
+        let now = Utc::now();
+        self.ensure_account_identity_current()?;
+        let (refreshed_at, quotas) = statusline::read(&root, identity, now)?;
+        let pricing = self.pricing.current();
+        let (usage, mut warnings) = self.local_history(now, &pricing);
+        self.ensure_account_identity_current()?;
+        if quotas.is_empty() {
+            warnings.push("Waiting for Claude Code to report current limits.".into());
+        }
+        Ok(self.provider_refresh(
+            ProviderSnapshot {
+                provider_id: self.provider_id().into(),
+                plan: None,
+                quotas,
+                value_metrics: Vec::new(),
+                status_metrics: Vec::new(),
+                notices: Vec::new(),
+                usage,
+                warnings,
+                refreshed_at,
+            },
+            SnapshotSource::Cache,
+        ))
+    }
+
+    fn local_history(
         &self,
-        credential: &ClaudeCredential,
-        endpoint: &UsageEndpoint,
         now: chrono::DateTime<Utc>,
         pricing: &ModelPricing,
-        credential_generation: &ClaudeCredentialGeneration,
-    ) -> Result<ProviderRefresh, ClaudeError> {
+    ) -> (crate::models::UsageHistory, Vec<String>) {
         let mut warnings = Vec::new();
         let usage = scan_or_cached_usage(
             &self.storage,
@@ -398,6 +443,18 @@ impl ClaudeProvider {
             &mut warnings,
         );
 
+        (usage, warnings)
+    }
+
+    fn refresh_candidate(
+        &self,
+        credential: &ClaudeCredential,
+        endpoint: &UsageEndpoint,
+        now: chrono::DateTime<Utc>,
+        pricing: &ModelPricing,
+        credential_generation: &ClaudeCredentialGeneration,
+    ) -> Result<ProviderRefresh, ClaudeError> {
+        let (usage, warnings) = self.local_history(now, pricing);
         let mut live_usage = self
             .live_usage
             .lock()
@@ -611,11 +668,15 @@ impl crate::providers::UsageProvider for ClaudeProvider {
     }
 
     fn has_local_credentials(&self) -> bool {
+        if self.uses_statusline() {
+            return self.account_identity.is_some();
+        }
         auth::has_local_credentials(&self.credential_scope)
     }
 
     fn can_reuse_saved_snapshot(&self, snapshot: &ProviderSnapshot) -> bool {
-        self.account_identity.is_some()
+        !self.uses_statusline()
+            && self.account_identity.is_some()
             && snapshot.notices.is_empty()
             && (!snapshot.quotas.is_empty() || !snapshot.value_metrics.is_empty())
             && self
@@ -629,6 +690,10 @@ impl crate::providers::UsageProvider for ClaudeProvider {
     }
 
     fn cache_identity(&self) -> CacheIdentity<'_> {
+        if self.uses_statusline() {
+            // Only the locally observed, unexpired windows belong in this view.
+            return CacheIdentity::Unavailable;
+        }
         self.account_identity
             .as_deref()
             .map(CacheIdentity::Resolved)
@@ -664,10 +729,10 @@ fn provider_error(error: ClaudeError) -> ProviderError {
         ClaudeError::InvalidOAuthUrl | ClaudeError::InvalidResponse => Kind::InvalidResponse,
         ClaudeError::RequestFailed(429) => Kind::RateLimited,
         ClaudeError::RequestFailed(_) | ClaudeError::ConnectionFailed => Kind::Network,
-        ClaudeError::LocalUsage => Kind::LocalData,
+        ClaudeError::LocalUsage | ClaudeError::StatusLine => Kind::LocalData,
         ClaudeError::AccountStore(_) | ClaudeError::RefreshStateUnavailable => Kind::Internal,
     };
-    let account_changed = matches!(error, ClaudeError::AccountChanged);
+    let account_changed = matches!(error, ClaudeError::AccountChanged | ClaudeError::StatusLine);
     let error = ProviderError::from_display(kind, error);
     if account_changed {
         error.without_snapshot()
@@ -890,6 +955,53 @@ mod tests {
 
     fn refresh(service: &Arc<ProviderService>, force: bool) -> ProviderViewState {
         tauri::async_runtime::block_on(service.refresh("claude", force))
+    }
+
+    #[test]
+    fn statusline_refresh_is_local_and_never_reverts_to_another_source() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        fs::write(
+            root.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"a","organizationUuid":"org"}}"#,
+        )
+        .unwrap();
+        let scope = ClaudeCredentialScope::ConfigDir {
+            path: root.to_owned(),
+            keychain_literal: String::new(),
+        };
+        let now = Utc::now();
+        let input = serde_json::json!({"rate_limits":{"seven_day":{"used_percentage":12,"resets_at":now.timestamp()+500}}});
+        super::statusline::capture(root, input.to_string().as_bytes(), now).unwrap();
+        let runtime = ClaudeProvider::new_scoped(
+            ClaudeRuntimeConfig {
+                definition: definition(),
+                account_identity: accounts::identity_for_scope(&scope),
+                credential_scope: scope,
+                log_roots: vec![root.to_owned()],
+                include_standard_logs: false,
+                include_pi: false,
+            },
+            Arc::new(Storage::open(&root.join("openquota.db")).unwrap()),
+            Arc::new(PricingStore::new(root.join("pricing")).unwrap()),
+            ClaudeClient::new().unwrap(),
+        );
+        assert!(runtime.has_local_credentials());
+        assert_eq!(runtime.cache_identity(), CacheIdentity::Unavailable);
+        let loaded = runtime.refresh_for_service().unwrap();
+        assert_eq!(loaded.snapshot.quotas[0].used_percent, 12.0);
+        assert_eq!(loaded.snapshot.refreshed_at, now);
+        assert_eq!(loaded.source, SnapshotSource::Cache);
+        fs::remove_file(root.join(".openquota-statusline.json")).unwrap();
+        assert!(matches!(
+            runtime.refresh_inner(),
+            Err(ClaudeError::StatusLine)
+        ));
+        assert!(runtime
+            .refresh_for_service()
+            .err()
+            .unwrap()
+            .discards_snapshot());
     }
 
     #[test]
