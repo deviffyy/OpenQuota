@@ -74,6 +74,10 @@ percentage averages the accounts reporting that limit. A count such as **1/2** m
 account contributed. The reset time is the next known reset, and a reset credit total is
 read-only. Expand **2 accounts** to see individual limits, actions and pins.
 
+The tray and menu bar combine matching pinned limits too. A limit contributes when visible on
+the dashboard or pinned on that account. Turning the option off restores the individual
+readings with their original pins.
+
 By default, **Usage Trend** appears once below the accounts. Expand the arrow below the trend
 to see token counts and estimated costs for today, yesterday and the last 30 days. Hover over a
 reading for the model breakdown when available. In **Customize**, changes to these metrics apply

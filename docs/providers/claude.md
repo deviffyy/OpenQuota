@@ -33,6 +33,10 @@ percentage averages accounts reporting the same limit and period. The reset time
 known reset. Extra usage adds each account's remaining budget separately and keeps uncapped
 spending on its own row. Expand the account count to see individual limits and local history.
 
+The tray and menu bar combine matching pinned limits too. Pinning a limit on one account
+includes the other accounts that show it. Local history stays separate. Turning the option off
+restores the individual readings with their original pins.
+
 Live subscription limits currently require a Claude Code login. On macOS, OpenQuota can recognize
 that Claude Desktop is installed, but it does not reuse Desktop's encrypted session. Run `claude`
 and sign in once if Desktop is your only Claude login.

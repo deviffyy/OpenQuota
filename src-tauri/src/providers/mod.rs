@@ -23,6 +23,7 @@ pub mod zai;
 
 pub use detection::{detect_local_credentials, CredentialProbeResults, CredentialProbeStatus};
 pub use registry::ProviderRegistry;
+pub(crate) use registry::RegistrySnapshot;
 
 use crate::models::{ApiKeyStatus, ProviderDefinition, ProviderErrorKind, ProviderSnapshot};
 
