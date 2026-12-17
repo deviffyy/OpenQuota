@@ -5,6 +5,7 @@
   import Icon from './Icon.svelte';
   import ProviderIcon from './ProviderIcon.svelte';
   import WorkspaceKeyForm from './WorkspaceKeyForm.svelte';
+  import ClaudeProfileSetup from './ClaudeProfileSetup.svelte';
   import { reorderFlip } from './motion';
   import { pointerReorder } from './pointerReorder';
 
@@ -155,16 +156,7 @@
           <span><b>Claude Code</b><small>Link a local status line</small></span>
         </button>
         {#if localProfile}
-          <p class="local-help">
-            Sign in with Claude Code in a separate configuration folder. Set its status line to
-            <code>openquota claude-statusline</code> and start Claude Code.
-          </p>
-          <button
-            type="button"
-            class="profile-action"
-            disabled={accounts.pending}
-            onclick={accounts.localProfile}>Choose Claude Code folder…</button
-          >
+          <ClaudeProfileSetup pending={accounts.pending} onChoose={accounts.localProfile} />
         {/if}
         <button
           type="button"
@@ -278,17 +270,6 @@
 </section>
 
 <style>
-  .local-help {
-    margin: 4px 10px;
-    font-size: 11px;
-    color: var(--secondary);
-    line-height: 1.4;
-  }
-  code {
-    color: var(--text);
-    user-select: text;
-    overflow-wrap: anywhere;
-  }
   .combine-accounts {
     display: flex;
     align-items: center;

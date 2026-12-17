@@ -517,6 +517,7 @@ pub fn run() {
             commands::bootstrap::get_bootstrap_state,
             commands::accounts::add_codex_profile,
             commands::accounts::link_claude_profile,
+            commands::accounts::claude_statusline_settings,
             commands::accounts::remove_claude_profile,
             commands::accounts::add_opencode_workspace,
             commands::accounts::remove_opencode_workspace,

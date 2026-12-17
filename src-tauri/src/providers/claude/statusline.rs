@@ -38,6 +38,36 @@ struct Reading {
     limits: Limits,
 }
 
+pub(crate) fn setup_command(executable: &str, windows: bool) -> Option<String> {
+    if executable.is_empty() || executable.contains(char::is_control) {
+        return None;
+    }
+    if !windows {
+        let path = executable.replace('\'', "'\\''");
+        return Some(format!("'{path}' claude-statusline"));
+    }
+    // Claude Code can use either Git Bash or PowerShell. Both accept an
+    // unquoted drive path with forward slashes when it contains no shell syntax.
+    let path = executable
+        .strip_prefix(r"\\?\")
+        .unwrap_or(executable)
+        .replace('\\', "/");
+    if path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b":/_.-".contains(&b))
+    {
+        return Some(format!("{path} claude-statusline"));
+    }
+    // Avoid interpolating an install path in the outer shell.
+    if path.contains(['$', '`', '"']) {
+        return None;
+    }
+    let quoted = path.replace('\'', "''");
+    Some(format!(
+        r#"powershell.exe -NoProfile -NonInteractive -Command "& '{quoted}' claude-statusline""#
+    ))
+}
+
 pub(crate) fn run() -> bool {
     let Some(root) = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from) else {
         return false;
@@ -195,6 +225,25 @@ mod tests {
             "oauthAccount":{"accountUuid":"user","organizationUuid":org,"emailAddress":"private@example.invalid"}
         }).to_string()).unwrap();
         accounts::profile_identity(path).unwrap()
+    }
+
+    #[test]
+    fn setup_command_preserves_paths_without_evaluating_shell_syntax() {
+        assert_eq!(
+            setup_command(r"C:\Apps\OpenQuota.exe", true).unwrap(),
+            "C:/Apps/OpenQuota.exe claude-statusline"
+        );
+        assert_eq!(
+            setup_command(r"C:\Apps & Tools\O'Connor\openquota.exe", true).unwrap(),
+            r#"powershell.exe -NoProfile -NonInteractive -Command "& 'C:/Apps & Tools/O''Connor/openquota.exe' claude-statusline""#
+        );
+        assert_eq!(
+            setup_command("/Apps/O'Connor $home/app", false).unwrap(),
+            r#"'/Apps/O'\''Connor $home/app' claude-statusline"#
+        );
+        assert!(setup_command("C:/Apps/$name", true).is_none());
+        assert!(setup_command("C:/Apps/`name", true).is_none());
+        assert!(setup_command("/Apps/\napp", false).is_none());
     }
 
     #[test]

@@ -1046,6 +1046,11 @@ describe('OpenQuota dashboard', () => {
     const state = structuredClone(claudeState);
     state.snapshot!.providerId = id;
     state.source = 'cache';
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const snippet = JSON.stringify({
+      statusLine: { type: 'command', command: "'/Apps/quota' claude-statusline" },
+    });
     const link = vi
       .fn()
       .mockResolvedValueOnce(null)
@@ -1056,6 +1061,7 @@ describe('OpenQuota dashboard', () => {
       })
       .mockRejectedValueOnce('Select the same Claude account and organization to reconnect.');
     mockInvoke((cmd, args) => {
+      if (cmd === 'claude_statusline_settings') return Promise.resolve(snippet);
       if (cmd === 'link_claude_profile') return link(args);
       if (cmd === 'remove_claude_profile')
         return Promise.resolve({
@@ -1070,6 +1076,11 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
     await fireEvent.click(screen.getByRole('button', { name: /Link a local status line/ }));
+    expect(writeText).not.toHaveBeenCalled();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Copy status line settings' }));
+    expect(await screen.findByText('Settings copied')).toBeVisible();
+    expect(writeText).toHaveBeenCalledWith(snippet);
+    expect(screen.queryByText(/\/Apps\/quota/)).not.toBeInTheDocument();
     const folder = screen.getByRole('button', { name: /Choose Claude Code folder/ });
     await fireEvent.click(folder);
     expect(link).toHaveBeenCalledWith({ providerId: null });

@@ -281,6 +281,27 @@ pub async fn sign_in_codex(
 }
 
 #[tauri::command]
+pub fn claude_statusline_settings() -> Result<String, String> {
+    let executable = std::env::current_exe().map_err(|_| "OpenQuota path unavailable.")?;
+    #[cfg(target_os = "linux")]
+    let executable = std::env::var_os("APPIMAGE")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_file())
+        .unwrap_or(executable);
+    let command = crate::providers::claude::statusline::setup_command(
+        executable
+            .to_str()
+            .ok_or("OpenQuota path is not valid Unicode.")?,
+        cfg!(windows),
+    )
+    .ok_or("This install path needs a custom status line command.")?;
+    serde_json::to_string_pretty(&serde_json::json!({
+        "statusLine": { "type": "command", "command": command }
+    }))
+    .map_err(|_| "Could not format the status line settings.".into())
+}
+
+#[tauri::command]
 pub async fn link_claude_profile(
     app: AppHandle,
     popup: State<'_, crate::popup::PopupDismissGuard>,

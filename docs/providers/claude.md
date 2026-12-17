@@ -53,10 +53,11 @@ times that Claude Code supplied. It has no access to model-specific limits or pl
 
 1. In your terminal, set `CLAUDE_CONFIG_DIR` to the absolute path of a separate directory
    such as `~/.config/claude-work` (expand `~` first). Sign in and renew the session in Claude Code.
-2. Configure that profile's [Claude Code status line](https://code.claude.com/docs/en/statusline)
-   to run `openquota claude-statusline`. Use the full quoted path to the executable if it is
-   outside your PATH. If you already use a status line, forward the same JSON to this
-   command from your script and keep your current display.
+2. In **Accounts → Add account → Claude Code**, choose **Copy status line settings**.
+   Merge the copied `statusLine` entry into that profile's `settings.json`. It includes
+   the full path to OpenQuota on this computer. Keep that path private. If you already
+   use a [status line](https://code.claude.com/docs/en/statusline), keep your script
+   and forward the same input to the copied command.
 3. Start Claude Code with that directory. Once the status line has run, open
    **Accounts → Add account → Claude Code → Choose Claude Code folder** and pick that
    directory. Limits appear after Claude Code reports them on a supported plan.

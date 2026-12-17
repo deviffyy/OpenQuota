@@ -53,6 +53,10 @@ export function addCodexProfile() {
   return invoke<BootstrapState | null>('add_codex_profile');
 }
 
+export function claudeStatuslineSettings() {
+  return invoke<string>('claude_statusline_settings');
+}
+
 export function linkClaudeProfile(providerId?: string) {
   return invoke<BootstrapState | null>('link_claude_profile', { providerId: providerId ?? null });
 }
