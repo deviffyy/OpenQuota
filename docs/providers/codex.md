@@ -86,13 +86,26 @@ The tray and menu bar combine matching pinned limits too. A limit contributes wh
 the dashboard or pinned on that account. Turning the option off restores the individual
 readings with their original pins.
 
+### Profile activity
+
+Expand an individual Codex card and choose **Profile activity** to request the profile's
+lifetime token total and up to 30 recent reported days. The request runs only when you open
+the report. It requires a verified live account and, for browser sign-ins, a Codex CLI version
+that supports profile activity.
+
+These are profile totals. They may span workspaces and should not be added across cards.
+Missing days stay blank. The report never contributes to **Total Spend** and does not read
+conversation content.
+
+### Local history
+
 By default, **Usage Trend** appears once below the accounts. Expand the arrow below the trend
 to see token counts and estimated costs for today, yesterday and the last 30 days. Hover over a
 reading for the model breakdown when available. In **Customize**, changes to these metrics apply
 to all Codex accounts.
 
-The readings use local logs from enabled CLI and folder connections. A browser login supplies
-quotas and credits only. Local logs can span accounts, so **Total Spend** counts them once
+The readings use local logs from enabled CLI and folder connections. Browser sign-ins do not
+add local logs. Local logs can span accounts, so **Total Spend** counts them once
 under **Codex**. Removing the last profile restores the usual history metrics.
 
 To disconnect a profile, open it in **Accounts** and choose **Remove account**. OpenQuota clears

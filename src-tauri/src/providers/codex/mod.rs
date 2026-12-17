@@ -1,3 +1,4 @@
+pub(crate) mod activity;
 pub mod auth;
 pub(crate) mod browser;
 pub mod client;

@@ -17,7 +17,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{auth, mapper, CodexError};
+use super::{activity::ProfileActivity, auth, mapper, CodexError};
 use crate::models::ProviderSnapshot;
 
 mod reset;
@@ -247,12 +247,7 @@ impl Server {
     }
 
     async fn read(&mut self) -> Result<Reading, CodexError> {
-        let sessions = self
-            .call(
-                "accountSession/list",
-                json!({"refreshWorkspaceMetadata":false}),
-            )
-            .await?;
+        let sessions = sessions(self).await?;
         let account = active_session(&sessions)?;
         let limits = self.call("account/rateLimits/read", json!({})).await?;
         reading(account, &limits)
@@ -338,6 +333,65 @@ impl Reading {
             account: None,
         }
     }
+}
+
+trait Session {
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexError>;
+}
+
+impl Session for Server {
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexError> {
+        self.call(method, params).await
+    }
+}
+
+async fn sessions(session: &mut impl Session) -> Result<Value, CodexError> {
+    session
+        .request(
+            "accountSession/list",
+            json!({"refreshWorkspaceMetadata":false}),
+        )
+        .await
+}
+
+fn same_login(account: &Value, current: &Value) -> bool {
+    account["sessionId"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty())
+        && current["sessionId"] == account["sessionId"]
+        && current["selectedWorkspaceAccountId"] == account["selectedWorkspaceAccountId"]
+        && current["userId"] == account["userId"]
+}
+
+pub(super) async fn activity(home: &Path, identity: &str) -> Result<ProfileActivity, CodexError> {
+    let mut server = Server::start(home).await?;
+    let result = read_activity(&mut server, identity).await;
+    server.stop().await;
+    result
+}
+
+async fn read_activity(
+    server: &mut impl Session,
+    identity: &str,
+) -> Result<ProfileActivity, CodexError> {
+    let before = sessions(server).await?;
+    let account = active_session(&before)?;
+    let required = |v: &Value| {
+        v.as_str()
+            .and_then(auth::nonempty_lowercase)
+            .ok_or(CodexError::UnverifiedAccount)
+    };
+    let user = required(&account["userId"])?;
+    let workspace = required(&account["selectedWorkspaceAccountId"])?;
+    if auth::member_key_for(&workspace, &user) != identity {
+        return Err(CodexError::ProfileChanged);
+    }
+    let result = server.request("account/usage/read", json!({})).await?;
+    let after = sessions(server).await?;
+    if !same_login(account, active_session(&after)?) {
+        return Err(CodexError::ProfileChanged);
+    }
+    ProfileActivity::parse(&result)
 }
 
 fn active_session(result: &Value) -> Result<&Value, CodexError> {
@@ -464,6 +518,56 @@ pub(crate) async fn disconnect(home: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_activity_does_not_cross_a_workspace_switch_or_request_thread_data() {
+        struct ActivitySession {
+            read: bool,
+            switched: bool,
+        }
+        impl Session for ActivitySession {
+            async fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexError> {
+                Ok(match method {
+                    "accountSession/list" => {
+                        let workspace = if self.read && self.switched {
+                            "personal"
+                        } else {
+                            "work"
+                        };
+                        json!({"sessions":[{"isActive":true,"sessionId":"one","userId":"member","selectedWorkspaceAccountId":workspace}]})
+                    }
+                    "account/usage/read" => {
+                        assert_eq!(params, json!({}));
+                        self.read = true;
+                        json!({"summary":{"lifetimeTokens":1000}})
+                    }
+                    _ => panic!("unexpected method"),
+                })
+            }
+        }
+        let mut session = ActivitySession {
+            read: false,
+            switched: true,
+        };
+        let read = |s: &mut ActivitySession, workspace: &str| {
+            tauri::async_runtime::block_on(read_activity(
+                s,
+                &auth::member_key_for(workspace, "member"),
+            ))
+        };
+        assert!(matches!(
+            read(&mut session, "personal"),
+            Err(CodexError::ProfileChanged)
+        ));
+        assert!(!session.read);
+        assert!(matches!(
+            read(&mut session, "work"),
+            Err(CodexError::ProfileChanged)
+        ));
+        assert!(session.read);
+        session.switched = false;
+        assert!(read(&mut session, "work").is_ok());
+    }
 
     #[test]
     fn rpc_errors_use_structured_details_only() {

@@ -87,7 +87,8 @@ pub(super) fn connected(storage: &Storage) -> Result<Vec<(String, Connection)>, 
 pub(crate) struct CodexProfiles {
     storage: Arc<Storage>,
     pricing: Arc<PricingStore>,
-    client: CodexClient,
+    pub(super) client: CodexClient,
+    pub(super) activity_limits: super::RateLimits,
     root: PathBuf,
 }
 
@@ -101,6 +102,7 @@ impl CodexProfiles {
             storage,
             pricing,
             client: CodexClient::new()?,
+            activity_limits: Default::default(),
             root,
         })
     }
@@ -386,6 +388,51 @@ mod tests {
             .map(|p| p.display_name)
             .collect();
         assert_eq!(names, ["Codex", "Codex Account 1", "Codex Account 2"]);
+    }
+
+    #[test]
+    fn activity_backoff_and_live_quota_are_independent_for_each_login() {
+        let dir = tempdir().unwrap();
+        let mut profiles = profiles(dir.path());
+        let mut accounts = Vec::new();
+        for (id, workspace) in [("codex@00000001", "work"), ("codex@00000002", "personal")] {
+            let path = dir.path().join(workspace);
+            let identity = login(&path, "owner", workspace).profile_key().unwrap();
+            profiles
+                .storage
+                .save_provider_account_record(
+                    "codex",
+                    &identity,
+                    id,
+                    &json!({"profileHome":path}).to_string(),
+                )
+                .unwrap();
+            accounts.push((id, identity));
+        }
+        let (work, work_key) = &accounts[0];
+        let (personal, personal_key) = &accounts[1];
+        let limited = test_http::serve_once(429, &[("Retry-After", "120")], "{}");
+        profiles.client =
+            CodexClient::with_endpoints(&limited, "", "", Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            profiles.activity(work, work_key),
+            Err(CodexError::RateLimited(_))
+        ));
+        let ok = test_http::serve_once(200, &[], r#"{"stats":{"lifetime_tokens":123}}"#);
+        profiles.client = CodexClient::with_endpoints(&ok, "", "", Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            profiles.activity(work, work_key),
+            Err(CodexError::RateLimited(_))
+        ));
+        assert!(profiles.activity(personal, personal_key).is_ok());
+        profiles.client = client(200);
+        let runtime = profiles
+            .saved()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.definition().id == *work)
+            .unwrap();
+        assert!(runtime.refresh_for_service().is_ok());
     }
 
     #[test]

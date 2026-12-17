@@ -34,6 +34,11 @@ export interface StatusMetric {
   subtitle?: string | null;
 }
 
+export interface ProfileActivity {
+  lifetimeTokens: number | null;
+  daily: Record<string, number>;
+}
+
 export interface ResetTarget {
   providerId: string;
   refreshedAt: string;
@@ -187,6 +192,7 @@ export interface ProviderDefinition {
 export interface ProviderCatalog {
   providers: ProviderDefinition[];
   combinableFamilies?: string[];
+  activityFamilies?: string[];
   accountAliases?: Record<string, string>;
   apiKeyProviderIds?: string[];
   profileProviderIds?: string[];

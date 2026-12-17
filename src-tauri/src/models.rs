@@ -264,6 +264,26 @@ impl Default for ProviderViewState {
 }
 
 impl ProviderViewState {
+    pub(crate) fn live_reading(
+        &self,
+        provider: &str,
+        identity: &str,
+        as_of: DateTime<Utc>,
+    ) -> Option<&ProviderSnapshot> {
+        if self.source != SnapshotSource::Live
+            || self.covered
+            || self.refreshing
+            || self.stale
+            || self.error.is_some()
+            || self.snapshot_identity.as_deref() != Some(identity)
+        {
+            return None;
+        }
+        self.snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.provider_id == provider && snapshot.refreshed_at == as_of)
+    }
+
     pub fn from_cache(snapshot: ProviderSnapshot, identity: Option<&str>) -> Self {
         Self {
             snapshot_identity: identity.map(str::to_owned),
@@ -578,6 +598,8 @@ pub struct ProviderCatalog {
     pub providers: Vec<ProviderDefinition>,
     #[serde(default)]
     pub combinable_families: Vec<String>,
+    #[serde(default)]
+    pub activity_families: Vec<String>,
     #[serde(default)]
     pub account_aliases: BTreeMap<String, String>,
     #[serde(default)]

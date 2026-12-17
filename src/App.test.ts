@@ -223,6 +223,53 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
   });
 
+  it('loads profile activity on demand and discards a response after the account refreshes', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let complete!: () => void;
+    const delayed = new Promise((resolve) => {
+      complete = () => resolve({ lifetimeTokens: 999, daily: {} });
+    });
+    const activity = vi
+      .fn()
+      .mockReturnValueOnce(delayed)
+      .mockRejectedValueOnce('Temporarily unavailable')
+      .mockResolvedValue({ lifetimeTokens: 75, daily: { '2026-07-01': 0, '2026-07-03': 42 } });
+    mockInvoke((cmd, args) =>
+      cmd === 'codex_profile_activity' ? activity(args) : fallback(cmd, args),
+    );
+    render(App);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    const button = () => screen.getByRole('button', { name: 'Profile activity' });
+    expect(activity).not.toHaveBeenCalled();
+    await fireEvent.click(button());
+    expect(activity).toHaveBeenCalledWith({
+      providerId: 'codex',
+      refreshedAt: codexState.snapshot!.refreshedAt,
+    });
+    const update = mocks.listen.mock.calls.find(([name]) => name === 'usage-state')![1];
+    const next = structuredClone(liveState);
+    next.providers.codex.snapshot!.refreshedAt = '2026-07-10T10:10:00Z';
+    update({ payload: next });
+    await waitFor(() => expect(button()).toHaveAttribute('aria-expanded', 'false'));
+    complete();
+    await delayed;
+    await fireEvent.click(button());
+    expect(await screen.findByText('Temporarily unavailable')).toBeVisible();
+    expect(screen.queryByText('999')).not.toBeInTheDocument();
+    await fireEvent.click(button());
+    await fireEvent.click(button());
+    const report = within(await screen.findByRole('region', { name: 'Profile tokens' }));
+    expect(report.getByText('75')).toBeVisible();
+    expect(report.getAllByRole('listitem')).toHaveLength(2);
+    expect(report.getAllByRole('listitem')[0]).toHaveTextContent('42');
+    expect(report.getAllByRole('listitem')[1]).toHaveTextContent('0');
+    await fireEvent.click(button());
+    await fireEvent.click(button());
+    expect(activity).toHaveBeenCalledTimes(3);
+    update({ payload: { providers: { codex: { ...codexState, source: 'cache' } } } });
+    await waitFor(() => expect(screen.queryByText('Profile activity')).not.toBeInTheDocument());
+  });
+
   it('omits the covered CLI card from the share menu', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     mockInvoke((command, args) => {

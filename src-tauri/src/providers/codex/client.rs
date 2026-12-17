@@ -60,10 +60,30 @@ impl CodexClient {
         access_token: &str,
         account_id: Option<&str>,
     ) -> Result<UsageResponse, CodexError> {
+        self.get_usage(&self.usage_url, access_token, account_id)
+    }
+
+    pub(super) fn fetch_profile(
+        &self,
+        access_token: &str,
+        account_id: Option<&str>,
+    ) -> Result<UsageResponse, CodexError> {
+        let url = reqwest::Url::parse(&self.usage_url)
+            .and_then(|url| url.join("profiles/me"))
+            .map_err(|_| CodexError::ConnectionFailed)?;
+        self.get_usage(url.as_str(), access_token, account_id)
+    }
+
+    fn get_usage(
+        &self,
+        url: &str,
+        access_token: &str,
+        account_id: Option<&str>,
+    ) -> Result<UsageResponse, CodexError> {
         let started = std::time::Instant::now();
         let mut request = self
             .client
-            .get(&self.usage_url)
+            .get(url)
             .bearer_auth(access_token)
             .header("Accept", "application/json");
         if let Some(account_id) = account_id.filter(|value| !value.is_empty()) {
@@ -253,6 +273,20 @@ mod tests {
             stream.write_all(response.as_bytes()).unwrap();
         });
         (format!("http://{address}"), receiver)
+    }
+
+    #[test]
+    fn activity_only_reads_the_selected_profile() {
+        let (base, request) = capture_once(r#"{"stats":{"lifetime_tokens":42}}"#);
+        let response = client(&base)
+            .fetch_profile("test-token", Some("selected"))
+            .unwrap();
+        assert_eq!(response.body["stats"]["lifetime_tokens"], 42);
+        let request = request.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(request.starts_with("GET /profiles/me HTTP/1.1"));
+        assert!(request
+            .to_lowercase()
+            .contains("chatgpt-account-id: selected"));
     }
 
     #[test]

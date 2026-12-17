@@ -519,6 +519,7 @@ pub fn run() {
             commands::provider::delete_provider_api_key,
             commands::usage::refresh_usage,
             commands::usage::refresh_provider_usage,
+            commands::usage::codex_profile_activity,
             commands::usage::claim_codex_reset_credit,
             commands::settings::get_app_settings,
             commands::settings::save_app_settings,

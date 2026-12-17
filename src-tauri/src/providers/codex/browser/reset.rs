@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::{active_session, reading, CodexError, Server};
+use super::{active_session, reading, same_login, sessions, CodexError, Server, Session};
 use crate::providers::codex::reset_claim::ResetClaimOutcome as Outcome;
 
 pub(in crate::providers::codex) async fn claim_reset(
@@ -18,25 +18,6 @@ pub(in crate::providers::codex) async fn claim_reset(
     let result = claim(&mut server, identity, request_id, select, still_current).await;
     server.stop().await;
     result.unwrap_or(Outcome::Failed)
-}
-
-trait Session {
-    async fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexError>;
-}
-
-impl Session for Server {
-    async fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexError> {
-        self.call(method, params).await
-    }
-}
-
-async fn sessions(session: &mut impl Session) -> Result<Value, CodexError> {
-    session
-        .request(
-            "accountSession/list",
-            json!({"refreshWorkspaceMetadata":false}),
-        )
-        .await
 }
 
 async fn claim(
@@ -60,12 +41,7 @@ async fn claim(
     // A refresh, disconnect or workspace switch can race the credit lookup.
     let after = sessions(server).await?;
     let current = active_session(&after)?;
-    if account["sessionId"].as_str().is_none_or(|id| id.is_empty())
-        || current["sessionId"] != account["sessionId"]
-        || current["selectedWorkspaceAccountId"] != account["selectedWorkspaceAccountId"]
-        || current["userId"] != account["userId"]
-        || !still_current()
-    {
+    if !same_login(account, current) || !still_current() {
         return Err(CodexError::ProfileChanged);
     }
     let response = server

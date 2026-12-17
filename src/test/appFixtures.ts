@@ -70,6 +70,7 @@ function value(id: string, label: string, sourceId: string): MetricDefinition {
 
 export const providerCatalog: ProviderCatalog = {
   combinableFamilies: ['claude', 'codex'],
+  activityFamilies: ['codex'],
   apiKeyProviderIds: ['openrouter'],
   providers: [
     {
