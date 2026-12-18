@@ -49,6 +49,7 @@ from this repository's official release page; on macOS, manual approval may be r
 
 ## Supported providers
 
+- **[Abliterator](docs/providers/abliterator.md)** — prepaid balance, plan credit, key spend, and activity history
 - **[Claude Code](docs/providers/claude.md)** — multiple accounts, session and weekly limits,
   model-specific usage, token history, and estimated spend
 - **[Codex](docs/providers/codex.md)** — session and weekly limits, credits, token history, model
@@ -79,6 +80,8 @@ available in API-key-only sessions.
 - **Tray or floating dashboard.** View quotas in a compact popup, or keep the panel open and move it
   around your desktop.
 - **Pinned metrics.** Keep important values visible in the tray or macOS menu bar.
+- **Zero-Waste Calculator.** Each quota shows the latest **Start Using By** time so remaining allowance is used before it resets, plus a subscription-end countdown.
+- **Yearly spend.** Total Spend now includes a rolling 1 Year view built from local logs and OpenQuota's daily spend ledger.
 - **Used or left.** Display how much quota you have consumed or how much remains.
 - **Usage history.** Review today, yesterday, and the last 30 days of token usage and estimated
   spend.
