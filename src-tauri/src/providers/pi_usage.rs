@@ -97,7 +97,7 @@ fn scan_directory_into(
     let since = now
         .with_timezone(&Local)
         .date_naive()
-        .checked_sub_days(Days::new(30))
+        .checked_sub_days(Days::new(365))
         .unwrap_or(NaiveDate::MIN);
     Ok(aggregate_into(
         deduplicate(events),

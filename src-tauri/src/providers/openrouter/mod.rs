@@ -9,8 +9,8 @@ use thiserror::Error;
 
 use crate::{
     models::{
-        ApiKeyStatus, MetricDefinition, MetricSection, ProviderDefinition, ProviderErrorKind,
-        ProviderLink, ProviderSnapshot, UsageHistory,
+        ApiKeyStatus, DailyUsage, MetricDefinition, MetricSection, ProviderDefinition,
+        ProviderErrorKind, ProviderLink, ProviderSnapshot, UsageHistory, UsagePeriod,
     },
     providers::api_key::ApiKeyStore,
 };
@@ -185,6 +185,43 @@ impl OpenRouterProvider {
             values.extend(mapped.values);
         }
         if !quotas.is_empty() || !values.is_empty() {
+            let now = Utc::now();
+            let dollar = |id: &str| {
+                values
+                    .iter()
+                    .find(|metric| metric.id == id)
+                    .and_then(|metric| metric.values.first())
+                    .map(|value| value.number.max(0.0))
+            };
+            let today_cost = dollar("today");
+            let month_cost = dollar("month");
+            let mut usage = UsageHistory::default();
+            if let Some(cost) = today_cost {
+                usage.daily.push(DailyUsage {
+                    date: now.with_timezone(&chrono::Local).date_naive().to_string(),
+                    tokens: 0,
+                    estimated_cost_usd: Some(cost),
+                    estimate_complete: true,
+                });
+                usage.today = Some(UsagePeriod {
+                    tokens: 0,
+                    estimated_cost_usd: Some(cost),
+                    cost_estimated: false,
+                    estimate_complete: true,
+                    model_breakdown: None,
+                    unknown_models: Vec::new(),
+                });
+            }
+            if let Some(cost) = month_cost {
+                usage.last_30_days = Some(UsagePeriod {
+                    tokens: 0,
+                    estimated_cost_usd: Some(cost),
+                    cost_estimated: false,
+                    estimate_complete: true,
+                    model_breakdown: None,
+                    unknown_models: Vec::new(),
+                });
+            }
             return Ok(ProviderSnapshot {
                 provider_id: "openrouter".into(),
                 plan,
@@ -192,9 +229,9 @@ impl OpenRouterProvider {
                 value_metrics: values,
                 status_metrics: Vec::new(),
                 notices: Vec::new(),
-                usage: UsageHistory::default(),
+                usage,
                 warnings: Vec::new(),
-                refreshed_at: Utc::now(),
+                refreshed_at: now,
             });
         }
         if credits.is_auth_failure() && key.is_auth_failure() {
