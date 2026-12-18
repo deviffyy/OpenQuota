@@ -184,6 +184,8 @@ pub struct UsageHistory {
     pub today: Option<UsagePeriod>,
     pub yesterday: Option<UsagePeriod>,
     pub last_30_days: Option<UsagePeriod>,
+    #[serde(default)]
+    pub last_year: Option<UsagePeriod>,
     pub daily: Vec<DailyUsage>,
     pub unknown_models: Vec<String>,
 }
@@ -671,6 +673,7 @@ pub enum UsagePeriodSelection {
     Today,
     Yesterday,
     Last30Days,
+    LastYear,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

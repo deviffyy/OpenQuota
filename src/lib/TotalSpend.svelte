@@ -25,7 +25,13 @@
   const providerNames = $derived(providers.map((provider) => providerDisplayName(provider.id)));
   const ringSegments = $derived(spendRingArcs(projection.slices));
   const periodIndex = $derived(
-    settings.totalSpendPeriod === 'today' ? 0 : settings.totalSpendPeriod === 'yesterday' ? 1 : 2,
+    settings.totalSpendPeriod === 'today'
+      ? 0
+      : settings.totalSpendPeriod === 'yesterday'
+        ? 1
+        : settings.totalSpendPeriod === 'last30Days'
+          ? 2
+          : 3,
   );
   let shareCopied = $state(false);
   let shareTimer: ReturnType<typeof setTimeout> | undefined;
@@ -108,7 +114,7 @@
         style={`transform: translateX(${periodIndex * 100}%)`}
         aria-hidden="true"
       ></span>
-      {#each [['today', 'Today'], ['yesterday', 'Yesterday'], ['last30Days', '30 Days']] as option (option[0])}
+      {#each [['today', 'Today'], ['yesterday', 'Yesterday'], ['last30Days', '30 Days'], ['lastYear', '1 Year']] as option (option[0])}
         <button
           class:active={settings.totalSpendPeriod === option[0]}
           type="button"
@@ -206,7 +212,7 @@
       top: 3px;
       bottom: 3px;
       left: 3px;
-      width: calc((100% - 6px) / 3);
+      width: calc((100% - 6px) / 4);
       border-radius: 999px;
       background: var(--tray);
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);

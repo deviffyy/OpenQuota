@@ -79,6 +79,7 @@ available in API-key-only sessions.
 - **Tray or floating dashboard.** View quotas in a compact popup, or keep the panel open and move it
   around your desktop.
 - **Pinned metrics.** Keep important values visible in the tray or macOS menu bar.
+- **Yearly spend.** Total Spend now includes a rolling 1 Year view built from local logs and OpenQuota's daily spend ledger.
 - **Used or left.** Display how much quota you have consumed or how much remains.
 - **Usage history.** Review today, yesterday, and the last 30 days of token usage and estimated
   spend.
