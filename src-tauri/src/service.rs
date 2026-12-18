@@ -492,6 +492,14 @@ impl ProviderService {
                         .is_err()
                 })
             });
+        let mut result = result;
+        if !account_error {
+            if let Ok(refresh) = result.as_mut() {
+                if refresh.source == SnapshotSource::Live {
+                    let _ = self.storage.merge_spend_ledger_into(&mut refresh.snapshot);
+                }
+            }
+        }
         let cache_error = !account_error
             && result.as_ref().ok().is_some_and(|refresh| {
                 refresh.source == SnapshotSource::Live

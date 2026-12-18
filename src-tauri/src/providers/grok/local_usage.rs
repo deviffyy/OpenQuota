@@ -197,7 +197,7 @@ fn model_id(message: &str, context: &Map<String, Value>) -> Option<String> {
 
 fn aggregate(events: Vec<TokenEvent>, now: DateTime<Utc>, pricing: &ModelPricing) -> UsageHistory {
     let today = now.with_timezone(&Local).date_naive();
-    let since = today.checked_sub_days(Days::new(30)).unwrap_or(today);
+    let since = today.checked_sub_days(Days::new(365)).unwrap_or(today);
     let mut accumulator = DailyUsageAccumulator::default();
 
     for event in events {
@@ -307,7 +307,9 @@ mod tests {
 {"ts":"2026-06-18T09:00:00Z","pid":1,"msg":"shell.turn.inference_done","ctx":{"loop_index":3}}"#;
         let history = aggregate(parse_jsonl(content), now(), &test_bundled_pricing());
         assert!(history.today.is_none());
-        assert!(history.daily.is_empty());
+        assert!(history.last_30_days.is_none());
+        assert_eq!(history.daily.len(), 1);
+        assert!(history.last_year.is_some());
     }
 
     #[test]
