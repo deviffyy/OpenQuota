@@ -506,7 +506,8 @@ mod tests {
     #[test]
     fn builtin_provider_catalog_keeps_the_product_defaults() {
         use crate::providers::{
-            antigravity, claude, codex, copilot, cursor, devin, grok, opencode, openrouter, zai,
+            antigravity, claude, codex, copilot, cursor, devin, gemini, gemini_token, grok,
+            opencode, openrouter, zai,
         };
 
         let registry = ProviderRegistry::new(vec![
@@ -520,6 +521,8 @@ mod tests {
             runtime(opencode::definition()),
             runtime(openrouter::definition()),
             runtime(zai::definition()),
+            runtime(gemini::definition()),
+            runtime(gemini_token::definition()),
         ])
         .unwrap();
         let catalog = registry.catalog();
@@ -541,6 +544,8 @@ mod tests {
                 "opencode",
                 "openrouter",
                 "zai",
+                "gemini",
+                "geminiToken",
             ]
         );
         assert_eq!(
@@ -576,6 +581,8 @@ mod tests {
             "opencode",
             "openrouter",
             "zai",
+            "gemini",
+            "geminiToken",
         ] {
             assert!(!registry.definition(provider_id).unwrap().fallback_enabled);
         }
