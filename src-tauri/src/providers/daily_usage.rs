@@ -152,7 +152,7 @@ impl DailyUsageAccumulator {
         }
     }
 
-    /// Builds the three spend periods. Idle or unknown-only periods stay unbacked (`None`), while
+    /// Builds the spend periods. Idle or unknown-only periods stay unbacked (`None`), while
     /// the trend receives only active days and fills calendar gaps in the UI layer.
     pub fn build(self, now: DateTime<Utc>, source_note: &str) -> UsageHistory {
         let today = now.with_timezone(&Local).date_naive();
@@ -190,8 +190,27 @@ impl DailyUsageAccumulator {
             .into_iter()
             .collect::<Vec<_>>();
         unknown_models.sort();
+        let last_30_start = today.checked_sub_days(Days::new(30));
+        let last_30_days = active_days
+            .iter()
+            .copied()
+            .filter(|date| last_30_start.is_none_or(|start| *date >= start))
+            .collect::<Vec<_>>();
         let last_30_days = self
-            .period_for_days(&active_days, source_note)
+            .period_for_days(&last_30_days, source_note)
+            .map(|mut period| {
+                period.estimate_complete = unknown_models.is_empty();
+                period.unknown_models.clone_from(&unknown_models);
+                period
+            });
+        let last_year_start = today.checked_sub_days(Days::new(365));
+        let last_year_days = active_days
+            .iter()
+            .copied()
+            .filter(|date| last_year_start.is_none_or(|start| *date >= start))
+            .collect::<Vec<_>>();
+        let last_year = self
+            .period_for_days(&last_year_days, source_note)
             .map(|mut period| {
                 period.estimate_complete = unknown_models.is_empty();
                 period.unknown_models.clone_from(&unknown_models);
@@ -202,6 +221,7 @@ impl DailyUsageAccumulator {
             today: today_period,
             yesterday: yesterday_period,
             last_30_days,
+            last_year,
             daily,
             unknown_models,
         }

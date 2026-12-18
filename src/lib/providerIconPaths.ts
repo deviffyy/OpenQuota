@@ -1,3 +1,4 @@
+import abliterator from '../assets/provider-icons/abliterator.svg?raw';
 import antigravity from '../assets/provider-icons/antigravity.svg?raw';
 import claude from '../assets/provider-icons/claude.svg?raw';
 import codex from '../assets/provider-icons/codex.svg?raw';
@@ -14,6 +15,7 @@ import openrouter from '../assets/provider-icons/openrouter.svg?raw';
 import zai from '../assets/provider-icons/zai.svg?raw';
 
 const visuals: Record<string, { source: string; color: string | null }> = {
+  abliterator: { source: abliterator, color: '#7C5CFF' },
   antigravity: { source: antigravity, color: '#4285F4' },
   gemini: { source: gemini, color: '#4285F4' },
   geminiToken: { source: geminiToken, color: '#8E7BFF' },

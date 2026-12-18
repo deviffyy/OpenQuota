@@ -50,6 +50,7 @@ from this repository's official release page; on macOS, manual approval may be r
 ## Supported providers
 
 - **[Gemini](docs/providers/gemini.md)** — subscription quotas via Gemini CLI plus API-token connection
+- **[Abliterator](docs/providers/abliterator.md)** — prepaid balance, plan credit, key spend, and activity history
 - **[Claude Code](docs/providers/claude.md)** — multiple accounts, session and weekly limits,
   model-specific usage, token history, and estimated spend
 - **[Codex](docs/providers/codex.md)** — session and weekly limits, credits, token history, model
