@@ -79,6 +79,7 @@ available in API-key-only sessions.
 - **Tray or floating dashboard.** View quotas in a compact popup, or keep the panel open and move it
   around your desktop.
 - **Pinned metrics.** Keep important values visible in the tray or macOS menu bar.
+- **Zero-Waste Calculator.** Each quota shows the latest **Start Using By** time so remaining allowance is used before it resets, plus a subscription-end countdown.
 - **Used or left.** Display how much quota you have consumed or how much remains.
 - **Usage history.** Review today, yesterday, and the last 30 days of token usage and estimated
   spend.

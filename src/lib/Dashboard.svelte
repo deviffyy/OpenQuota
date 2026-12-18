@@ -10,6 +10,7 @@
   import Icon from './Icon.svelte';
   import MetricRenderer from './MetricRenderer.svelte';
   import TotalSpend from './TotalSpend.svelte';
+  import ZeroWastePanel from './ZeroWastePanel.svelte';
   import type { SpendProjection } from './totalSpend';
   import type { ProviderCatalogIndex } from './metrics';
   import { canRenameProvider } from './providerNames';
@@ -500,6 +501,7 @@
         {#each snapshot.notices as notice (notice.id)}
           <ProviderNoticeRow {notice} />
         {/each}
+        <ZeroWastePanel {snapshot} {settings} {now} />
         {#if state?.error}
           <div class="provider-error-row">
             <span class="provider-error-row__icon" aria-hidden="true"
