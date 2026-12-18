@@ -717,6 +717,8 @@ pub struct AppSettings {
     pub total_spend_metric: TotalSpendMetric,
     pub total_spend_period: UsagePeriodSelection,
     pub detection_notice_dismissed: bool,
+    #[serde(default)]
+    pub subscription_ends: BTreeMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -746,6 +748,7 @@ impl Default for AppSettings {
             total_spend_metric: TotalSpendMetric::Cost,
             total_spend_period: UsagePeriodSelection::Today,
             detection_notice_dismissed: false,
+            subscription_ends: BTreeMap::new(),
         }
     }
 }
