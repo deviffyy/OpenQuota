@@ -8,6 +8,8 @@ pub mod cursor;
 mod daily_usage;
 mod detection;
 pub mod devin;
+pub mod gemini;
+pub mod gemini_token;
 pub mod grok;
 pub mod kimi;
 mod log_usage;
