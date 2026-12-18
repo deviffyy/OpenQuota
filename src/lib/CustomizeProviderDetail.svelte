@@ -219,6 +219,31 @@
       providerId={provider.id}
       providerName={providerDisplayName(provider.id)}
     />
+    <section
+      class="subscription-section"
+      aria-label={`${providerDisplayName(provider.id)} Subscription`}
+    >
+      <h2>Subscription</h2>
+      <div class="subscription-card">
+        <label>
+          <span>Ends on</span>
+          <input
+            type="date"
+            value={settings.subscriptionEnds?.[provider.id] ?? ''}
+            onchange={(event) => {
+              const value = event.currentTarget.value;
+              const subscriptionEnds = { ...(settings.subscriptionEnds ?? {}) };
+              if (value) subscriptionEnds[provider.id] = value;
+              else delete subscriptionEnds[provider.id];
+              onChange({ ...settings, subscriptionEnds });
+            }}
+          />
+        </label>
+        <small
+          >Shown on the dashboard with a countdown so renewals and plan credit never surprise you.</small
+        >
+      </div>
+    </section>
     {#if message}
       <div class:denied={messageKind === 'denied'} class="customization-pill" role="status">
         <Icon
@@ -266,6 +291,42 @@
     .metric-section {
       margin-top: 0;
       margin-bottom: 14px;
+    }
+
+    .subscription-section {
+      margin-bottom: 14px;
+    }
+
+    .subscription-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--card);
+    }
+
+    .subscription-card label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .subscription-card input {
+      border: 1px solid var(--separator);
+      border-radius: 7px;
+      padding: 4px 8px;
+      color: var(--text);
+      background: var(--tray);
+      font: inherit;
+    }
+
+    .subscription-card small {
+      color: var(--secondary);
+      font-size: 11px;
     }
 
     .customize-metric-name {

@@ -24,7 +24,42 @@ export function selectedPeriod(
 ): UsagePeriod | null {
   if (selection === 'today') return history.today;
   if (selection === 'yesterday') return history.yesterday;
-  return history.last30Days;
+  if (selection === 'last30Days') return history.last30Days;
+  if (history.lastYear) return history.lastYear;
+  return periodFromDaily(history.daily);
+}
+
+function periodFromDaily(daily: UsageHistory['daily']): UsagePeriod | null {
+  if (daily.length === 0) return null;
+  const cutoff = new Date();
+  cutoff.setHours(23, 59, 59, 999);
+  cutoff.setDate(cutoff.getDate() - 365);
+  const cutoffKey = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, '0')}-${String(cutoff.getDate()).padStart(2, '0')}`;
+  const relevant = daily.filter((day) => day.date >= cutoffKey);
+  if (relevant.length === 0) return null;
+  let tokens = 0;
+  let cost = 0;
+  let hasCost = false;
+  let costEstimated = false;
+  let estimateComplete = true;
+  for (const day of relevant) {
+    tokens += day.tokens;
+    if (day.estimatedCostUsd !== null) {
+      cost += day.estimatedCostUsd;
+      hasCost = true;
+      costEstimated = true;
+    }
+    if (!day.estimateComplete) estimateComplete = false;
+  }
+  if (tokens === 0 && !hasCost) return null;
+  return {
+    tokens,
+    estimatedCostUsd: hasCost ? cost : null,
+    costEstimated,
+    estimateComplete,
+    modelBreakdown: null,
+    unknownModels: [],
+  };
 }
 
 function valueFor(period: UsagePeriod, metric: AppSettings['totalSpendMetric']): number | null {

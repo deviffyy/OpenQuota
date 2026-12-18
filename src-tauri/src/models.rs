@@ -184,6 +184,8 @@ pub struct UsageHistory {
     pub today: Option<UsagePeriod>,
     pub yesterday: Option<UsagePeriod>,
     pub last_30_days: Option<UsagePeriod>,
+    #[serde(default)]
+    pub last_year: Option<UsagePeriod>,
     pub daily: Vec<DailyUsage>,
     pub unknown_models: Vec<String>,
 }
@@ -671,6 +673,7 @@ pub enum UsagePeriodSelection {
     Today,
     Yesterday,
     Last30Days,
+    LastYear,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -717,6 +720,8 @@ pub struct AppSettings {
     pub total_spend_metric: TotalSpendMetric,
     pub total_spend_period: UsagePeriodSelection,
     pub detection_notice_dismissed: bool,
+    #[serde(default)]
+    pub subscription_ends: BTreeMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -746,6 +751,7 @@ impl Default for AppSettings {
             total_spend_metric: TotalSpendMetric::Cost,
             total_spend_period: UsagePeriodSelection::Today,
             detection_notice_dismissed: false,
+            subscription_ends: BTreeMap::new(),
         }
     }
 }

@@ -320,6 +320,7 @@ fn usage_period(snapshot: &ProviderSnapshot, period: UsagePeriodSelection) -> Op
         UsagePeriodSelection::Today => snapshot.usage.today.as_ref(),
         UsagePeriodSelection::Yesterday => snapshot.usage.yesterday.as_ref(),
         UsagePeriodSelection::Last30Days => snapshot.usage.last_30_days.as_ref(),
+        UsagePeriodSelection::LastYear => snapshot.usage.last_year.as_ref(),
     }
 }
 

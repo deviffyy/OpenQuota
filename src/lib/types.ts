@@ -81,6 +81,7 @@ export interface UsageHistory {
   today: UsagePeriod | null;
   yesterday: UsagePeriod | null;
   last30Days: UsagePeriod | null;
+  lastYear?: UsagePeriod | null;
   daily: DailyUsage[];
   unknownModels: string[];
 }
@@ -224,8 +225,9 @@ export interface AppSettings {
   logLevel: 'error' | 'warn' | 'info' | 'debug';
   notifications: NotificationPreferences;
   totalSpendMetric: 'cost' | 'costPerMillion' | 'tokens';
-  totalSpendPeriod: 'today' | 'yesterday' | 'last30Days';
+  totalSpendPeriod: 'today' | 'yesterday' | 'last30Days' | 'lastYear';
   detectionNoticeDismissed: boolean;
+  subscriptionEnds?: Record<string, string>;
 }
 
 export interface UpdateStatus {

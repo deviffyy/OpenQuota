@@ -98,6 +98,14 @@ impl Storage {
                identity_key TEXT PRIMARY KEY,
                retry_at_ms INTEGER NOT NULL,
                consecutive_limits INTEGER NOT NULL DEFAULT 1
+             );
+             CREATE TABLE IF NOT EXISTS spend_ledger (
+               provider_id TEXT NOT NULL,
+               date TEXT NOT NULL,
+               tokens INTEGER NOT NULL,
+               estimated_cost_usd REAL,
+               estimate_complete INTEGER NOT NULL,
+               PRIMARY KEY(provider_id, date)
              );",
         )?;
         if !Self::has_column(&connection, "log_file_cache", "modified_nanos")? {
@@ -171,9 +179,61 @@ impl Storage {
                         quota.unit = Some("requests".into());
                     }
                 }
+                // The spend ledger retains daily totals across snapshots so providers that only
+                // report recent usage can still show a rolling year of spend.
+                self.merge_spend_ledger_with(&connection, &mut snapshot)?;
                 Ok(snapshot)
             })
             .transpose()
+    }
+
+    fn load_spend_ledger_daily_from(
+        connection: &Connection,
+        provider_id: &str,
+    ) -> Result<Vec<DailyUsage>, StorageError> {
+        let mut statement = connection.prepare(
+            "SELECT date, tokens, estimated_cost_usd, estimate_complete
+             FROM spend_ledger WHERE provider_id = ?1 ORDER BY date DESC",
+        )?;
+        let rows = statement
+            .query_map([provider_id], |row| {
+                Ok(DailyUsage {
+                    date: row.get(0)?,
+                    tokens: row.get::<_, i64>(1)?.max(0) as u64,
+                    estimated_cost_usd: row.get(2)?,
+                    estimate_complete: row.get::<_, i64>(3)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn merge_spend_ledger_into(
+        &self,
+        snapshot: &mut ProviderSnapshot,
+    ) -> Result<(), StorageError> {
+        let connection = self.connection()?;
+        self.merge_spend_ledger_with(&connection, snapshot)
+    }
+
+    fn merge_spend_ledger_with(
+        &self,
+        connection: &Connection,
+        snapshot: &mut ProviderSnapshot,
+    ) -> Result<(), StorageError> {
+        let ledger = Self::load_spend_ledger_daily_from(connection, &snapshot.provider_id)?;
+        if ledger.is_empty() {
+            return Ok(());
+        }
+        let mut by_date = std::collections::BTreeMap::new();
+        for day in ledger {
+            by_date.insert(day.date.clone(), day);
+        }
+        for day in &snapshot.usage.daily {
+            by_date.insert(day.date.clone(), day.clone());
+        }
+        snapshot.usage.daily = by_date.into_values().rev().collect();
+        Ok(())
     }
 
     #[cfg(test)]
@@ -209,6 +269,22 @@ impl Storage {
         )?;
         for day in &snapshot.usage.daily {
             Self::insert_day(&transaction, &snapshot.provider_id, day)?;
+            transaction.execute(
+                "INSERT INTO spend_ledger(
+                   provider_id, date, tokens, estimated_cost_usd, estimate_complete
+                 ) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(provider_id, date) DO UPDATE SET
+                   tokens = excluded.tokens,
+                   estimated_cost_usd = excluded.estimated_cost_usd,
+                   estimate_complete = excluded.estimate_complete",
+                params![
+                    snapshot.provider_id,
+                    day.date,
+                    day.tokens as i64,
+                    day.estimated_cost_usd,
+                    day.estimate_complete as i64
+                ],
+            )?;
         }
         transaction.commit()?;
         Ok(())
