@@ -227,6 +227,7 @@ export interface AppSettings {
   totalSpendMetric: 'cost' | 'costPerMillion' | 'tokens';
   totalSpendPeriod: 'today' | 'yesterday' | 'last30Days' | 'lastYear';
   detectionNoticeDismissed: boolean;
+  subscriptionEnds?: Record<string, string>;
 }
 
 export interface UpdateStatus {
