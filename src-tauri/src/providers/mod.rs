@@ -1,3 +1,4 @@
+pub mod abliterator;
 pub mod antigravity;
 pub mod api_key;
 pub mod claude;
