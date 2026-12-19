@@ -106,7 +106,11 @@ days, including today. Choose a reported day to see its details.
 - **Credits** shows credit usage by product for personal plans or by model for supported
   workspaces. Credit usage is separate from your remaining balance and reset credits.
 
-Each report loads independently and may require plan permissions. Browser sign-ins keep
+Each report loads independently and may require plan permissions. Opening the same report
+again while it loads does not send a second request. A rate limit applies to that account
+and report, so you can still open another report or check another account.
+
+Browser sign-ins keep
 authentication inside the Codex CLI, which provides profile token totals. OpenQuota
 discards these reports when the live reading changes. None of them affect local spend.
 

@@ -1,5 +1,8 @@
 //! Profile token counts are separate from device logs and cost estimates.
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Mutex,
+};
 
 use chrono::NaiveDate;
 use reqwest::StatusCode;
@@ -80,6 +83,20 @@ impl ProfileActivity {
     }
 }
 
+struct PendingReport<'a> {
+    requests: &'a Mutex<HashSet<String>>,
+    key: &'a str,
+}
+
+impl Drop for PendingReport<'_> {
+    fn drop(&mut self) {
+        self.requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.key);
+    }
+}
+
 impl CodexProfiles {
     pub(crate) fn activity(
         &self,
@@ -94,6 +111,20 @@ impl CodexProfiles {
             ActivityKind::Credits => Route::credits(plan)?,
         };
         let key = format!("{kind:?}:{identity}");
+        // Reserve before checking the wait. A late success must not clear a newer 429.
+        // Never hold the mutex across the network or CLI call.
+        if !self
+            .pending_reports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone())
+        {
+            return Err(CodexError::Busy);
+        }
+        let _pending = PendingReport {
+            requests: &self.pending_reports,
+            key: &key,
+        };
         self.activity_limits.check(&key)?;
         let result = self.read_activity(id, identity, route, &key);
         match result {

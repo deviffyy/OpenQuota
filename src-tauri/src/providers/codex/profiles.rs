@@ -1,6 +1,7 @@
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use super::{auth, browser, CodexAuthState, CodexClient, CodexError, CodexProvider};
@@ -89,6 +90,7 @@ pub(crate) struct CodexProfiles {
     pricing: Arc<PricingStore>,
     pub(super) client: CodexClient,
     pub(super) activity_limits: super::RateLimits,
+    pub(super) pending_reports: Mutex<HashSet<String>>,
     root: PathBuf,
 }
 
@@ -103,6 +105,7 @@ impl CodexProfiles {
             pricing,
             client: CodexClient::new()?,
             activity_limits: Default::default(),
+            pending_reports: Default::default(),
             root,
         })
     }
@@ -390,14 +393,9 @@ mod tests {
         assert_eq!(names, ["Codex", "Codex Account 1", "Codex Account 2"]);
     }
 
-    #[test]
-    fn activity_backoff_and_live_quota_are_independent_for_each_login() {
-        use super::super::activity::ActivityKind::{Credits, Models, Tokens};
-        let dir = tempdir().unwrap();
-        let mut profiles = profiles(dir.path());
-        let mut accounts = Vec::new();
-        for (id, workspace) in [("codex@00000001", "work"), ("codex@00000002", "personal")] {
-            let path = dir.path().join(workspace);
+    fn activity_accounts(profiles: &CodexProfiles, root: &Path) -> [(&'static str, String); 2] {
+        [("codex@00000001", "work"), ("codex@00000002", "personal")].map(|(id, workspace)| {
+            let path = root.join(workspace);
             let identity = login(&path, "owner", workspace).profile_key().unwrap();
             profiles
                 .storage
@@ -408,8 +406,93 @@ mod tests {
                     &json!({"profileHome":path}).to_string(),
                 )
                 .unwrap();
-            accounts.push((id, identity));
-        }
+            (id, identity)
+        })
+    }
+
+    #[test]
+    fn overlapping_activity_requests_only_send_one_read_per_account_and_report() {
+        use super::super::activity::ActivityKind::{Models, Tokens};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::mpsc,
+            thread,
+        };
+
+        let dir = tempdir().unwrap();
+        let mut profiles = profiles(dir.path());
+        let [(id, key), (personal, personal_key)] = activity_accounts(&profiles, dir.path());
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let timeout = Duration::from_secs(5);
+        profiles.client = CodexClient::with_endpoints(&url, "", "", timeout).unwrap();
+
+        // Hold the first response while the panel reopens and requests another report.
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let receive = || {
+                let (stream, _) = server.accept().unwrap();
+                stream.set_read_timeout(Some(timeout)).unwrap();
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                stream
+            };
+            tx.send(receive()).unwrap();
+            // A different report and a different account can both proceed.
+            for _ in 0..2 {
+                let mut stream = receive();
+                stream
+                    .write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\n")
+                    .unwrap();
+                stream
+                    .write_all(b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+            }
+        });
+        let tokens = || profiles.activity(id, &key, Tokens, None);
+        let models = || profiles.activity(id, &key, Models, None);
+        thread::scope(|scope| {
+            let first = scope.spawn(tokens);
+            let mut response = rx.recv_timeout(timeout).unwrap();
+            let duplicate = tokens();
+            let other = models();
+            let other_account = profiles.activity(personal, &personal_key, Tokens, None);
+            let body = r#"{"stats":{"lifetime_tokens":123}}"#;
+            write!(
+                response,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            assert!(first.join().unwrap().is_ok());
+            assert!(matches!(duplicate, Err(CodexError::Busy)), "{duplicate:?}");
+            assert!(matches!(other, Err(CodexError::RateLimited(_))));
+            assert!(matches!(other_account, Err(CodexError::RateLimited(_))));
+        });
+        worker.join().unwrap();
+        let ok = test_http::serve_once(200, &[], r#"{"stats":{"lifetime_tokens":456}}"#);
+        profiles.client = CodexClient::with_endpoints(&ok, "", "", timeout).unwrap();
+        assert!(matches!(
+            profiles.activity(id, &key, Models, None),
+            Err(CodexError::RateLimited(_))
+        ));
+        assert!(matches!(
+            profiles.activity(personal, &personal_key, Tokens, None),
+            Err(CodexError::RateLimited(_))
+        ));
+        assert!(profiles.activity(id, &key, Tokens, None).is_ok());
+    }
+
+    #[test]
+    fn activity_backoff_and_live_quota_are_independent_for_each_login() {
+        use super::super::activity::ActivityKind::{Credits, Models, Tokens};
+        let dir = tempdir().unwrap();
+        let mut profiles = profiles(dir.path());
+        let accounts = activity_accounts(&profiles, dir.path());
         let (work, work_key) = &accounts[0];
         let (personal, personal_key) = &accounts[1];
         let limited = test_http::serve_once(429, &[("Retry-After", "120")], "{}");
