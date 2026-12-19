@@ -8,20 +8,21 @@
 
   interface Props {
     label: string;
+    allowResetClaim?: boolean;
     metric: ValueMetric | null;
     now: number;
     resetDisplay: 'countdown' | 'exact';
     timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
   }
 
-  let { label, metric, now, resetDisplay, timeFormat }: Props = $props();
+  let { label, metric, now, resetDisplay, timeFormat, allowResetClaim = true }: Props = $props();
   let detailOpen = $state(false);
   let detailTop = $state(8);
   let showTimer: ReturnType<typeof setTimeout> | undefined;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let detailTrigger = $state<HTMLButtonElement>();
   let restoringTriggerFocus = false;
-  const showsResetDetail = $derived(metric?.id === 'rateLimitResets');
+  const showsResetDetail = $derived(allowResetClaim && metric?.id === 'rateLimitResets');
   const hasEstimatedValue = $derived(metric?.values.some((value) => value.estimated) ?? false);
 
   const reading = $derived(
@@ -159,7 +160,7 @@
   {/if}
 </div>
 
-{#if detailOpen && metric}
+{#if detailOpen && showsResetDetail && metric}
   <ResetCreditsDetail
     title={label}
     count={Math.max(0, Math.floor(metric.values[0]?.number ?? 0))}

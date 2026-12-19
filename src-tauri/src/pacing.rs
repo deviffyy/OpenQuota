@@ -212,6 +212,7 @@ impl NotificationEvaluator {
         else {
             return Vec::new();
         };
+        let registry = registry.snapshot();
         let Some(provider_definition) = registry.definition(&snapshot.provider_id) else {
             return Vec::new();
         };

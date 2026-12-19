@@ -25,6 +25,14 @@ export function getBootstrapState() {
   return invoke<BootstrapState>('get_bootstrap_state');
 }
 
+export function addCodexProfile() {
+  return invoke<BootstrapState | null>('add_codex_profile');
+}
+
+export function removeCodexProfile(providerId: string) {
+  return invoke<BootstrapState>('remove_codex_profile', { providerId });
+}
+
 export function refreshUsage() {
   return invoke<UsageViewState>('refresh_usage');
 }

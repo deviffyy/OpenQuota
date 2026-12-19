@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 use crate::models::{MetricSection, MetricSource, ProviderCatalog, ProviderDefinition};
@@ -17,7 +17,9 @@ pub enum ProviderRegistryError {
     Invalid(String),
 }
 
-pub struct ProviderRegistry {
+pub struct ProviderRegistry(RwLock<Arc<RegistrySnapshot>>);
+
+pub struct RegistrySnapshot {
     runtimes: HashMap<String, Arc<dyn UsageProvider>>,
     catalog: ProviderCatalog,
     definition_indices: HashMap<String, usize>,
@@ -36,6 +38,7 @@ impl ProviderRegistry {
         let mut metric_indices = HashMap::new();
         let mut metric_owners = BTreeMap::<String, String>::new();
         let mut api_key_provider_ids = Vec::new();
+        let mut profile_provider_ids = Vec::new();
 
         for provider in providers {
             let mut definition = provider.definition();
@@ -60,6 +63,9 @@ impl ProviderRegistry {
             if provider.supports_api_key_configuration() {
                 api_key_provider_ids.push(definition.id.clone());
             }
+            if provider.is_connected_profile() {
+                profile_provider_ids.push(definition.id.clone());
+            }
             runtimes.insert(definition.id.clone(), provider);
             definitions.push(definition);
         }
@@ -70,15 +76,69 @@ impl ProviderRegistry {
             return Err(invalid("registry has no fallback-enabled provider"));
         }
 
-        Ok(Self {
+        Ok(Self(RwLock::new(Arc::new(RegistrySnapshot {
             runtimes,
             catalog: ProviderCatalog {
                 providers: definitions,
                 api_key_provider_ids,
+                profile_provider_ids,
             },
             definition_indices,
             metric_indices,
+        }))))
+    }
+
+    pub fn snapshot(&self) -> Arc<RegistrySnapshot> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn replace(&self, next: Self) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = next.snapshot();
+    }
+
+    pub fn runtime(&self, id: &str) -> Option<Arc<dyn UsageProvider>> {
+        self.snapshot().runtime(id)
+    }
+
+    pub fn catalog(&self) -> ProviderCatalog {
+        self.snapshot().catalog.clone()
+    }
+
+    pub fn definition(&self, id: &str) -> Option<ProviderDefinition> {
+        self.snapshot().definition(id).cloned()
+    }
+
+    pub fn supports_account_names(&self, id: &str) -> bool {
+        self.snapshot().supports_account_names(id)
+    }
+
+    pub fn observed_account_provider_ids(&self) -> Vec<String> {
+        self.snapshot().observed_account_provider_ids()
+    }
+}
+
+impl RegistrySnapshot {
+    pub(crate) fn covered_at_launch(&self, id: &str) -> bool {
+        self.cache_identity(id)
+            .resolved_value()
+            .is_some_and(|identity| self.has_profile(id, identity))
+    }
+
+    pub(crate) fn has_profile(&self, id: &str, identity: &str) -> bool {
+        self.catalog.profile_provider_ids.iter().any(|profile| {
+            super::provider_family(profile) == id
+                && self
+                    .runtime(profile)
+                    .is_some_and(|runtime| runtime.account_identity() == Some(identity))
         })
+    }
+
+    pub fn runtimes(&self) -> Vec<Arc<dyn UsageProvider>> {
+        self.catalog
+            .providers
+            .iter()
+            .filter_map(|def| self.runtime(&def.id))
+            .collect()
     }
 
     pub fn catalog(&self) -> &ProviderCatalog {
@@ -129,7 +189,9 @@ impl ProviderRegistry {
             .metrics
             .get(metric_index)
     }
+}
 
+impl ProviderRegistry {
     #[cfg(test)]
     pub fn from_definitions(
         definitions: Vec<ProviderDefinition>,
@@ -372,7 +434,7 @@ mod tests {
         );
         assert!(registry.runtime("second").is_some());
         assert!(registry.definition("first").is_some());
-        assert!(registry.metric("first.session").is_some());
+        assert!(registry.snapshot().metric("first.session").is_some());
     }
 
     #[test]
@@ -580,6 +642,7 @@ mod tests {
             assert!(!registry.definition(provider_id).unwrap().fallback_enabled);
         }
         assert!(registry
+            .snapshot()
             .metric("claude.session")
             .unwrap()
             .source

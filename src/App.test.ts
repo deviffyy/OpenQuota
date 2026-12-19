@@ -115,6 +115,104 @@ describe('OpenQuota dashboard', () => {
   });
   afterEach(cleanup);
 
+  it('adds and removes an independent Codex card without restarting the panel', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const id = 'codex@1234abcd';
+    const extra = structuredClone(providerCatalog.providers.find((p) => p.id === 'codex')!);
+    extra.id = id;
+    extra.displayName = 'Codex — Work';
+    for (const metric of extra.metrics) metric.id = metric.id.replace('codex.', `${id}.`);
+    const saved = structuredClone(settingsState);
+    const layout = structuredClone(saved.settings.providers.find((p) => p.id === 'codex')!);
+    layout.id = id;
+    for (const metric of layout.metrics) metric.id = metric.id.replace('codex.', `${id}.`);
+    saved.settings.providers.push(layout);
+    saved.renamableProviderIds.push(id);
+    saved.settingsRevision++;
+    saved.accountRevision++;
+    const state = structuredClone(codexState);
+    state.snapshot!.providerId = id;
+    state.snapshot!.plan = 'Business';
+    mockInvoke((command, args) => {
+      if (command === 'add_codex_profile')
+        return Promise.resolve({
+          settings: saved,
+          usage: {
+            providers: { ...liveState.providers, [id]: state },
+            sharedUsage: { codex: state.snapshot!.usage },
+          },
+          catalog: {
+            ...providerCatalog,
+            providers: [...providerCatalog.providers, extra],
+            profileProviderIds: [id],
+          },
+        });
+      if (command === 'remove_codex_profile')
+        return Promise.resolve({
+          settings: {
+            ...settingsState,
+            settingsRevision: saved.settingsRevision + 1,
+            accountRevision: saved.accountRevision + 1,
+          },
+          usage: liveState,
+          catalog: providerCatalog,
+        });
+      return fallback(command, args);
+    });
+    render(App);
+    const openAccounts = async () => {
+      await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
+      await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    };
+    const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await openAccounts();
+    await fireEvent.click(screen.getByRole('button', { name: /Add Codex account/ }));
+    expect(await screen.findByRole('heading', { name: 'Codex — Work' })).toBeVisible();
+    expect(screen.getByText(/Local history is grouped/)).toBeVisible();
+    await back();
+    expect(screen.getByText('Connected profile')).toBeVisible();
+    await back();
+    expect(await screen.findByText('Business')).toBeVisible();
+    expect(screen.getByText('Plus')).toBeVisible();
+    expect(screen.getByText('Codex · Shared history')).toBeVisible();
+    expect(screen.queryByText('Usage Trend')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByText('Options').closest('summary')!);
+    await fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
+    expect(screen.getAllByText('6 metrics')).toHaveLength(2);
+    await back();
+    await openAccounts();
+    await fireEvent.click(screen.getByRole('button', { name: 'Manage Codex — Work' }));
+    await fireEvent.click(screen.getByText('Remove account…'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
+    await fireEvent.click(screen.getByText('Remove account…'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Accounts' })).toBeVisible());
+    expect(mocks.invoke).toHaveBeenCalledWith('remove_codex_profile', { providerId: id });
+    expect(screen.queryByText('Codex — Work')).not.toBeInTheDocument();
+    await back();
+    expect(screen.getByText('Plus')).toBeVisible();
+    expect(screen.queryByText('Codex · Shared history')).not.toBeInTheDocument();
+    expect(screen.queryByText('Business')).not.toBeInTheDocument();
+  });
+
+  it('keeps existing accounts after cancelling or failing to add a profile', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let attempt = 0;
+    mockInvoke((command, args) => {
+      if (command === 'add_codex_profile')
+        return attempt++ === 0 ? Promise.resolve(null) : Promise.reject('Already connected');
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: /Add Codex account/ }));
+    await fireEvent.click(await screen.findByRole('button', { name: /Add Codex account/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Already connected');
+    expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
+  });
+
   it('renders quota, total spend, and the 30-day trend from backend data', async () => {
     const { container } = render(App);
     expect(await screen.findByText('Plus')).toBeInTheDocument();

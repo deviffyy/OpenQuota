@@ -1,6 +1,6 @@
 <script lang="ts">
   import { flip } from 'svelte/animate';
-  import type { AppSettings, ProviderLayout } from './types';
+  import type { AppSettings, ProviderLayout, UsageViewState } from './types';
   import type { ProviderCatalogIndex } from './metrics';
   import Icon from './Icon.svelte';
   import ProviderIcon from './ProviderIcon.svelte';
@@ -16,6 +16,12 @@
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     onSettings: () => void;
     reducedMotion: boolean;
+    accounts?: {
+      ids: string[];
+      usage: UsageViewState;
+      add: () => void;
+      pending: boolean;
+    };
   }
   let {
     settings,
@@ -26,7 +32,21 @@
     onReorderEnd,
     onSettings,
     reducedMotion,
+    accounts,
   }: Props = $props();
+  const visible = $derived(
+    settings.providers.filter(
+      ({ id }) =>
+        catalog.provider(id) &&
+        (!accounts || (accounts.ids.includes(id) && !accounts.usage.providers[id]?.covered)),
+    ),
+  );
+  function connectionLabel(id: string) {
+    const provider = accounts?.usage.providers[id];
+    if (provider?.errorKind === 'authentication') return 'Sign-in required';
+    if (provider?.error) return 'Needs attention';
+    return catalog.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
+  }
   const providerDisplayName = (id: string) => catalog.displayName(id, settings.providerNames);
   function updateProvider(provider: ProviderLayout) {
     onChange({
@@ -49,9 +69,32 @@
   }
 </script>
 
-<section class="screen customize-screen" aria-label="Customize">
+<section class="screen customize-screen" aria-label={accounts ? 'Accounts' : 'Customize'}>
+  {#if accounts}
+    <button
+      class="screen-cross-link add-account"
+      type="button"
+      disabled={accounts.pending}
+      onclick={accounts.add}
+    >
+      <Icon name="add" size={18} />
+      <span
+        ><b>{accounts.pending ? 'Connecting…' : 'Add Codex account'}</b>
+        <small>Choose a signed-in Codex profile folder</small></span
+      >
+      <Icon name="chevron-right" size={13} strokeWidth={2.2} />
+    </button>
+    {#if !visible.length}
+      <p class="empty-accounts">
+        No accounts detected. Sign in with Claude Code or Codex, or add a Codex profile.
+      </p>
+    {/if}
+  {/if}
   <div class="customize-list" role="list">
-    {#each settings.providers.filter( (provider) => catalog.provider(provider.id) ) as provider (provider.id)}
+    {#each visible as provider (provider.id)}
+      {@const metricCount = provider.metrics.filter(
+        (metric) => !catalog.isSharedMetric(metric.id),
+      ).length}
       <div
         role="listitem"
         class:inactive={!provider.enabled}
@@ -85,13 +128,13 @@
         <button class="provider-list-main" type="button" onclick={() => onOpen(provider.id)}
           ><ProviderIcon providerId={provider.id} /><span
             ><b>{providerDisplayName(provider.id)}</b><small
-              >{provider.metrics.length} metrics</small
+              >{accounts ? connectionLabel(provider.id) : `${metricCount} metrics`}</small
             ></span
           ></button
         >
         <label class="switch"
           ><input
-            aria-label={`Enable ${provider.id}`}
+            aria-label={`Enable ${accounts ? providerDisplayName(provider.id) : provider.id}`}
             type="checkbox"
             checked={provider.enabled}
             onchange={(event) =>
@@ -101,21 +144,43 @@
         <button
           class="chevron"
           type="button"
-          aria-label={`Customize ${provider.id}`}
+          aria-label={accounts
+            ? `Manage ${providerDisplayName(provider.id)}`
+            : `Customize ${provider.id}`}
           onclick={() => onOpen(provider.id)}
           ><Icon name="chevron-right" size={13} strokeWidth={2.2} /></button
         >
       </div>
     {/each}
   </div>
-  <button class="screen-cross-link" type="button" aria-label="Settings" onclick={onSettings}>
-    <Icon name="gear" size={17} />
-    <span><b>Settings</b><small>Notifications, appearance and more</small></span>
-    <Icon name="chevron-right" size={13} strokeWidth={2.2} />
-  </button>
+  {#if !accounts}
+    <button class="screen-cross-link" type="button" aria-label="Settings" onclick={onSettings}>
+      <Icon name="gear" size={17} />
+      <span><b>Settings</b><small>Notifications, appearance and more</small></span>
+      <Icon name="chevron-right" size={13} strokeWidth={2.2} />
+    </button>
+  {/if}
 </section>
 
 <style>
+  .add-account {
+    margin: 0 0 12px;
+    color: var(--meter-fill);
+  }
+  .add-account:disabled {
+    opacity: 0.65;
+  }
+  .empty-accounts {
+    color: var(--secondary);
+    margin: 18px 12px;
+    text-align: center;
+    font-size: 13px;
+  }
+  .provider-list-main b {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   :global {
     .provider-list-row {
       display: flex;

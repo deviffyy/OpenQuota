@@ -47,11 +47,21 @@ use crate::{
     pacing::NotificationEvaluator,
     pricing::PricingStore,
     providers::{
-        antigravity::AntigravityProvider, claude, codex::reset_claim::CodexResetClaimService,
-        codex::CodexProvider, copilot::CopilotProvider, cursor::CursorProvider,
-        detect_local_credentials, devin::DevinProvider, grok::GrokProvider, kimi::KimiProvider,
-        minimax::MiniMaxProvider, opencode::OpenCodeProvider, openrouter::OpenRouterProvider,
-        zai::ZaiProvider, ProviderRegistry, UsageProvider,
+        antigravity::AntigravityProvider,
+        claude,
+        codex::reset_claim::CodexResetClaimService,
+        codex::{profiles::CodexProfiles, CodexProvider},
+        copilot::CopilotProvider,
+        cursor::CursorProvider,
+        detect_local_credentials,
+        devin::DevinProvider,
+        grok::GrokProvider,
+        kimi::KimiProvider,
+        minimax::MiniMaxProvider,
+        opencode::OpenCodeProvider,
+        openrouter::OpenRouterProvider,
+        zai::ZaiProvider,
+        ProviderRegistry, UsageProvider,
     },
     storage::Storage,
     window::{
@@ -367,9 +377,14 @@ pub fn run() {
             app_debug!("cache", "application database opened");
             let pricing = Arc::new(PricingStore::new(app_data_dir.join("pricing"))?);
             let mut providers = claude::runtimes(storage.clone(), pricing.clone())?;
+            let codex_profiles = Arc::new(CodexProfiles::new(storage.clone(), pricing.clone())?);
+            providers.push(Arc::new(CodexProvider::new(
+                storage.clone(),
+                pricing.clone(),
+            )?));
+            providers.extend(codex_profiles.saved()?);
+            app.manage(codex_profiles);
             providers.extend(vec![
-                Arc::new(CodexProvider::new(storage.clone(), pricing.clone())?)
-                    as Arc<dyn UsageProvider>,
                 Arc::new(CursorProvider::new(pricing.clone())?) as Arc<dyn UsageProvider>,
                 Arc::new(AntigravityProvider::new(
                     &app_data_dir.join("antigravity").join("auth.json"),
@@ -483,6 +498,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap::get_bootstrap_state,
+            commands::accounts::add_codex_profile,
+            commands::accounts::remove_codex_profile,
             commands::provider::open_provider_link,
             commands::provider::get_provider_api_key_state,
             commands::provider::save_provider_api_key,

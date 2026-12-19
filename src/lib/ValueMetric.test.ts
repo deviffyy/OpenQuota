@@ -93,6 +93,27 @@ describe('ValueMetric', () => {
     expect(screen.getByText('Expiry times unavailable')).toBeInTheDocument();
   });
 
+  it('shows expiry times without a reset action for a connected profile', () => {
+    render(ValueMetric, {
+      label: 'Rate Limit Resets',
+      allowResetClaim: false,
+      metric: {
+        id: 'rateLimitResets',
+        label: 'Rate Limit Resets',
+        values: [{ number: 1, kind: 'count', label: 'available', estimated: false }],
+        expiriesAt: ['2026-02-20T17:30:00Z'],
+      },
+      now: Date.parse('2026-02-20T16:00:00Z'),
+      resetDisplay: 'countdown',
+      timeFormat: 'twentyFourHour',
+    });
+    expect(screen.getByText('1 available')).toHaveAttribute(
+      'data-tooltip',
+      expect.stringContaining('1h 30m'),
+    );
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
   it('requires confirmation and claims one explicitly selected reset credit', async () => {
     mocks.invoke.mockResolvedValue('success');
     render(ValueMetric, {

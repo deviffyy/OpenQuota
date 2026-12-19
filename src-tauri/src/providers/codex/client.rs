@@ -17,6 +17,7 @@ pub struct UsageResponse {
     pub body: Value,
 }
 
+#[derive(Clone)]
 pub struct CodexClient {
     client: Client,
     usage_url: String,
@@ -34,7 +35,7 @@ impl CodexClient {
         )
     }
 
-    fn with_endpoints(
+    pub(super) fn with_endpoints(
         usage_url: &str,
         reset_credits_url: &str,
         consume_reset_credit_url: &str,

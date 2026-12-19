@@ -2,6 +2,7 @@ pub mod auth;
 pub mod client;
 pub mod local_usage;
 pub mod mapper;
+pub(crate) mod profiles;
 pub mod reset_claim;
 
 use std::sync::Arc;
@@ -10,7 +11,6 @@ use chrono::Utc;
 use thiserror::Error;
 
 use crate::{
-    hashing::sha256_hex,
     models::{
         MetricDefinition, MetricSection, ProviderDefinition, ProviderLink, ProviderSnapshot,
         UsagePeriodSelection,
@@ -146,6 +146,10 @@ pub enum CodexError {
     InvalidAuth,
     #[error("The Codex account changed while usage was refreshing. Refresh again.")]
     AccountChanged,
+    #[error("This Codex profile now belongs to a different account. Reconnect it in Accounts.")]
+    ProfileChanged,
+    #[error("This account is already displayed by a connected profile.")]
+    AlreadyLinked,
     #[error("Codex usage request failed (HTTP {0}).")]
     RequestFailed(u16),
     #[error("Codex returned an invalid usage response.")]
@@ -165,6 +169,7 @@ impl From<crate::storage::StorageError> for CodexError {
 }
 
 pub struct CodexProvider {
+    profile: Option<profiles::Profile>,
     account_identity: Option<String>,
     storage: Arc<Storage>,
     pricing: Arc<PricingStore>,
@@ -173,12 +178,18 @@ pub struct CodexProvider {
 
 impl CodexProvider {
     pub fn new(storage: Arc<Storage>, pricing: Arc<PricingStore>) -> Result<Self, CodexError> {
-        let account_identity = CodexAuthState::observed_account_identity()
-            .map(|identity| account_identity_key(&identity));
+        let login = CodexAuthState::observed_login();
+        let account_identity = login.as_ref().and_then(CodexAuthState::identity_key);
         if let Some(identity) = account_identity.as_deref() {
+            if let Some(legacy) = login.as_ref().and_then(CodexAuthState::workspace_key) {
+                if legacy != identity {
+                    storage.upgrade_account_record("codex", &legacy, identity)?;
+                }
+            }
             crate::providers::remember_default_account(&storage, "codex", identity)?;
         }
         Ok(Self {
+            profile: None,
             account_identity,
             storage,
             pricing,
@@ -192,18 +203,31 @@ impl CodexProvider {
 
     fn refresh_with_identity(&self) -> Result<(ProviderSnapshot, Option<String>), CodexError> {
         let now = Utc::now();
-        let candidates = CodexAuthState::load_candidates()?;
+        let candidates = match &self.profile {
+            Some(profile) => vec![profile.login(self.account_identity.as_deref())?],
+            None => CodexAuthState::load_candidates()?,
+        };
         crate::app_debug!(
             "auth:codex",
             "credential candidates loaded ({})",
             candidates.len()
         );
+        let connected = if self.profile.is_none() {
+            profiles::connected(&self.storage)?
+        } else {
+            Vec::new()
+        };
+        let single_account = self.profile.is_none() && connected.is_empty();
         let mut last_auth_error = None;
         for auth in candidates {
-            let identity = auth
-                .account_identity()
-                .map(|identity| account_identity_key(&identity));
-            match self.refresh_candidate(&auth, now, identity.as_deref()) {
+            let identity = auth.identity_key();
+            if connected
+                .iter()
+                .any(|(key, _)| Some(key) == identity.as_ref())
+            {
+                return Err(CodexError::AlreadyLinked);
+            }
+            match self.refresh_candidate(&auth, now, identity.as_deref(), single_account) {
                 Ok(snapshot) => return Ok((snapshot, identity)),
                 Err(error @ CodexError::TokenExpired) => last_auth_error = Some(error),
                 Err(error) => return Err(error),
@@ -216,9 +240,7 @@ impl CodexProvider {
         auth: &CodexAuthState,
         expected: Option<&str>,
     ) -> Result<(), CodexError> {
-        let observed = auth
-            .account_identity()
-            .map(|identity| account_identity_key(&identity));
+        let observed = auth.identity_key();
         validate_account_identity(expected, observed.as_deref())
     }
 
@@ -235,6 +257,7 @@ impl CodexProvider {
         auth: &CodexAuthState,
         now: chrono::DateTime<Utc>,
         account_identity: Option<&str>,
+        single_account: bool,
     ) -> Result<ProviderSnapshot, CodexError> {
         let mut warnings = Vec::new();
 
@@ -251,20 +274,28 @@ impl CodexProvider {
             None
         };
         let mapped = map_usage(&response, reset_credits.as_ref(), now)?;
-        let pricing = self.pricing.current();
-        let usage = scan_or_cached_usage(
-            &self.storage,
-            "codex",
-            account_identity
-                .map(crate::providers::CacheIdentity::Resolved)
-                .unwrap_or(crate::providers::CacheIdentity::Unresolved),
-            "Codex",
-            || scan_local_usage(&self.storage, now, &pricing),
-            &mut warnings,
-        );
-        Self::ensure_candidate_source_current(auth, account_identity)?;
+        let id = self.profile.as_ref().map_or("codex", |p| p.id.as_str());
+        let usage = if single_account {
+            scan_or_cached_usage(
+                &self.storage,
+                id,
+                account_identity
+                    .map(crate::providers::CacheIdentity::Resolved)
+                    .unwrap_or(crate::providers::CacheIdentity::Unresolved),
+                "Codex",
+                || scan_local_usage(&self.storage, now, &self.pricing.current()),
+                &mut warnings,
+            )
+        } else {
+            Default::default()
+        };
+        if let Some(profile) = &self.profile {
+            profile.login(account_identity)?;
+        } else {
+            Self::ensure_candidate_source_current(auth, account_identity)?;
+        }
         Ok(ProviderSnapshot {
-            provider_id: "codex".into(),
+            provider_id: id.to_owned(),
             plan: mapped.plan,
             quotas: mapped.quotas,
             value_metrics: mapped.value_metrics,
@@ -275,10 +306,6 @@ impl CodexProvider {
             refreshed_at: now,
         })
     }
-}
-
-fn account_identity_key(identity: &str) -> String {
-    sha256_hex(identity.as_bytes())
 }
 
 fn validate_account_identity(
@@ -297,7 +324,9 @@ fn provider_error(error: CodexError) -> crate::providers::ProviderError {
         CodexError::NotLoggedIn
         | CodexError::TokenExpired
         | CodexError::InvalidAuth
-        | CodexError::AccountChanged => Kind::Authentication,
+        | CodexError::AccountChanged
+        | CodexError::ProfileChanged
+        | CodexError::AlreadyLinked => Kind::Authentication,
         CodexError::ApiKeyOnly => Kind::Permission,
         CodexError::RequestFailed(429) => Kind::RateLimited,
         CodexError::RequestFailed(_) | CodexError::ConnectionFailed => Kind::Network,
@@ -305,16 +334,29 @@ fn provider_error(error: CodexError) -> crate::providers::ProviderError {
         CodexError::LocalUsage => Kind::LocalData,
         CodexError::Storage => Kind::Storage,
     };
-    crate::providers::ProviderError::from_display(kind, error)
+    match error {
+        CodexError::AlreadyLinked => {
+            crate::providers::ProviderError::from_display(kind, error).covered_by_another_account()
+        }
+        CodexError::AccountChanged | CodexError::ProfileChanged => {
+            crate::providers::ProviderError::from_display(kind, error).without_snapshot()
+        }
+        _ => crate::providers::ProviderError::from_display(kind, error),
+    }
 }
 
 impl crate::providers::UsageProvider for CodexProvider {
     fn definition(&self) -> ProviderDefinition {
-        definition()
+        self.profile
+            .as_ref()
+            .map_or_else(definition, profiles::Profile::definition)
     }
 
     fn has_local_credentials(&self) -> bool {
-        CodexAuthState::has_local_credentials()
+        match &self.profile {
+            Some(profile) => profile.login(self.account_identity.as_deref()).is_ok(),
+            None => CodexAuthState::has_local_credentials(),
+        }
     }
 
     fn cache_identity(&self) -> crate::providers::CacheIdentity<'_> {
@@ -326,6 +368,29 @@ impl crate::providers::UsageProvider for CodexProvider {
 
     fn supports_account_names(&self) -> bool {
         true
+    }
+
+    fn is_connected_profile(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    fn shared_history(&self, enabled: &[String]) -> Option<crate::models::UsageHistory> {
+        let homes = profiles::connected(&self.storage)
+            .ok()?
+            .into_iter()
+            .filter(|(identity, profile)| {
+                enabled.contains(&profile.id) && profile.login(Some(identity)).is_ok()
+            })
+            .map(|(_, profile)| (profile.id, profile.home))
+            .collect::<Vec<_>>();
+        local_usage::scan_history(
+            &self.storage,
+            Utc::now(),
+            &self.pricing.current(),
+            enabled.iter().any(|id| id == "codex"),
+            &homes,
+        )
+        .ok()
     }
 
     fn account_identity(&self) -> Option<&str> {
@@ -344,10 +409,12 @@ impl crate::providers::UsageProvider for CodexProvider {
             snapshot,
             source: crate::models::SnapshotSource::Live,
             cache_identity: identity.clone(),
-            account: identity.map(|identity| crate::providers::AccountRefresh {
-                family: "codex",
-                provider_id: "codex",
-                identity,
+            account: identity.filter(|_| self.profile.is_none()).map(|identity| {
+                crate::providers::AccountRefresh {
+                    family: "codex",
+                    provider_id: "codex",
+                    identity,
+                }
             }),
         })
     }
@@ -390,12 +457,14 @@ mod account_tests {
         let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
         let pricing = Arc::new(PricingStore::new(directory.path().join("pricing")).unwrap());
         let provider = CodexProvider {
+            profile: None,
             account_identity: Some("account-a".into()),
             storage: storage.clone(),
             pricing: pricing.clone(),
             client: CodexClient::new().unwrap(),
         };
         let unresolved = CodexProvider {
+            profile: None,
             account_identity: None,
             storage,
             pricing,

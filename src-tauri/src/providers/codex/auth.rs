@@ -79,11 +79,11 @@ impl CodexAuthState {
         }
     }
 
-    pub fn observed_account_identity() -> Option<String> {
+    pub(super) fn observed_login() -> Option<Self> {
         Self::load_candidates()
             .ok()?
             .into_iter()
-            .find_map(|state| state.account_identity())
+            .find(|state| state.account_identity().is_some())
     }
 
     pub(super) fn account_identity(&self) -> Option<String> {
@@ -105,6 +105,67 @@ impl CodexAuthState {
             })
     }
 
+    pub(super) fn identity_key(&self) -> Option<String> {
+        self.member_key().or_else(|| self.workspace_key())
+    }
+
+    pub(super) fn workspace_key(&self) -> Option<String> {
+        self.account_identity()
+            .map(|identity| crate::hashing::sha256_hex(identity.as_bytes()))
+    }
+
+    /// A ChatGPT account ID can describe a workspace shared by multiple members.
+    /// Never use a display name or an email to decide which member owns a login.
+    pub(super) fn member_key(&self) -> Option<String> {
+        self.resolve_member(&self.account_identity()?, false)
+    }
+
+    /// A selected profile must identify the workspace sent with the usage
+    /// request. Don't bind an inferred or conflicting workspace to a card.
+    pub(super) fn profile_key(&self) -> Option<String> {
+        let workspace = nonempty_lowercase(self.account_id.as_deref()?)?;
+        self.resolve_member(&workspace, true)
+    }
+
+    fn resolve_member(&self, workspace: &str, require_consistency: bool) -> Option<String> {
+        let mut member = None;
+        for field in ["access_token", "id_token"] {
+            let Some(claims) = self.document["tokens"][field]
+                .as_str()
+                .and_then(jwt_payload)
+            else {
+                continue;
+            };
+            let auth = claims.get("https://api.openai.com/auth").unwrap_or(&claims);
+            if require_consistency
+                && auth["chatgpt_account_id"]
+                    .as_str()
+                    .and_then(nonempty_lowercase)
+                    .is_some_and(|account| account != workspace)
+            {
+                return None;
+            }
+            if let Some(user) = auth
+                .get("chatgpt_user_id")
+                .or_else(|| auth.get("user_id"))
+                .and_then(Value::as_str)
+                .and_then(nonempty_lowercase)
+            {
+                if member.as_ref().is_some_and(|previous| previous != &user) {
+                    return None;
+                }
+                member = Some(user);
+                if !require_consistency {
+                    break;
+                }
+            }
+        }
+        let user = member?;
+        Some(crate::hashing::sha256_hex(
+            format!("{workspace}\0{user}").as_bytes(),
+        ))
+    }
+
     pub fn reload(&self) -> Result<Self, CodexError> {
         match &self.source {
             AuthSource::File(path) => load_from_path(path),
@@ -114,11 +175,11 @@ impl CodexAuthState {
     }
 }
 
-fn load_from_path(path: &Path) -> Result<CodexAuthState, CodexError> {
+pub(super) fn load_from_path(path: &Path) -> Result<CodexAuthState, CodexError> {
     let text = fs::read_to_string(path).map_err(|_| CodexError::InvalidAuth)?;
     let document = parse_auth_document(&text).ok_or(CodexError::InvalidAuth)?;
     let access_token = string_at(&document, "/tokens/access_token")
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.trim().is_empty())
         .ok_or(CodexError::NotLoggedIn)?;
     Ok(CodexAuthState {
         source: AuthSource::File(path.to_path_buf()),
@@ -248,6 +309,34 @@ mod tests {
         auth_document_has_credentials, candidate_paths, parse_auth_document, AuthSource,
         CodexAuthState,
     };
+
+    #[test]
+    fn login_keys_follow_members_and_workspaces_across_token_rotations() {
+        let login = |workspace: &str, user: &str, nonce: &str| {
+            let claims =
+                json!({"https://api.openai.com/auth": {"chatgpt_user_id":user}, "nonce":nonce});
+            let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+            let access_token = format!("header.{payload}.signature");
+            CodexAuthState {
+                source: AuthSource::File("auth.json".into()),
+                document: json!({"tokens":{"access_token":access_token},"email":"same@example.invalid"}),
+                access_token,
+                account_id: Some(workspace.into()),
+            }
+        };
+        let original = login("work", "alice", "first");
+        let second = login("work", "bob", "second");
+        assert_eq!(original.workspace_key(), second.workspace_key());
+        assert_ne!(original.identity_key(), second.identity_key());
+        assert_ne!(
+            original.identity_key(),
+            login("personal", "alice", "first").identity_key()
+        );
+        assert_eq!(
+            original.identity_key(),
+            login("work", "alice", "renewed").identity_key()
+        );
+    }
 
     #[test]
     fn codex_home_replaces_default_candidates() {
