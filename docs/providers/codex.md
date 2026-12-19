@@ -25,9 +25,113 @@ but they cannot provide ChatGPT subscription limits.
 Spend history is calculated locally from the Codex `sessions` and `archived_sessions` logs. Compatible
 Codex usage recorded by pi can also be included. OpenQuota does not upload these local records.
 
+## Track a second account
+
+OpenQuota follows your usual CLI login automatically. To track a personal and a work account
+together, install the latest Codex CLI and keep your system keyring unlocked.
+
+1. Open **Options → Accounts → Add account → Add Codex account**.
+2. Sign in with ChatGPT in your browser and select the other account or workspace.
+3. Return to OpenQuota to choose the new card's metrics and pins. You can set a name in **Accounts**.
+
+With multiple accounts, cards use the sign-in email when available. If two accounts share an
+email, their plan or a number distinguishes them. A name you choose takes priority.
+Clear it to restore the automatic label. OpenQuota keeps the detected email out of
+saved settings, cached quota readings and shared images.
+
+Before sharing your screen, turn on **Settings → Hide Account Names**. The panel, tray,
+notifications and copied cards will use generic labels. Turn it off to see your names again.
+Usage amounts and plan names remain visible.
+
+Codex handles sign-in and renewal in a separate home with keyring storage. Your usual CLI
+login stays in place. You can hide the panel while you sign in. Choose **Cancel sign-in** or
+go back to stop a pending request. If a session expires,
+open its card in **Accounts** and choose **Sign in again** with the same account and workspace.
+
+If browser sign-in cannot return to the app, choose **Use device code**. Enter the temporary code
+on the OpenAI page that opens. Keep this code private. The same option is available when you
+reconnect an account. Both options require the Codex CLI and system keyring.
+
+If you already use another Codex home, choose **Use existing folder**.
+Select the folder containing its `auth.json`. This connection reads the file on refresh.
+Renew that login with the CLI in the same folder.
+
+OpenQuota checks the user, workspace and quota before adding a profile. It saves the folder
+reference locally and keeps login tokens out of its database. If your
+CLI switches to the same account, the connected card keeps its name and pins and appears only once.
+
+On an individual Codex card, open **Rate Limit Resets**, choose a credit and check the
+account before selecting **Use reset**. This spends one reset credit and cannot be undone.
+OpenQuota requires a live reading and a verified member and workspace. Refresh if the reading
+is stale. A change of account or a new reading cancels an open confirmation.
+
+Browser sign-ins use their own Codex CLI session. Folder profiles use the login in the selected
+folder. If the profile changes or the installed CLI cannot redeem the credit, OpenQuota stops.
+It never retries a connected account's reset with the default login.
+
+With multiple accounts, one Codex card lists each account's limits and credits separately. Drag the
+heading to move the whole card or an account name to change the order inside it.
+
+For a single overview, turn on **Combine Codex accounts** in **Options → Accounts**. Each
+percentage averages the accounts reporting that limit. A count such as **1/2** means only one
+account contributed. The reset time is the next known reset, and a reset credit total is
+read-only. Expand **2 accounts** to see individual limits, actions and pins.
+
+The tray and menu bar combine matching pinned limits too. A limit contributes when visible on
+the dashboard or pinned on that account. Turning the option off restores the individual
+readings with their original pins.
+
+### Profile activity
+
+Expand an individual Codex card and choose **Profile activity** to request the profile's
+lifetime token total and up to 30 recent reported days. The request runs only when you open
+the report. It requires a verified live account and, for browser sign-ins, a Codex CLI version
+that supports profile activity.
+
+These are profile totals. They may span workspaces and should not be added across cards.
+Missing days stay blank. The report never contributes to **Total Spend** and does not read
+conversation content.
+
+For an automatically detected login or a linked folder, two more reports are available
+on demand. Both cover the current member of the selected workspace over the last 30 UTC
+days, including today. Choose a reported day to see its details.
+
+- **Models** shows turns by model and text tokens when available. A partial breakdown means
+  the reported total includes activity without a matching row.
+- **Credits** shows credit usage by product for personal plans or by model for supported
+  workspaces. Credit usage is separate from your remaining balance and reset credits.
+
+Each report loads independently and may require plan permissions. Opening the same report
+again while it loads does not send a second request. A rate limit applies to that account
+and report, so you can still open another report or check another account.
+
+Browser sign-ins keep
+authentication inside the Codex CLI, which provides profile token totals. OpenQuota
+discards these reports when the live reading changes. None of them affect local spend.
+
+### Local history
+
+By default, **Usage Trend** appears once below the accounts. Expand the arrow below the trend
+to see token counts and estimated costs for today, yesterday and the last 30 days. Hover over a
+reading for the model breakdown when available. In **Customize**, changes to these metrics apply
+to all Codex accounts.
+
+The readings use local logs from enabled CLI and folder connections. Browser sign-ins do not
+add local logs. Local logs can span accounts, so **Total Spend** counts them once
+under **Codex**. Removing the last profile restores the usual history metrics.
+
+To disconnect a profile, open it in **Accounts** and choose **Remove account**. OpenQuota clears
+its cached usage. For browser sign-ins, it asks Codex to sign out and removes the private home.
+Your usual CLI login and folders you selected yourself stay in place.
+
 ## Troubleshooting
 
 - **Not logged in** — run `codex`, sign in with ChatGPT, then refresh OpenQuota.
 - **Subscription usage unavailable** — replace an API-key-only login with a ChatGPT login.
-- **Session expired or revoked** — sign in again with `codex`.
+- **Browser sign-in unavailable** — check that OpenQuota can find a recent Codex CLI and that
+  your system keyring is available. You can also connect an existing profile folder.
+- **Session expired or revoked** — use **Sign in again** for browser connections or renew the
+  affected CLI login with `codex`.
+- **Profile changed** — sign back in to the original account in that folder, or remove the
+  connection and add the folder again for the new account.
 - **No local history** — check the active Codex data directory and the value of `CODEX_HOME`.
