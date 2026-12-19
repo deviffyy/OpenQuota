@@ -41,6 +41,12 @@ Starting with 0.6.0, each release includes a `SHA256SUMS.txt` file for verifying
 OpenQuota checks for updates automatically. Update payloads are cryptographically signed with the
 project's updater key, independently from operating-system package signing.
 
+**Settings → Updates → Update Channel** defaults to **Stable**. Choose **Beta** to include
+published beta builds in update checks. The Beta channel checks the project's GitHub release
+list and uses the same signature verification as Stable. You can still check manually with
+automatic checks turned off. Returning to Stable clears the current offer and waits for a
+newer stable version. It won't downgrade an installed beta.
+
 When native signing is disabled (the current default), Windows installers are not
 Authenticode-signed, while the macOS app uses an ad-hoc signature and is not Apple-notarized.
 Windows SmartScreen or macOS Gatekeeper may therefore ask for confirmation. Download OpenQuota only

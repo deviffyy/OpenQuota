@@ -12,6 +12,7 @@ import type {
   SettingsViewState,
   UpdateProgress,
   UpdateStatus,
+  UpdateChannel,
   UsageViewState,
 } from './types';
 
@@ -239,8 +240,8 @@ export function checkForApplicationUpdates() {
   return invoke<UpdateStatus>('check_for_updates');
 }
 
-export function installApplicationUpdate() {
-  return invoke<void>('install_update');
+export function installApplicationUpdate(channel: UpdateChannel, version: string) {
+  return invoke<void>('install_update', { channel, version });
 }
 
 export function openUpdatePage() {

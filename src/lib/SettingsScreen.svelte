@@ -425,6 +425,30 @@
 
   <div class="settings-section">
     <h2>Updates</h2>
+    <div class="setting-row">
+      <span><b>Update Channel</b></span>
+      <SelectMenu
+        label="Update Channel"
+        value={settings.updateChannel ?? 'stable'}
+        options={[
+          { value: 'stable', label: 'Stable' },
+          { value: 'beta', label: 'Beta' },
+        ]}
+        onChange={(value) => {
+          if (value === (settings.updateChannel ?? 'stable')) return;
+          patch({
+            updateChannel: value === 'beta' ? 'beta' : 'stable',
+            lastUpdateCheckAt: null,
+            dismissedUpdateVersion: null,
+          });
+        }}
+      />
+    </div>
+    {#if settings.updateChannel === 'beta'}
+      <p class="settings-note">
+        Includes preview builds. Switching back to Stable waits for a newer stable release.
+      </p>
+    {/if}
     <label class="setting-row"
       ><span><b>Check for Updates Automatically</b></span><input
         type="checkbox"

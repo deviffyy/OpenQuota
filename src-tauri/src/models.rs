@@ -743,6 +743,21 @@ pub struct NotificationPreferences {
     pub will_run_out: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateChannel {
+    Beta,
+    #[default]
+    #[serde(other)]
+    Stable,
+}
+
+impl UpdateChannel {
+    fn is_stable(&self) -> bool {
+        *self == Self::Stable
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -765,6 +780,8 @@ pub struct AppSettings {
     pub always_show_pacing: bool,
     pub launch_at_login: bool,
     pub auto_check_updates: bool,
+    #[serde(skip_serializing_if = "UpdateChannel::is_stable")]
+    pub update_channel: UpdateChannel,
     pub dismissed_update_version: Option<String>,
     pub last_update_check_at: Option<DateTime<Utc>>,
     pub global_shortcut: Option<String>,
@@ -796,6 +813,7 @@ impl Default for AppSettings {
             always_show_pacing: false,
             launch_at_login: false,
             auto_check_updates: true,
+            update_channel: UpdateChannel::Stable,
             dismissed_update_version: None,
             last_update_check_at: None,
             global_shortcut: None,

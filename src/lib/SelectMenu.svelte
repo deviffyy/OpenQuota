@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { flushSync, onMount, tick } from 'svelte';
   import { cubicOut } from 'svelte/easing';
   import type { TransitionConfig } from 'svelte/transition';
   import Icon from './Icon.svelte';
@@ -93,7 +93,9 @@
     positioned = false;
     open = true;
     await tick();
-    placeListbox();
+    if (!open) return;
+    // Apply the final coordinates before focusing so the page does not scroll.
+    flushSync(() => placeListbox());
     const items = listbox?.querySelectorAll<HTMLButtonElement>('[role="option"]');
     if (!items?.length) return;
     const selected = options.findIndex((option) => option.value === value);
@@ -293,7 +295,9 @@
     }
 
     .select-menu__list--pending {
-      visibility: hidden;
+      /* A visibility transition can leave options unfocusable after positioning. */
+      opacity: 0;
+      pointer-events: none;
     }
 
     .select-menu__list button {

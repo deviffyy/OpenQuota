@@ -29,6 +29,21 @@ describe('SelectMenu', () => {
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
   });
 
+  it('makes the options visible before attempting keyboard focus', async () => {
+    const pending: boolean[] = [];
+    const focus = HTMLElement.prototype.focus;
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'option') {
+        pending.push(!!this.closest('.select-menu__list--pending'));
+      }
+      focus.call(this);
+    });
+    render(SelectMenu, { label: 'Metric', value: 'cost', options, onChange: vi.fn() });
+    await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'ArrowUp' });
+    expect(pending).toEqual([false]);
+    expect(screen.getByRole('option', { name: 'Tokens' })).toHaveFocus();
+  });
+
   it('supports arrow navigation and Escape', async () => {
     render(SelectMenu, { label: 'Metric', value: 'cost', options, onChange: vi.fn() });
     const trigger = screen.getByRole('combobox', { name: 'Metric' });

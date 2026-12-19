@@ -255,6 +255,7 @@ export interface AppSettings {
   alwaysShowPacing: boolean;
   launchAtLogin: boolean;
   autoCheckUpdates: boolean;
+  updateChannel?: UpdateChannel;
   dismissedUpdateVersion: string | null;
   lastUpdateCheckAt: string | null;
   globalShortcut: string | null;
@@ -265,7 +266,10 @@ export interface AppSettings {
   detectionNoticeDismissed: boolean;
 }
 
+export type UpdateChannel = 'stable' | 'beta';
+
 export interface UpdateStatus {
+  channel?: UpdateChannel;
   available: boolean;
   currentVersion: string;
   version: string | null;

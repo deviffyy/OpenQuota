@@ -1,19 +1,13 @@
-use std::{
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+mod channel;
+
+use std::{sync::Arc, time::Duration};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 use tokio::sync::Mutex;
 
-use crate::child_process::background_command;
-
-const RELEASE_URL: &str = "https://github.com/deviffyy/OpenQuota/releases/latest";
+use crate::{child_process::background_command, models::UpdateChannel, settings::SettingsService};
 
 #[derive(Default)]
 pub struct UpdateCoordinator {
@@ -23,6 +17,7 @@ pub struct UpdateCoordinator {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
+    channel: UpdateChannel,
     available: bool,
     current_version: String,
     version: Option<String>,
@@ -144,30 +139,91 @@ fn retryable_download_error(error: &UpdaterError) -> bool {
         || detail.contains("504")
 }
 
-async fn download_and_install_once(app: &AppHandle, update: &Update) -> Result<(), UpdaterError> {
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let callback_downloaded = downloaded.clone();
-    let progress_app = app.clone();
-    let finish_app = app.clone();
+async fn download_once(app: &AppHandle, update: &Update) -> Result<Vec<u8>, UpdaterError> {
+    let mut downloaded = 0;
     update
-        .download_and_install(
-            move |chunk_length, total| {
-                let current = callback_downloaded.fetch_add(chunk_length as u64, Ordering::Relaxed)
-                    + chunk_length as u64;
-                let _ =
-                    progress_app.emit("update-progress", progress(current, total, "downloading"));
+        .download(
+            |chunk_length, total| {
+                downloaded += chunk_length as u64;
+                let _ = app.emit(
+                    "update-progress",
+                    progress(downloaded, total, "downloading"),
+                );
             },
-            move || {
-                let _ = finish_app.emit("update-progress", progress(0, None, "installing"));
-            },
+            || {},
         )
         .await
+}
+
+fn offer_changed() -> UpdateFailure {
+    UpdateFailure::new(
+        "offer_changed",
+        "The update offer changed.",
+        "Check for updates again to review the current version.",
+        true,
+    )
+}
+
+fn confirm_offer(
+    current_channel: UpdateChannel,
+    requested_channel: UpdateChannel,
+    current_version: &str,
+    requested_version: &str,
+) -> Result<(), UpdateFailure> {
+    if current_channel != requested_channel || current_version != requested_version {
+        return Err(offer_changed());
+    }
+    Ok(())
+}
+
+async fn check_channel(
+    app: &AppHandle,
+    channel: UpdateChannel,
+) -> Result<Option<Update>, UpdateFailure> {
+    let candidate = match channel {
+        UpdateChannel::Stable => None,
+        UpdateChannel::Beta => channel::beta_candidate(&app.package_info().version).await?,
+    };
+    let configuration_error = |_| {
+        UpdateFailure::new(
+            "not_configured",
+            "Automatic updates are not configured in this build.",
+            "Download the latest version from the release page.",
+            false,
+        )
+    };
+    let mut builder = app
+        .updater_builder()
+        .configure_client(crate::network::configure_update);
+    if let Some(version) = &candidate {
+        builder = builder
+            .endpoints(vec![channel::manifest(version)])
+            .map_err(configuration_error)?;
+    }
+    let update = builder
+        .version_comparator(move |current, release| {
+            channel.accepts(&release.version) && release.version.cmp_precedence(&current).is_gt()
+        })
+        .build()
+        .map_err(configuration_error)?
+        .check()
+        .await
+        .map_err(|error| classify_updater_error(&error, "check for updates"))?;
+    if let Some(offer) = &update {
+        if candidate.is_some_and(|expected| expected.to_string() != offer.version)
+            || !channel::valid_download(&offer.version, &offer.download_url)
+        {
+            return Err(offer_changed());
+        }
+    }
+    Ok(update)
 }
 
 #[tauri::command]
 pub async fn check_for_updates(
     app: AppHandle,
     coordinator: State<'_, UpdateCoordinator>,
+    settings: State<'_, Arc<SettingsService>>,
 ) -> Result<UpdateStatus, UpdateFailure> {
     crate::app_info!("updates", "update check started");
     let _operation = coordinator.operation.try_lock().map_err(|_| {
@@ -179,24 +235,11 @@ pub async fn check_for_updates(
         )
     })?;
     let current_version = app.package_info().version.to_string();
-    let update = app
-        .updater_builder()
-        .configure_client(crate::network::configure_update)
-        .build()
-        .map_err(|_| {
-            UpdateFailure::new(
-                "not_configured",
-                "Automatic updates are not configured in this build.",
-                "Download the latest version from the release page.",
-                false,
-            )
-        })?
-        .check()
-        .await
-        .map_err(|error| {
-            crate::app_warn!("updates", "update check failed: {error}");
-            classify_updater_error(&error, "check for updates")
-        })?;
+    let channel = settings.get().update_channel;
+    let update = check_channel(&app, channel).await?;
+    if settings.get().update_channel != channel {
+        return Err(offer_changed());
+    }
     crate::app_info!(
         "updates",
         "update check finished ({})",
@@ -208,20 +251,22 @@ pub async fn check_for_updates(
     );
     Ok(match update {
         Some(update) => UpdateStatus {
+            channel,
             available: true,
             current_version,
             version: Some(update.version),
             body: update.body,
             installable: supports_in_app_install(),
-            release_url: RELEASE_URL,
+            release_url: channel.page(),
         },
         None => UpdateStatus {
+            channel,
             available: false,
             current_version,
             version: None,
             body: None,
             installable: supports_in_app_install(),
-            release_url: RELEASE_URL,
+            release_url: channel.page(),
         },
     })
 }
@@ -230,6 +275,9 @@ pub async fn check_for_updates(
 pub async fn install_update(
     app: AppHandle,
     coordinator: State<'_, UpdateCoordinator>,
+    settings: State<'_, Arc<SettingsService>>,
+    channel: UpdateChannel,
+    version: String,
 ) -> Result<(), UpdateFailure> {
     crate::app_info!("updates", "signed update installation started");
     if !supports_in_app_install() {
@@ -248,65 +296,54 @@ pub async fn install_update(
             true,
         )
     })?;
-    let update = app
-        .updater_builder()
-        .configure_client(crate::network::configure_update)
-        .build()
-        .map_err(|_| {
-            UpdateFailure::new(
-                "not_configured",
-                "Automatic updates are not configured in this build.",
-                "Download the latest version from the release page.",
-                false,
-            )
-        })?
-        .check()
-        .await
-        .map_err(|error| classify_updater_error(&error, "check for updates"))?
-        .ok_or_else(|| {
-            UpdateFailure::new(
-                "up_to_date",
-                "OpenQuota is already up to date.",
-                "No action is needed.",
-                false,
-            )
-        })?;
+    if settings.get().update_channel != channel {
+        return Err(offer_changed());
+    }
+    let update = check_channel(&app, channel)
+        .await?
+        .ok_or_else(offer_changed)?;
+    let confirm = || {
+        confirm_offer(
+            settings.get().update_channel,
+            channel,
+            &update.version,
+            &version,
+        )
+    };
+    confirm()?;
 
     let _ = app.emit("update-progress", progress(0, None, "downloading"));
-    if let Err(first_error) = download_and_install_once(&app, &update).await {
-        if !retryable_download_error(&first_error) {
-            crate::app_warn!("updates", "update installation failed: {first_error}");
-            return Err(classify_updater_error(
-                &first_error,
-                "install the signed update",
-            ));
+    let package = match download_once(&app, &update).await {
+        Err(error) if retryable_download_error(&error) => {
+            crate::app_warn!("updates", "update download failed, retrying once");
+            let _ = app.emit("update-progress", progress(0, None, "retrying"));
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            confirm()?;
+            download_once(&app, &update).await
         }
-        crate::app_warn!(
-            "updates",
-            "update download failed; retrying once: {first_error}"
-        );
-        let _ = app.emit("update-progress", progress(0, None, "retrying"));
-        tokio::time::sleep(Duration::from_millis(1200)).await;
-        download_and_install_once(&app, &update)
-            .await
-            .map_err(|error| {
-                crate::app_warn!("updates", "update retry failed: {error}");
-                classify_updater_error(&error, "install the signed update")
-            })?;
+        result => result,
     }
+    .map_err(|error| classify_updater_error(&error, "download the signed update"))?;
+    // The channel can change while a large package is downloading.
+    confirm()?;
+    let _ = app.emit("update-progress", progress(0, None, "installing"));
+    update
+        .install(package)
+        .map_err(|error| classify_updater_error(&error, "install the signed update"))?;
     crate::app_info!("updates", "signed update installed; restarting");
     app.restart();
 }
 
 #[tauri::command]
-pub fn open_update_page() -> Result<(), String> {
+pub fn open_update_page(settings: State<'_, Arc<SettingsService>>) -> Result<(), String> {
+    let page = settings.get().update_channel.page();
     crate::app_info!("updates", "opening release download page");
     #[cfg(target_os = "windows")]
-    let (program, arguments) = ("explorer.exe", vec![RELEASE_URL]);
+    let (program, arguments) = ("explorer.exe", vec![page]);
     #[cfg(target_os = "macos")]
-    let (program, arguments) = ("open", vec![RELEASE_URL]);
+    let (program, arguments) = ("open", vec![page]);
     #[cfg(target_os = "linux")]
-    let (program, arguments) = ("xdg-open", vec![RELEASE_URL]);
+    let (program, arguments) = ("xdg-open", vec![page]);
 
     background_command(program)
         .args(arguments)
@@ -317,6 +354,14 @@ pub fn open_update_page() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_install_is_specific_to_the_confirmed_version_and_channel() {
+        use super::UpdateChannel::{Beta, Stable};
+        assert!(super::confirm_offer(Stable, Stable, "0.9.0", "0.9.0").is_ok());
+        assert!(super::confirm_offer(Beta, Stable, "0.9.0", "0.9.0").is_err());
+        assert!(super::confirm_offer(Beta, Beta, "0.9.0-beta.2", "0.9.0-beta.1").is_err());
+    }
+
     use super::{
         classify_updater_error, progress, retryable_download_error, supports_in_app_install_for,
     };

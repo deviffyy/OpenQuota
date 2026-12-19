@@ -160,6 +160,9 @@
   });
 
   $effect(() => {
+    updates.setChannel(settingsState?.settings.updateChannel ?? 'stable');
+  });
+  $effect(() => {
     if (!automaticUpdatesReady || !settingsState?.settings.autoCheckUpdates) return;
     const delay = automaticUpdateDelay(settingsState.settings.lastUpdateCheckAt);
     let interval: ReturnType<typeof setInterval> | undefined;
