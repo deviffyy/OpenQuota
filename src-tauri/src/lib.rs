@@ -377,7 +377,11 @@ pub fn run() {
             app_debug!("cache", "application database opened");
             let pricing = Arc::new(PricingStore::new(app_data_dir.join("pricing"))?);
             let mut providers = claude::runtimes(storage.clone(), pricing.clone())?;
-            let codex_profiles = Arc::new(CodexProfiles::new(storage.clone(), pricing.clone())?);
+            let codex_profiles = Arc::new(CodexProfiles::new(
+                storage.clone(),
+                pricing.clone(),
+                app.path().app_local_data_dir()?.join("codex-logins"),
+            )?);
             providers.push(Arc::new(CodexProvider::new(
                 storage.clone(),
                 pricing.clone(),
@@ -499,6 +503,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap::get_bootstrap_state,
             commands::accounts::add_codex_profile,
+            commands::accounts::sign_in_codex,
+            commands::accounts::cancel_codex_sign_in,
             commands::accounts::remove_codex_profile,
             commands::provider::open_provider_link,
             commands::provider::get_provider_api_key_state,

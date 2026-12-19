@@ -25,6 +25,14 @@ export function getBootstrapState() {
   return invoke<BootstrapState>('get_bootstrap_state');
 }
 
+export function signInCodex(providerId?: string) {
+  return invoke<BootstrapState | null>('sign_in_codex', { providerId: providerId ?? null });
+}
+
+export function cancelCodexSignIn() {
+  return invoke<void>('cancel_codex_sign_in');
+}
+
 export function addCodexProfile() {
   return invoke<BootstrapState | null>('add_codex_profile');
 }

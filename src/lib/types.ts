@@ -109,6 +109,7 @@ export type ProviderErrorKind =
   | 'internal';
 
 export interface ProviderViewState {
+  accountLabel?: string | null;
   covered?: boolean;
   snapshot: ProviderSnapshot | null;
   source: 'none' | 'cache' | 'live';
@@ -144,6 +145,7 @@ export interface MetricDefinition {
   id: string;
   label: string;
   source: MetricSource;
+  hideWhenMissing?: boolean;
   pinnable: boolean;
   defaultEnabled: boolean;
   defaultSection: MetricSection;
@@ -181,6 +183,7 @@ export interface ProviderCatalog {
   providers: ProviderDefinition[];
   apiKeyProviderIds?: string[];
   profileProviderIds?: string[];
+  browserProfileIds?: string[];
 }
 
 export interface MetricLayout {
@@ -266,6 +269,7 @@ export interface SettingsViewState {
 }
 
 export interface BootstrapState {
+  accountWarning?: string;
   usage: UsageViewState;
   settings: SettingsViewState;
   catalog: ProviderCatalog;

@@ -176,19 +176,30 @@ impl ProviderService {
                     "This account is still on the automatic card. Refresh it first.".into(),
                 );
             }
-            if catalog.runtime(id).is_some()
-                || runtime.definition().id != id
-                || runtime.account_identity() != Some(identity)
-            {
+            if runtime.definition().id != id || runtime.account_identity() != Some(identity) {
                 return Err("This account is already connected.".into());
             }
-            let index = catalog
-                .catalog()
-                .providers
-                .iter()
-                .rposition(|p| crate::providers::provider_family(&p.id) == family)
-                .ok_or("Unknown provider.")?;
-            providers.insert(index + 1, runtime);
+            if let Some(previous) = catalog.runtime(id) {
+                if !previous.is_browser_profile()
+                    || !runtime.is_browser_profile()
+                    || previous.account_identity() != Some(identity)
+                {
+                    return Err("This account is already connected.".into());
+                }
+                let slot = providers
+                    .iter_mut()
+                    .find(|p| Arc::ptr_eq(p, &previous))
+                    .ok_or("Unknown account.")?;
+                *slot = runtime;
+            } else {
+                let index = catalog
+                    .catalog()
+                    .providers
+                    .iter()
+                    .rposition(|p| crate::providers::provider_family(&p.id) == family)
+                    .ok_or("Unknown provider.")?;
+                providers.insert(index + 1, runtime);
+            }
             initial = Some(reading);
             Some(path)
         } else {
@@ -219,13 +230,13 @@ impl ProviderService {
             .unwrap_or_else(|e| e.into_inner())
             .remove(provider_family(id));
         let mut states = self.states.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(flight) = flights.remove(id) {
+            flight.completed_tx.send_replace(u64::MAX);
+        }
         if home.is_some() {
             flights.insert(id.to_owned(), Arc::new(RefreshFlight::new()));
             states.insert(id.to_owned(), ProviderViewState::default());
         } else {
-            if let Some(flight) = flights.remove(id) {
-                flight.completed_tx.send_replace(u64::MAX);
-            }
             states.remove(id);
         }
         self.last_live_refresh
@@ -276,26 +287,29 @@ impl ProviderService {
                 .remove(family);
             return;
         }
-        let Ok(Some(history)) =
-            tauri::async_runtime::spawn_blocking(move || runtime.shared_history(&enabled)).await
-        else {
-            return;
-        };
+        let history =
+            tauri::async_runtime::spawn_blocking(move || runtime.shared_history(&enabled))
+                .await
+                .ok()
+                .flatten();
         if catalog
             .catalog()
             .profile_provider_ids
             .iter()
             .any(|id| provider_family(id) == family)
         {
-            self.shared_usage
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(family.to_owned(), history);
+            let mut shared = self.shared_usage.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(history) = history {
+                shared.insert(family.to_owned(), history);
+            } else {
+                // A previous scan may include a folder that is no longer enabled.
+                shared.remove(family);
+            }
         } else {
             // Removing the final profile restores local metrics without an extra quota request.
             self.update_state(family, |state| {
                 if let Some(snapshot) = &mut state.snapshot {
-                    snapshot.usage = history;
+                    snapshot.usage = history.unwrap_or_default();
                 }
             });
         }
@@ -933,6 +947,7 @@ fn merge_refresh_result(
                 && (!refresh.snapshot.quotas.is_empty()
                     || !refresh.snapshot.value_metrics.is_empty());
             state.snapshot = Some(refresh.snapshot);
+            state.account_label = refresh.account_label;
             state.source = refresh.source;
             state.error = None;
             state.error_kind = None;
@@ -940,6 +955,7 @@ fn merge_refresh_result(
         Err(error) => {
             if error.discards_snapshot() {
                 state.snapshot = None;
+                state.account_label = None;
                 state.source = SnapshotSource::None;
                 state.stale = false;
             }
@@ -1159,6 +1175,7 @@ mod tests {
                 snapshot: test_snapshot("codex"),
                 source: SnapshotSource::Live,
                 cache_identity: Some(self.identity.clone()),
+                account_label: None,
                 account: Some(AccountRefresh {
                     family: "codex",
                     provider_id: "codex",
@@ -1252,6 +1269,7 @@ mod tests {
         };
         let mut state = ProviderViewState {
             snapshot: Some(snapshot.clone()),
+            account_label: Some("test@example.invalid".into()),
             ..ProviderViewState::default()
         };
         merge_refresh_result(
@@ -1262,6 +1280,15 @@ mod tests {
         assert!(!state.stale);
         assert_eq!(state.error.as_deref(), Some("offline"));
         assert_eq!(state.error_kind, Some(ProviderErrorKind::Network));
+        assert!(state.account_label.is_some());
+        merge_refresh_result(
+            &mut state,
+            Err(
+                ProviderError::new(ProviderErrorKind::Authentication, "changed account")
+                    .without_snapshot(),
+            ),
+        );
+        assert!(state.account_label.is_none());
     }
 
     #[test]
@@ -1325,6 +1352,7 @@ mod tests {
                 snapshot,
                 source: SnapshotSource::Live,
                 cache_identity: Some("work".into()),
+                account_label: None,
                 account: None,
             };
             service
@@ -1342,6 +1370,7 @@ mod tests {
                 snapshot: test_snapshot("codex"),
                 source: SnapshotSource::Live,
                 cache_identity: Some("work".into()),
+                account_label: Some("work@example.invalid".into()),
                 account: Some(AccountRefresh {
                     family: "codex",
                     provider_id: "codex",
@@ -1350,6 +1379,7 @@ mod tests {
             }),
         );
         assert!(late_automatic.covered && late_automatic.snapshot.is_none());
+        assert!(late_automatic.account_label.is_none());
         let previous = service.refresh_flights.lock().unwrap()[id].clone();
         let worker = service.clone();
         let refresh = tauri::async_runtime::spawn(async move { worker.refresh(id, true).await });

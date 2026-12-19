@@ -3,6 +3,82 @@ import { codexState, providerCatalog } from '../test/appFixtures';
 import { ProviderCatalogIndex, usageSourceNote } from './metrics';
 
 describe('provider catalog index', () => {
+  describe('account titles', () => {
+    const id = 'codex@1234abcd';
+    const email = 'work@example.invalid';
+    const main = providerCatalog.providers.find((p) => p.id === 'codex')!;
+    const catalog = new ProviderCatalogIndex({
+      providers: [
+        main,
+        {
+          ...main,
+          id,
+          displayName: 'Codex Account',
+          metrics: main.metrics.map((metric) => ({
+            ...metric,
+            id: metric.id.replace('codex.', `${id}.`),
+          })),
+        },
+      ],
+      profileProviderIds: [id],
+      apiKeyProviderIds: [],
+    });
+    const work = { ...codexState, accountLabel: email };
+
+    it('hides missing credits for Codex accounts but keeps a measured zero', () => {
+      const snapshot = { ...work.snapshot!, providerId: id, valueMetrics: [] };
+      expect(catalog.showsAccountMetric(`${id}.credits`, snapshot)).toBe(false);
+      expect(
+        catalog.showsAccountMetric(`${id}.credits`, {
+          ...snapshot,
+          valueMetrics: [
+            {
+              id: 'credits',
+              label: 'Extra Usage',
+              values: [{ number: 0, kind: 'dollars', label: null, estimated: true }],
+              expiriesAt: [],
+            },
+          ],
+        }),
+      ).toBe(true);
+    });
+
+    it('keeps detected emails out of exports, totals and single-account titles', () => {
+      const view = { providers: { codex: codexState, [id]: work } };
+      expect(catalog.accountTitle(id, view).name).toBe('Codex · work@example.invalid');
+      expect(catalog.accountTitle(id, view, { [id]: 'Team' }).name).toBe('Team');
+      expect(catalog.accountTitle(id, { providers: {} }).name).toBe('Codex Account');
+      expect(catalog.displayName(id)).toBe('Codex Account');
+      expect(catalog.displayName('codex@shared', { codex: 'Personal' })).toBe('Codex');
+      const single = new ProviderCatalogIndex(providerCatalog);
+      expect(single.accountTitle('codex', { providers: { codex: work } }).name).toBe('Codex');
+    });
+
+    it('distinguishes workspaces sharing an email without displaying a plan twice', () => {
+      const personal = { ...work, accountLabel: 'Work@example.invalid' };
+      const business = { ...work, snapshot: { ...work.snapshot!, plan: 'Business' } };
+      const view = { providers: { codex: personal, [id]: business } };
+      expect(catalog.accountTitle(id, view)).toEqual({
+        name: 'Codex Business · work@example.invalid',
+        plan: null,
+      });
+      expect(catalog.accountTitle('codex', view).name).toBe('Codex Plus · Work@example.invalid');
+      expect(catalog.accountTitle(id, view, { [id]: 'Work' })).toEqual({
+        name: 'Work',
+        plan: 'Business',
+      });
+      expect(
+        catalog.accountTitle(id, {
+          providers: { codex: { ...personal, covered: true }, [id]: business },
+        }).name,
+      ).toBe('Codex · work@example.invalid');
+      const samePlan = { providers: { codex: personal, [id]: work } };
+      expect(catalog.accountTitle(id, samePlan).name).toBe(
+        'Codex Account 2 · work@example.invalid',
+      );
+    });
+  });
+
   it('indexes provider identity and metric metadata from bootstrap data', () => {
     const catalog = new ProviderCatalogIndex(providerCatalog);
 

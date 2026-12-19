@@ -503,6 +503,7 @@ impl ClaudeProvider {
             snapshot,
             source,
             cache_identity: self.account_identity.clone(),
+            account_label: None,
             account: None,
         }
     }

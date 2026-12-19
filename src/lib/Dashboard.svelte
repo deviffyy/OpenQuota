@@ -78,7 +78,8 @@
     onOpenUpdatePage,
   }: Props = $props();
   const metricDefinition = (id: string) => catalog.metric(id);
-  const providerDisplayName = (id: string) => catalog.displayName(id, settings.providerNames);
+  const providerDisplayName = (id: string) =>
+    catalog.accountTitle(id, viewState, settings.providerNames).name;
   const providerSupportsSpend = (id: string) => catalog.supportsSpend(id);
   const emptyUsage: UsageHistory = {
     today: null,
@@ -125,19 +126,22 @@
   const dashboardProviders = $derived(
     enabledProviders.map((provider) => {
       const state = viewState.providers[provider.id];
+      const snapshot = state?.snapshot ?? emptyProviderSnapshot(provider.id);
       return {
         provider,
         state,
-        snapshot: state?.snapshot ?? emptyProviderSnapshot(provider.id),
+        snapshot,
         alwaysMetrics: provider.metrics.filter(
           (metric) =>
             metric.enabled &&
             metric.section === 'alwaysVisible' &&
-            !catalog.isSharedMetric(metric.id),
+            catalog.showsAccountMetric(metric.id, snapshot),
         ),
         demandMetrics: provider.metrics.filter(
           (metric) =>
-            metric.enabled && metric.section === 'onDemand' && !catalog.isSharedMetric(metric.id),
+            metric.enabled &&
+            metric.section === 'onDemand' &&
+            catalog.showsAccountMetric(metric.id, snapshot),
         ),
         links: catalog.provider(provider.id)?.links ?? [],
       };
@@ -430,6 +434,7 @@
 {/if}
 
 {#each dashboardProviders as { provider, state, snapshot, alwaysMetrics, demandMetrics, links } (provider.id)}
+  {@const title = catalog.accountTitle(provider.id, viewState, settings.providerNames)}
   <div
     class="provider-reorder-shell"
     class:provider-reorder-shell--content-morph={demandMorphing}
@@ -442,11 +447,11 @@
       data-reorder-id={provider.id}
       role="group"
       tabindex="-1"
-      aria-label={`${providerDisplayName(provider.id)} provider`}
+      aria-label={`${title.name} provider`}
       use:pointerReorder={{
         id: provider.id,
         group: 'dashboard-providers',
-        label: providerDisplayName(provider.id),
+        label: title.name,
         gripOnly: true,
         touchGripOnly: true,
         onReorder: (targetId) => reorderProvider(provider.id, targetId),
@@ -459,7 +464,7 @@
         class="provider-header"
         data-reorder-handle
         role="group"
-        aria-label={`Drag ${providerDisplayName(provider.id)} to reorder`}
+        aria-label={`Drag ${title.name} to reorder`}
       >
         <span
           class="drag-grip"
@@ -467,12 +472,12 @@
           data-reorder-touch-handle
           role="button"
           tabindex="0"
-          aria-label={`Move ${providerDisplayName(provider.id)}`}
+          aria-label={`Move ${title.name}`}
           aria-describedby="reorder-instructions"
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"><Icon name="grip-dots" size={13} /></span
         >
-        <h1>{providerDisplayName(provider.id)}</h1>
-        {#if snapshot.plan}<span class="plan">{snapshot.plan}</span>{/if}
+        <h1 title={title.name}>{title.name}</h1>
+        {#if title.plan}<span class="plan">{title.plan}</span>{/if}
         {#if state?.snapshot && state.stale}<span
             class="status-badge"
             data-tooltip={stalenessTooltip(snapshot.refreshedAt)}
@@ -506,7 +511,7 @@
       </header>
       <section
         class="provider-card"
-        aria-label={`${providerDisplayName(provider.id)} usage`}
+        aria-label={`${title.name} usage`}
         aria-busy={state?.refreshing ? 'true' : undefined}
       >
         {#each snapshot.notices as notice (notice.id)}
@@ -519,16 +524,20 @@
             >
             <span class="provider-error-row__message" role="alert">{state.error}</span>
             <span class="provider-error-row__actions">
-              {#if catalog.supportsApiKeyConfiguration(provider.id) && (state.errorKind === 'authentication' || state.errorKind === 'permission' || state.errorKind === 'credentialStorage')}
+              {#if catalog.isBrowserProfile(provider.id) && state.errorKind === 'authentication'}
+                <button type="button" onclick={() => onOpenProviderCustomize(provider.id)}
+                  >Fix</button
+                >
+              {:else if catalog.supportsApiKeyConfiguration(provider.id) && (state.errorKind === 'authentication' || state.errorKind === 'permission' || state.errorKind === 'credentialStorage')}
                 <button
                   type="button"
-                  aria-label={`Configure ${providerDisplayName(provider.id)}`}
+                  aria-label={`Configure ${title.name}`}
                   onclick={() => onOpenProviderCustomize(provider.id)}>Configure</button
                 >
               {/if}
               <button
                 type="button"
-                aria-label={`${state.refreshing ? 'Retrying' : 'Retry'} ${providerDisplayName(provider.id)}`}
+                aria-label={`${state.refreshing ? 'Retrying' : 'Retry'} ${title.name}`}
                 aria-disabled={state.refreshing}
                 onclick={(event) => void retryProvider(event, provider.id, state.refreshing)}
                 >{state.refreshing ? 'Retrying…' : 'Retry'}</button
@@ -759,6 +768,10 @@
 
     .provider-header h1 {
       margin: 0;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       font-size: 14px;
       font-weight: 650;
       letter-spacing: -0.01em;
@@ -1273,6 +1286,7 @@
     .context-menu button {
       display: flex;
       width: 100%;
+      overflow-wrap: anywhere;
       align-items: center;
       gap: 8px;
       padding: 6px 8px;

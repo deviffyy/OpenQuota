@@ -10,6 +10,7 @@
   interface Props {
     settings: AppSettings;
     catalog: ProviderCatalogIndex;
+    viewState: UsageViewState;
     onOpen: (providerId: string) => void;
     onChange: (settings: AppSettings) => void;
     onReorderStart: () => void;
@@ -18,14 +19,17 @@
     reducedMotion: boolean;
     accounts?: {
       ids: string[];
-      usage: UsageViewState;
       add: () => void;
+      folder: () => void;
+      cancel: () => void;
+      signingIn: boolean;
       pending: boolean;
     };
   }
   let {
     settings,
     catalog,
+    viewState,
     onOpen,
     onChange,
     onReorderStart,
@@ -38,16 +42,16 @@
     settings.providers.filter(
       ({ id }) =>
         catalog.provider(id) &&
-        (!accounts || (accounts.ids.includes(id) && !accounts.usage.providers[id]?.covered)),
+        (!accounts || (accounts.ids.includes(id) && !viewState.providers[id]?.covered)),
     ),
   );
   function connectionLabel(id: string) {
-    const provider = accounts?.usage.providers[id];
+    const provider = viewState.providers[id];
     if (provider?.errorKind === 'authentication') return 'Sign-in required';
     if (provider?.error) return 'Needs attention';
+    if (catalog.isBrowserProfile(id)) return 'ChatGPT sign-in';
     return catalog.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
   }
-  const providerDisplayName = (id: string) => catalog.displayName(id, settings.providerNames);
   function updateProvider(provider: ProviderLayout) {
     onChange({
       ...settings,
@@ -79,11 +83,21 @@
     >
       <Icon name="add" size={18} />
       <span
-        ><b>{accounts.pending ? 'Connecting…' : 'Add Codex account'}</b>
-        <small>Choose a signed-in Codex profile folder</small></span
+        ><b>{accounts.signingIn ? 'Waiting for sign-in…' : 'Add Codex account'}</b>
+        <small>Sign in with ChatGPT in your browser</small></span
       >
       <Icon name="chevron-right" size={13} strokeWidth={2.2} />
     </button>
+    {#if accounts.signingIn}
+      <button class="profile-action" type="button" onclick={accounts.cancel}>Cancel sign-in</button>
+    {:else}
+      <button
+        class="profile-action"
+        type="button"
+        disabled={accounts.pending}
+        onclick={accounts.folder}>Use an existing profile folder…</button
+      >
+    {/if}
     {#if !visible.length}
       <p class="empty-accounts">
         No accounts detected. Sign in with Claude Code or Codex, or add a Codex profile.
@@ -92,6 +106,9 @@
   {/if}
   <div class="customize-list" role="list">
     {#each visible as provider (provider.id)}
+      {@const name = catalog.accountTitle(provider.id, viewState, settings.providerNames).name}
+      {@const controlName =
+        accounts || catalog.isConnectedProfile(provider.id) ? name : provider.id}
       {@const metricCount = provider.metrics.filter(
         (metric) => !catalog.isSharedMetric(metric.id),
       ).length}
@@ -104,7 +121,7 @@
         use:pointerReorder={{
           id: provider.id,
           group: 'customize-providers',
-          label: providerDisplayName(provider.id),
+          label: name,
           disabled: !provider.enabled,
           gripOnly: true,
           touchGripOnly: true,
@@ -120,21 +137,21 @@
           data-reorder-touch-handle
           role="button"
           tabindex={provider.enabled ? 0 : undefined}
-          aria-label={`Move ${providerDisplayName(provider.id)}`}
+          aria-label={`Move ${name}`}
           aria-describedby="reorder-instructions"
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
           ><Icon name="grip-lines" size={16} strokeWidth={2} /></span
         >
         <button class="provider-list-main" type="button" onclick={() => onOpen(provider.id)}
           ><ProviderIcon providerId={provider.id} /><span
-            ><b>{providerDisplayName(provider.id)}</b><small
+            ><b title={name}>{name}</b><small
               >{accounts ? connectionLabel(provider.id) : `${metricCount} metrics`}</small
             ></span
           ></button
         >
         <label class="switch"
           ><input
-            aria-label={`Enable ${accounts ? providerDisplayName(provider.id) : provider.id}`}
+            aria-label={`Enable ${controlName}`}
             type="checkbox"
             checked={provider.enabled}
             onchange={(event) =>
@@ -144,9 +161,7 @@
         <button
           class="chevron"
           type="button"
-          aria-label={accounts
-            ? `Manage ${providerDisplayName(provider.id)}`
-            : `Customize ${provider.id}`}
+          aria-label={`${accounts ? 'Manage' : 'Customize'} ${controlName}`}
           onclick={() => onOpen(provider.id)}
           ><Icon name="chevron-right" size={13} strokeWidth={2.2} /></button
         >
@@ -164,8 +179,21 @@
 
 <style>
   .add-account {
-    margin: 0 0 12px;
+    margin: 0;
     color: var(--meter-fill);
+  }
+  .profile-action {
+    display: block;
+    background: transparent;
+    color: var(--secondary);
+    border: 0;
+    font: inherit;
+    font-size: 12px;
+    padding: 8px 0;
+    margin: 0 auto 6px;
+  }
+  .profile-action:hover {
+    text-decoration: underline;
   }
   .add-account:disabled {
     opacity: 0.65;

@@ -13,11 +13,14 @@
   interface Props {
     settings: AppSettings;
     providerId: string;
+    suggestedName?: string;
     catalog: ProviderCatalogIndex;
     renamableProviderIds: string[];
     onChange: (settings: AppSettings) => void;
     onNameChange: (settings: AppSettings) => void;
     onRemove?: () => void;
+    onReconnect?: () => void;
+    cancelSignIn?: () => void;
     onReorderStart: () => void;
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     reducedMotion: boolean;
@@ -25,17 +28,21 @@
   let {
     settings,
     providerId,
+    suggestedName,
     catalog,
     renamableProviderIds,
     onChange,
     onNameChange,
     onRemove,
+    onReconnect,
+    cancelSignIn,
     onReorderStart,
     onReorderEnd,
     reducedMotion,
   }: Props = $props();
   const metricDefinition = (id: string) => catalog.metric(id);
-  const providerDisplayName = (id: string) => catalog.displayName(id, settings.providerNames);
+  const defaultName = $derived(suggestedName ?? catalog.displayName(providerId));
+  const displayName = $derived(settings.providerNames[providerId]?.trim() || defaultName);
   let message = $state('');
   let messageKind = $state<'success' | 'denied'>('success');
   let messageTimer: ReturnType<typeof setTimeout> | undefined;
@@ -120,17 +127,20 @@
 </script>
 
 {#if provider}
-  <section
-    class="screen customize-detail"
-    aria-label={`Customize ${providerDisplayName(provider.id)}`}
-  >
+  <section class="screen customize-detail" aria-label={`Customize ${displayName}`}>
     {#if canRenameProvider(provider.id, renamableProviderIds)}
-      <ProviderNameSection {settings} {provider} {catalog} onChange={onNameChange} />
+      <ProviderNameSection {settings} {provider} {defaultName} onChange={onNameChange} />
     {/if}
     {#if onRemove}
       <div class="profile-connection">
-        <span>Connected profile</span>
-        <button type="button" onclick={onRemove}>Remove account…</button>
+        {#if onReconnect}
+          <button class="reconnect" type="button" onclick={cancelSignIn ?? onReconnect}
+            >{cancelSignIn ? 'Cancel sign-in' : 'Sign in again'}</button
+          >
+        {:else}
+          <span>Connected profile</span>
+        {/if}
+        <button type="button" disabled={!!cancelSignIn} onclick={onRemove}>Remove account…</button>
       </div>
     {/if}
     {#if provider.metrics.some((metric) => catalog.isSharedMetric(metric.id))}
@@ -235,10 +245,7 @@
         </div>
       </div>
     {/each}
-    <ProviderApiKeySection
-      providerId={provider.id}
-      providerName={providerDisplayName(provider.id)}
-    />
+    <ProviderApiKeySection providerId={provider.id} providerName={displayName} />
     {#if message}
       <div class:denied={messageKind === 'denied'} class="customization-pill" role="status">
         <Icon
@@ -281,6 +288,9 @@
     color: var(--error);
     font: inherit;
     font-weight: 500;
+  }
+  .profile-connection .reconnect {
+    color: var(--meter-fill);
   }
   .profile-connection button:hover {
     text-decoration: underline;

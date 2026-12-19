@@ -6,6 +6,8 @@
     dismissMainWindow,
     getBootstrapState,
     addCodexProfile,
+    cancelCodexSignIn,
+    signInCodex,
     removeCodexProfile,
     getLogPath,
     getPanelHeightMode,
@@ -65,7 +67,8 @@
   let viewState = $state<UsageViewState>(emptyView);
   let catalog = $state<ProviderCatalogIndex>(emptyProviderCatalog);
   let screen = $state<Screen>('dashboard');
-  let accountPending = $state(false);
+  type AccountAction = 'browser' | 'folder' | 'remove';
+  let accountPending = $state<AccountAction | null>(null);
   let removeAccountId = $state<string | null>(null);
   let detailOrigin = $state<'accounts' | 'customize'>('customize');
   let now = $state(Date.now());
@@ -97,6 +100,15 @@
   const shortcuts = shortcutLabels(platform);
   const settingsController = new SettingsController((message) => (settingsError = message));
   const settingsState = $derived(settingsController.state);
+  const shareableProviders = $derived(
+    settingsState?.settings.providers.filter(
+      ({ id, enabled }) =>
+        enabled &&
+        catalog.provider(id) &&
+        !viewState.providers[id]?.covered &&
+        viewState.providers[id]?.snapshot,
+    ) ?? [],
+  );
   const reducedMotion = $derived(
     systemReducedMotion || Boolean(settingsState?.settings.reduceAnimations),
   );
@@ -105,7 +117,7 @@
       (!settingsState.trayAvailable || settingsState.settings.windowMode === 'floating'),
   );
   const providerDisplayName = (id: string) =>
-    catalog.displayName(id, settingsState?.settings.providerNames);
+    catalog.accountTitle(id, viewState, settingsState?.settings.providerNames).name;
   const updates = new UpdateController();
   let resizeEdge = $state<PanelResizeEdge>(platform === 'windows' ? 'top' : 'bottom');
   const renderedResizeEdge = $derived(floatingWindow ? 'bottom' : resizeEdge);
@@ -184,6 +196,7 @@
   }
   function navigate(next: Screen) {
     if (next === screen) return;
+    if (accountPending === 'browser') cancelSignIn();
     slidePageTransition = shouldSlideBetweenScreens(screen, next);
     slideDirection = screenRank(next) >= screenRank(screen) ? 1 : -1;
     screen = next;
@@ -200,24 +213,34 @@
     else if (screen !== 'dashboard') navigate('dashboard');
     else closeMainWindow();
   }
-  async function changeAccount(removeId?: string) {
+  function cancelSignIn() {
+    void cancelCodexSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
+  }
+  async function changeAccount(action: AccountAction, id?: string) {
     if (accountPending) return;
-    accountPending = true;
+    accountPending = action;
     settingsError = null;
     try {
-      const state = removeId ? await removeCodexProfile(removeId) : await addCodexProfile();
+      const state =
+        action === 'remove' && id
+          ? await removeCodexProfile(id)
+          : action === 'folder'
+            ? await addCodexProfile()
+            : await signInCodex(id);
+      accountPending = null;
       if (!state) return;
       const added = state.catalog.profileProviderIds?.find((id) => !catalog.provider(id));
       catalog = new ProviderCatalogIndex(state.catalog);
       viewState = state.usage;
       settingsController.acceptExternalState(state.settings);
       customizationHistory = [];
-      if (removeId && screen === `provider:${removeId}`) navigate(detailOrigin);
+      if (action === 'remove' && screen === `provider:${id}`) navigate(detailOrigin);
       if (added && screen === 'accounts') await openProviderCustomization(added, true);
+      if (state.accountWarning) settingsError = state.accountWarning;
     } catch (error) {
       settingsError = typeof error === 'string' ? error : 'Could not update the account.';
     } finally {
-      accountPending = false;
+      accountPending = null;
       removeAccountId = null;
     }
   }
@@ -453,12 +476,16 @@
   async function shareProvider(providerId: string) {
     const current = settingsState;
     if (!current) return;
-    const card = document.querySelector<HTMLElement>(`[data-provider-id="${providerId}"]`);
+    const card = document.querySelector<HTMLElement>(
+      `[data-provider-id="${providerId}"] .provider-card`,
+    );
     if (!card) return;
     const provider = viewState.providers[providerId]?.snapshot;
     const layout = current.settings.providers.find((item) => item.id === providerId);
     if (!provider || !layout) return;
-    const snapshot = [providerDisplayName(providerId), card.innerText.trim()].join('\n');
+    // Keep the sign-in email out of both the image and the text fallback.
+    const shareName = catalog.displayName(providerId, current.settings.providerNames);
+    const snapshot = [shareName, provider.plan, card.innerText.trim()].filter(Boolean).join('\n');
     try {
       const rows = buildProviderShareRows(catalog, provider, layout, current.settings, now);
       const canvas = renderProviderShareCard(catalog, {
@@ -785,6 +812,7 @@
       })
       .catch(() => (settingsError = 'OpenQuota backend is unavailable.'));
     return () => {
+      if (accountPending === 'browser') cancelSignIn();
       document.removeEventListener('keydown', handleKeydown);
       window.clearInterval(clock);
       windowController.dispose();
@@ -842,7 +870,7 @@
         <button type="button" onclick={back} aria-label="Back" data-tooltip="Back">
           <Icon name="back" size={16} strokeWidth={2.2} />
         </button>
-        <h1>{topBarTitle()}</h1>
+        <h1 title={topBarTitle()}>{topBarTitle()}</h1>
         {#if screen === 'customize'}
           <button
             class="text-button"
@@ -931,12 +959,15 @@
               />
             {:else if screen === 'customize' || screen === 'accounts'}
               <CustomizeProviderList
+                {viewState}
                 accounts={screen === 'accounts'
                   ? {
                       ids: settingsState.renamableProviderIds,
-                      usage: viewState,
-                      add: () => void changeAccount(),
-                      pending: accountPending,
+                      add: () => void changeAccount('browser'),
+                      folder: () => void changeAccount('folder'),
+                      cancel: cancelSignIn,
+                      signingIn: accountPending === 'browser',
+                      pending: accountPending !== null,
                     }
                   : undefined}
                 settings={settingsState.settings}
@@ -950,6 +981,11 @@
               />
             {:else if screen.startsWith('provider:')}
               <CustomizeProviderDetail
+                suggestedName={catalog.accountTitle(screen.slice(9), viewState).name}
+                onReconnect={catalog.isBrowserProfile(screen.slice(9))
+                  ? () => void changeAccount('browser', screen.slice(9))
+                  : undefined}
+                cancelSignIn={accountPending === 'browser' ? cancelSignIn : undefined}
                 onRemove={catalog.isConnectedProfile(screen.slice(9))
                   ? () => (removeAccountId = screen.slice(9))
                   : undefined}
@@ -1039,26 +1075,31 @@
                   ><Icon name="gear" /><span>Settings</span><kbd>{shortcuts.settings}</kbd></button
                 >
                 <hr />
-                <details
-                  bind:this={shareMenuElement}
-                  class="share-menu"
-                  ontoggle={(event) => (shareMenuOpen = event.currentTarget.open)}
-                >
-                  <summary
-                    ><span class="share-menu__direction"
-                      ><Icon name="chevron-left" size={12} /></span
-                    ><span>Share Screenshot</span></summary
+                {#if shareableProviders.length}
+                  <details
+                    bind:this={shareMenuElement}
+                    class="share-menu"
+                    ontoggle={(event) => (shareMenuOpen = event.currentTarget.open)}
                   >
-                  <div>
-                    {#if shareMenuOpen}
-                      {#each settingsState.settings.providers.filter((provider) => provider.enabled && catalog.provider(provider.id)) as provider (provider.id)}
-                        <button type="button" onclick={() => shareProvider(provider.id)}
-                          >{providerDisplayName(provider.id)}</button
-                        >
-                      {/each}
-                    {/if}
-                  </div>
-                </details>
+                    <summary
+                      ><span class="share-menu__direction"
+                        ><Icon name="chevron-left" size={12} /></span
+                      ><span>Share Screenshot</span></summary
+                    >
+                    <div>
+                      {#if shareMenuOpen}
+                        {#each shareableProviders as provider (provider.id)}
+                          <button
+                            type="button"
+                            title={providerDisplayName(provider.id)}
+                            onclick={() => shareProvider(provider.id)}
+                            >{providerDisplayName(provider.id)}</button
+                          >
+                        {/each}
+                      {/if}
+                    </div>
+                  </details>
+                {/if}
                 <button class="menu-item" type="button" onclick={() => void checkForUpdates(true)}
                   ><Icon name="refresh" /><span>Check for Updates…</span></button
                 >
@@ -1090,10 +1131,12 @@
     {#if removeAccountId}
       <ConfirmationSheet
         title={`Remove ${providerDisplayName(removeAccountId)}?`}
-        message="OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device."
+        message={catalog.isBrowserProfile(removeAccountId)
+          ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
+          : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.'}
         confirmLabel="Remove"
-        pending={accountPending}
-        onConfirm={() => removeAccountId && void changeAccount(removeAccountId)}
+        pending={accountPending !== null}
+        onConfirm={() => removeAccountId && void changeAccount('remove', removeAccountId)}
         onCancel={() => (removeAccountId = null)}
       />
     {/if}
@@ -1406,6 +1449,10 @@
 
     .screen-header h1 {
       margin: 0;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       font-size: 14px;
       text-align: center;
     }
@@ -1728,6 +1775,9 @@
 
     .share-menu button {
       width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       min-height: 30px;
       padding: 7px 9px;
       border: 0;
