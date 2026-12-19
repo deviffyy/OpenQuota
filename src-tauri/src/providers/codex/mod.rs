@@ -1,9 +1,11 @@
+pub(crate) mod activity;
 pub mod auth;
 pub(crate) mod browser;
 pub mod client;
 pub mod local_usage;
 pub mod mapper;
 pub(crate) mod profiles;
+mod reports;
 pub mod reset_claim;
 
 use std::sync::Arc;
@@ -178,6 +180,8 @@ pub enum CodexError {
     RequestFailed(u16),
     #[error("Codex returned an invalid usage response.")]
     InvalidResponse,
+    #[error("This report is unavailable for this plan or sign-in method.")]
+    ReportUnavailable,
     #[error("Could not connect to Codex. Check your internet connection.")]
     ConnectionFailed,
     #[error("Local Codex usage logs could not be processed.")]
@@ -407,7 +411,9 @@ impl From<CodexError> for ProviderError {
             | CodexError::AccountChanged
             | CodexError::ProfileChanged
             | CodexError::AlreadyLinked => Kind::Authentication,
-            CodexError::ApiKeyOnly | CodexError::AccessDenied => Kind::Permission,
+            CodexError::ApiKeyOnly | CodexError::AccessDenied | CodexError::ReportUnavailable => {
+                Kind::Permission
+            }
             CodexError::RequestFailed(429) | CodexError::Busy | CodexError::RateLimited(_) => {
                 Kind::RateLimited
             }

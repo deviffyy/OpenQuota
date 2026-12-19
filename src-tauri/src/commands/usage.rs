@@ -7,6 +7,7 @@ use crate::{
     notifications::finish_refresh,
     pacing::NotificationEvaluator,
     providers::codex::{
+        activity::{Activity, ActivityKind},
         profiles::CodexProfiles,
         reset_claim::{CodexResetClaimService, ResetClaimOutcome, ResetRequest},
     },
@@ -29,6 +30,53 @@ fn confirmed_identity(
     request
         .matches(service.state().providers.get(id)?, &identity)
         .then_some(identity)
+}
+
+#[tauri::command]
+pub async fn codex_profile_activity(
+    profiles: State<'_, Arc<CodexProfiles>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: String,
+    refreshed_at: chrono::DateTime<chrono::Utc>,
+    kind: Option<ActivityKind>,
+) -> Result<Activity, String> {
+    const REFRESH: &str = "Refresh this account before loading its activity.";
+    if crate::providers::provider_family(&provider_id) != "codex" {
+        return Err(REFRESH.into());
+    }
+    let current = || {
+        let identity = settings.active_account_identity(&provider_id)?;
+        if !settings.enabled_provider_ids().contains(&provider_id) {
+            return None;
+        }
+        let state = service.state();
+        let snapshot = state.providers.get(&provider_id)?.live_reading(
+            &provider_id,
+            &identity,
+            refreshed_at,
+        )?;
+        Some((identity, snapshot.plan.clone()))
+    };
+    let (identity, plan) = current().ok_or(REFRESH)?;
+    let worker = profiles.inner().clone();
+    let key = identity.clone();
+    let id = provider_id.clone();
+    let expected_plan = plan.clone();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        worker.activity(&id, &key, kind.unwrap_or_default(), plan.as_deref())
+    })
+    .await
+    .map_err(|_| "Could not load profile activity.")?;
+    if current() != Some((identity, expected_plan)) {
+        return Err(REFRESH.into());
+    }
+    report.map_err(|error| match error {
+        crate::providers::codex::CodexError::CliUnavailable => {
+            "Update the Codex CLI to view profile activity.".into()
+        }
+        other => other.to_string(),
+    })
 }
 
 #[tauri::command]

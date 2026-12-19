@@ -60,10 +60,32 @@ impl CodexClient {
         access_token: &str,
         account_id: Option<&str>,
     ) -> Result<UsageResponse, CodexError> {
+        self.get_usage(&self.usage_url, access_token, account_id)
+    }
+
+    pub(super) fn fetch_activity(
+        &self,
+        route: super::reports::Route,
+        end: chrono::NaiveDate,
+        access_token: &str,
+        account_id: &str,
+    ) -> Result<UsageResponse, CodexError> {
+        let url = reqwest::Url::parse(&self.usage_url)
+            .and_then(|url| url.join(&route.path(end)))
+            .map_err(|_| CodexError::ConnectionFailed)?;
+        self.get_usage(url.as_str(), access_token, Some(account_id))
+    }
+
+    fn get_usage(
+        &self,
+        url: &str,
+        access_token: &str,
+        account_id: Option<&str>,
+    ) -> Result<UsageResponse, CodexError> {
         let started = std::time::Instant::now();
         let mut request = self
             .client
-            .get(&self.usage_url)
+            .get(url)
             .bearer_auth(access_token)
             .header("Accept", "application/json");
         if let Some(account_id) = account_id.filter(|value| !value.is_empty()) {
@@ -253,6 +275,43 @@ mod tests {
             stream.write_all(response.as_bytes()).unwrap();
         });
         (format!("http://{address}"), receiver)
+    }
+
+    #[test]
+    fn report_requests_are_bound_to_the_selected_user_and_utc_range() {
+        use super::super::reports::Route;
+        let end = "2026-03-01".parse().unwrap();
+        for (route, expected) in [
+            (Route::Models, "/analytics/daily-workspace-usage-counts?start_date=2026-01-31&end_date=2026-03-01&group_by=day&workspace_user=true"),
+            (Route::Personal, "/usage/credit-usage-events"),
+            (Route::Team, "/usage/daily-workspace-user-token-usage-breakdown?start_date=2026-01-31&end_date=2026-03-01&group_by=day"),
+            (Route::Enterprise, "/usage/daily-workspace-user-credit-usage?start_date=2026-01-31&end_date=2026-03-01&breakdown=model"),
+        ] {
+            let (base, request) = capture_once("{}");
+            client(&base).fetch_activity(route, end, "test-token", "selected").unwrap();
+            let request = request.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert!(request.starts_with(&format!("GET {expected} HTTP/1.1")));
+            assert!(request.to_lowercase().contains("chatgpt-account-id: selected"));
+        }
+    }
+
+    #[test]
+    fn activity_only_reads_the_selected_profile() {
+        let (base, request) = capture_once(r#"{"stats":{"lifetime_tokens":42}}"#);
+        let response = client(&base)
+            .fetch_activity(
+                super::super::reports::Route::Profile,
+                chrono::Utc::now().date_naive(),
+                "test-token",
+                "selected",
+            )
+            .unwrap();
+        assert_eq!(response.body["stats"]["lifetime_tokens"], 42);
+        let request = request.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(request.starts_with("GET /profiles/me HTTP/1.1"));
+        assert!(request
+            .to_lowercase()
+            .contains("chatgpt-account-id: selected"));
     }
 
     #[test]

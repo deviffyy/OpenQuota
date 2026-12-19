@@ -223,6 +223,98 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
   });
 
+  it('keeps model reports independent of token and credit failures and uses only reported UTC days', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const activity = vi.fn(async (args: { kind?: string }) => {
+      if (args.kind === 'models')
+        return {
+          start: '2026-06-01',
+          end: '2026-06-30',
+          group: 'model',
+          days: {
+            '2026-06-02': { total: 2, values: { alpha: 2 }, tokens: { alpha: 125 } },
+            '2026-06-28': { total: 4, values: { alpha: 1, beta: 2 }, tokens: {} },
+          },
+        };
+      if (args.kind === 'credits') throw 'Credit report rate limited';
+      throw 'Profile unavailable';
+    });
+    mockInvoke((cmd, args) =>
+      cmd === 'codex_profile_activity' ? activity(args as { kind?: string }) : fallback(cmd, args),
+    );
+    render(App);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Profile activity' }));
+    expect(await screen.findByText('Profile unavailable')).toBeVisible();
+    expect(activity).toHaveBeenCalledTimes(1);
+    const models = screen.getByRole('button', { name: 'Models' });
+    await fireEvent.click(models);
+    const report = within(await screen.findByRole('region', { name: 'Model usage' }));
+    expect(report.getByText('6 turns')).toBeVisible();
+    expect(report.queryByText('125 tokens')).not.toBeInTheDocument();
+    expect(report.getByText('alpha')).toBeVisible();
+    expect(report.getByText('beta')).toBeVisible();
+    expect(report.getByText(/Partial breakdown/)).toBeVisible();
+    await fireEvent.click(report.getByRole('combobox', { name: 'Report period' }));
+    expect(screen.getAllByRole('option')).toHaveLength(3);
+    await fireEvent.click(screen.getByRole('option', { name: '2026-06-02' }));
+    expect(report.getByText('2 turns')).toBeVisible();
+    expect(report.getByText('125 tokens')).toBeVisible();
+    expect(report.queryByText('beta')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Credits' }));
+    expect(await screen.findByText('Credit report rate limited')).toBeVisible();
+    await fireEvent.click(models);
+    expect(await screen.findByText('6 turns')).toBeVisible();
+    expect(activity).toHaveBeenCalledTimes(3);
+  });
+
+  it('loads profile activity on demand and discards a response after the account refreshes', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let complete!: () => void;
+    const delayed = new Promise((resolve) => {
+      complete = () => resolve({ lifetimeTokens: 999, daily: {} });
+    });
+    const activity = vi
+      .fn()
+      .mockReturnValueOnce(delayed)
+      .mockRejectedValueOnce('Temporarily unavailable')
+      .mockResolvedValue({ lifetimeTokens: 75, daily: { '2026-07-01': 0, '2026-07-03': 42 } });
+    mockInvoke((cmd, args) =>
+      cmd === 'codex_profile_activity' ? activity(args) : fallback(cmd, args),
+    );
+    render(App);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    const button = () => screen.getByRole('button', { name: 'Profile activity' });
+    expect(activity).not.toHaveBeenCalled();
+    await fireEvent.click(button());
+    expect(activity).toHaveBeenCalledWith({
+      providerId: 'codex',
+      refreshedAt: codexState.snapshot!.refreshedAt,
+    });
+    const update = mocks.listen.mock.calls.find(([name]) => name === 'usage-state')![1];
+    const next = structuredClone(liveState);
+    next.providers.codex.snapshot!.refreshedAt = '2026-07-10T10:10:00Z';
+    update({ payload: next });
+    await waitFor(() => expect(button()).toHaveAttribute('aria-expanded', 'false'));
+    complete();
+    await delayed;
+    await fireEvent.click(button());
+    expect(await screen.findByText('Temporarily unavailable')).toBeVisible();
+    expect(screen.queryByText('999')).not.toBeInTheDocument();
+    await fireEvent.click(button());
+    await fireEvent.click(button());
+    const report = within(await screen.findByRole('region', { name: 'Profile tokens' }));
+    expect(report.getByText('75')).toBeVisible();
+    expect(report.getAllByRole('listitem')).toHaveLength(2);
+    expect(report.getAllByRole('listitem')[0]).toHaveTextContent('42');
+    expect(report.getAllByRole('listitem')[1]).toHaveTextContent('0');
+    await fireEvent.click(button());
+    await fireEvent.click(button());
+    expect(activity).toHaveBeenCalledTimes(3);
+    update({ payload: { providers: { codex: { ...codexState, source: 'cache' } } } });
+    await waitFor(() => expect(screen.queryByText('Profile activity')).not.toBeInTheDocument());
+  });
+
   it('omits the covered CLI card from the share menu', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     mockInvoke((command, args) => {

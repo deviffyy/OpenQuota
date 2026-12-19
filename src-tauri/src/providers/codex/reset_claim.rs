@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{auth::CodexAuthState, browser, client::CodexClient, profiles::CodexProfiles};
-use crate::models::{ProviderViewState, SnapshotSource};
+use crate::models::ProviderViewState;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,30 +21,21 @@ impl ResetRequest {
     // Consent belongs to the exact live reading in the confirmation dialog.
     // Account identity and the credit ID never come from the webview.
     pub fn matches(&self, state: &ProviderViewState, identity: &str) -> bool {
-        if state.source != SnapshotSource::Live
-            || state.covered
-            || state.refreshing
-            || state.stale
-            || state.error.is_some()
-            || state.snapshot_identity.as_deref() != Some(identity)
-            || self.expires_at <= Utc::now()
-        {
-            return false;
-        }
-        state.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.provider_id == self.provider_id
-                && snapshot.refreshed_at == self.refreshed_at
-                && snapshot.value_metrics.iter().any(|metric| {
-                    metric.id == "rateLimitResets"
-                        && metric.values.first().is_some_and(|v| v.number >= 1.0)
-                        && metric
-                            .expiries_at
-                            .iter()
-                            .filter(|expiry| **expiry == self.expires_at)
-                            .count()
-                            == 1
+        self.expires_at > Utc::now()
+            && state
+                .live_reading(&self.provider_id, identity, self.refreshed_at)
+                .is_some_and(|snapshot| {
+                    snapshot.value_metrics.iter().any(|metric| {
+                        metric.id == "rateLimitResets"
+                            && metric.values.first().is_some_and(|v| v.number >= 1.0)
+                            && metric
+                                .expiries_at
+                                .iter()
+                                .filter(|expiry| **expiry == self.expires_at)
+                                .count()
+                                == 1
+                    })
                 })
-        })
     }
 }
 
