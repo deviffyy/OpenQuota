@@ -213,8 +213,7 @@ describe('OpenQuota dashboard', () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith('sign_in_codex', expect.anything());
   });
 
-  it('applies combined limit actions together, including missing readings but not paused accounts', async () => {
-    const fallback = mocks.invoke.getMockImplementation()!;
+  function combinedCodexAccounts() {
     const saved = structuredClone(settingsState);
     const catalog = structuredClone(providerCatalog);
     const active = 'codex@1234abcd';
@@ -233,6 +232,90 @@ describe('OpenQuota dashboard', () => {
     }
     catalog.profileProviderIds = [active, paused];
     saved.settings.combinedAccounts = ['codex'];
+    return { saved, catalog, active };
+  }
+
+  it.each([false, true])(
+    'opens the right sign-in from combined limits and returns to the dashboard (privacy %s)',
+    async (hidden) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const { saved, catalog, active } = combinedCodexAccounts();
+      catalog.browserProfileIds = [active];
+      catalog.accountAliases = { [active]: 'Codex Account 1' };
+      saved.settings.hideAccountNames = hidden;
+      const label = 'private@example.invalid';
+      const name = hidden ? 'Account 1' : label;
+      const data = {
+        providers: {
+          codex: { ...codexState, stale: true },
+          [active]: {
+            ...codexState,
+            snapshot: null,
+            accountLabel: label,
+            errorKind: 'authentication',
+            error: 'Sign in for ' + label,
+          },
+        },
+      };
+      mockInvoke((cmd, args) => {
+        if (cmd === 'get_app_settings') return Promise.resolve(saved);
+        if (cmd === 'get_usage_state' || cmd === 'refresh_usage') return Promise.resolve(data);
+        if (cmd === 'refresh_provider_usage')
+          return Promise.resolve({ providers: { codex: codexState } });
+        return fallback(cmd, args);
+      }, catalog);
+      render(App);
+      const fix = await screen.findByRole('button', { name: 'Fix ' + name });
+      if (hidden) expect(document.body).not.toHaveTextContent(label);
+      await fireEvent.click(fix);
+      expect(screen.getByRole('button', { name: 'Sign in again' })).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Use device code' })).toBeVisible();
+      if (hidden) expect(document.body).not.toHaveTextContent(label);
+      await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      expect(screen.getByRole('region', { name: 'Combined Codex limits' })).toBeVisible();
+      await fireEvent.click(screen.getByRole('button', { name: 'Show Codex accounts' }));
+      if (hidden) {
+        expect(document.body.innerHTML).not.toContain(label);
+        expect(screen.getByRole('alert')).toHaveTextContent('Sign-in required');
+      } else {
+        expect(screen.getByRole('alert')).toHaveTextContent('Sign in for ' + label);
+      }
+      expect(mocks.invoke).not.toHaveBeenCalledWith('sign_in_codex', expect.anything());
+    },
+  );
+
+  it('retries only the failed account from the combined card', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const { saved, catalog, active } = combinedCodexAccounts();
+    saved.settings.providerNames[active] = 'Work';
+    const work = structuredClone(codexState);
+    work.snapshot!.providerId = active;
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_app_settings') return Promise.resolve(saved);
+      if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+        return Promise.resolve({
+          providers: {
+            codex: codexState,
+            [active]: { ...work, errorKind: 'network', error: 'Offline' },
+          },
+        });
+      if (cmd === 'refresh_provider_usage')
+        return Promise.resolve({ providers: { codex: codexState, [active]: work } });
+      return fallback(cmd, args);
+    }, catalog);
+    render(App);
+    const retry = await screen.findByRole('button', { name: 'Retry Work' });
+    await fireEvent.click(retry);
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(mocks.invoke).toHaveBeenCalledWith('refresh_provider_usage', { providerId: active });
+    expect(mocks.invoke).not.toHaveBeenCalledWith('refresh_provider_usage', {
+      providerId: 'codex',
+    });
+  });
+
+  it('applies combined limit actions together, including missing readings but not paused accounts', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const { saved, catalog, active } = combinedCodexAccounts();
     const changes: AppSettings[] = [];
     mockInvoke((cmd, args) => {
       if (cmd === 'get_app_settings') return Promise.resolve(saved);

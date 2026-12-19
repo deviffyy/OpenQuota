@@ -85,7 +85,8 @@
   );
   let deviceCode = $state<string | null>(null);
   let removeAccountId = $state<string | null>(null);
-  let detailOrigin = $state<'accounts' | 'customize'>('customize');
+  type DetailOrigin = 'accounts' | 'customize' | 'dashboard';
+  let detailOrigin = $state<DetailOrigin>('customize');
   let now = $state(Date.now());
   let settingsError = $state<string | null>(null);
   let automaticUpdatesReady = $state(false);
@@ -219,8 +220,13 @@
     slideDirection = screenRank(next) >= screenRank(screen) ? 1 : -1;
     screen = next;
   }
-  async function openProviderCustomization(providerId: string, focusBack = false) {
-    detailOrigin = screen === 'accounts' || screen.startsWith('add:') ? 'accounts' : 'customize';
+  async function openProviderCustomization(
+    providerId: string,
+    focusBack = false,
+    origin?: DetailOrigin,
+  ) {
+    detailOrigin =
+      origin ?? (screen === 'accounts' || screen.startsWith('add:') ? 'accounts' : 'customize');
     navigate(`provider:${providerId}`);
     if (!focusBack) return;
     await tick();
@@ -997,7 +1003,8 @@
                 onReorderStart={beginCustomizationGesture}
                 onReorderEnd={endCustomizationGesture}
                 onCustomize={() => navigate('customize')}
-                onAccounts={() => navigate('accounts')}
+                onAccounts={(id) =>
+                  id ? void openProviderCustomization(id, true, 'dashboard') : navigate('accounts')}
                 onRefreshGroup={refresh}
                 {anyRefreshing}
                 onOpenProviderCustomize={(id) => void openProviderCustomization(id, true)}
@@ -1058,7 +1065,7 @@
             {:else if screen.startsWith('provider:')}
               {@const apiKey = catalog.isApiKeyProfile(screen.slice(9))}
               <CustomizeProviderDetail
-                accountView={detailOrigin === 'accounts'}
+                accountView={detailOrigin !== 'customize'}
                 accountState={viewState.providers[screen.slice(9)]}
                 suggestedName={catalog.accountTitle(screen.slice(9), viewState).name}
                 onReplaceKey={catalog.isKeyProfile(screen.slice(9)) &&

@@ -40,7 +40,7 @@
     onReorderStart: () => void;
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     onCustomize: () => void;
-    onAccounts: () => void;
+    onAccounts: (id?: string) => void;
     onRefreshGroup: (id: string) => void;
     anyRefreshing: boolean;
     onOpenProviderCustomize: (providerId: string) => void;
@@ -114,7 +114,7 @@
   async function retryProvider(event: MouseEvent, providerId: string, refreshing: boolean) {
     if (refreshing) return;
     const button = event.currentTarget as HTMLButtonElement;
-    const providerSection = button.closest<HTMLElement>('.provider-section');
+    const providerSection = button.closest<HTMLElement>('.provider-section, .combined-limits');
     await onRefresh(providerId);
     await tick();
     if (!button.isConnected) providerSection?.focus({ preventScroll: true });
@@ -168,6 +168,14 @@
     }),
   );
   type Account = (typeof dashboardProviders)[number];
+  function needsAccountAccess({ state }: Account) {
+    return (
+      state?.error &&
+      (state.errorKind === 'authentication' ||
+        state.errorKind === 'permission' ||
+        state.errorKind === 'credentialStorage')
+    );
+  }
   const groups = $derived(
     catalog.groupAccounts(dashboardProviders).map(([id, accounts]) => ({
       id,
@@ -589,7 +597,45 @@
         {/each}
       {/snippet}
       {#if combined}
+        {@const issue =
+          accounts.find(needsAccountAccess) ??
+          accounts.find((item) => item.state?.error) ??
+          accounts.find((item) => item.state?.stale)}
+        {#snippet accountIssue()}
+          {#if issue}
+            {@const providerId = issue.provider.id}
+            {@const name = catalog.accountTitle(
+              providerId,
+              viewState,
+              settings.providerNames,
+              true,
+            ).name}
+            {@const problem = issue.state?.error
+              ? catalog.connectionLabel(providerId, issue.state)
+              : 'Outdated'}
+            <div class="provider-error-row">
+              <span class="provider-error-row__icon"><Icon name="warning" size={12} /></span>
+              <span class="provider-error-row__message" role="status">{name} · {problem}</span>
+              {#if needsAccountAccess(issue)}
+                <button
+                  type="button"
+                  aria-label={`Fix ${name}`}
+                  onclick={() => onAccounts(providerId)}>Fix</button
+                >
+              {:else}
+                <button
+                  type="button"
+                  aria-label={`Retry ${name}`}
+                  disabled={issue.state?.refreshing}
+                  onclick={(event) =>
+                    void retryProvider(event, providerId, !!issue.state?.refreshing)}>Retry</button
+                >
+              {/if}
+            </div>
+          {/if}
+        {/snippet}
         <CombinedLimits
+          {accountIssue}
           {label}
           {accounts}
           accountName={(providerId) =>
@@ -622,6 +668,10 @@
 {#snippet accountCard(account: Account, grouped: boolean, groupId: string)}
   {@const { provider, state, snapshot, alwaysMetrics, demandMetrics, links } = account}
   {@const title = catalog.accountTitle(provider.id, viewState, settings.providerNames, grouped)}
+  {@const errorMessage =
+    state?.error && settings.hideAccountNames
+      ? catalog.connectionLabel(provider.id, state)
+      : state?.error}
   {@const liveAccount =
     state?.source === 'live' && !state.refreshing && !state.stale && !state.error
       ? { providerId: provider.id, refreshedAt: snapshot.refreshedAt, name: title.name }
@@ -679,8 +729,8 @@
           <span class="provider-refreshing" aria-label="Refreshing"
             ><Icon name="refresh" size={12} strokeWidth={2} /></span
           >
-        {:else if state?.error}
-          <span class="provider-warning" data-tooltip={state.error} aria-hidden="true"
+        {:else if errorMessage}
+          <span class="provider-warning" data-tooltip={errorMessage} aria-hidden="true"
             ><Icon name="warning" size={12} strokeWidth={2} /></span
           >
         {:else if snapshot.warnings.length > 0}
@@ -712,11 +762,10 @@
           <span class="provider-error-row__icon" aria-hidden="true"
             ><Icon name="warning" size={12} strokeWidth={2} /></span
           >
-          <span class="provider-error-row__message" role="alert">{state.error}</span>
+          <span class="provider-error-row__message" role="alert">{errorMessage}</span>
           <span class="provider-error-row__actions">
-            {#if catalog.isBrowserProfile(provider.id) && state.errorKind === 'authentication'}
-              <button type="button" onclick={() => onOpenProviderCustomize(provider.id)}>Fix</button
-              >
+            {#if catalog.isConnectedProfile(provider.id) && needsAccountAccess(account)}
+              <button type="button" onclick={() => onAccounts(provider.id)}>Fix</button>
             {:else if catalog.supportsApiKeyConfiguration(provider.id) && (state.errorKind === 'authentication' || state.errorKind === 'permission' || state.errorKind === 'credentialStorage')}
               <button
                 type="button"
@@ -863,7 +912,7 @@
   <button type="button" role="menuitem" disabled={anyRefreshing} onclick={() => onRefreshGroup(id)}>
     <Icon name="refresh" size={15} />Refresh {catalog.displayName(id)} accounts
   </button>
-  <button type="button" role="menuitem" onclick={onAccounts}>
+  <button type="button" role="menuitem" onclick={() => onAccounts()}>
     <Icon name="accounts" size={15} />Manage accounts…
   </button>
 {/snippet}

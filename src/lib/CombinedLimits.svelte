@@ -17,6 +17,7 @@
     onSettingsChange: (settings: AppSettings) => void;
     onMetricMenu: (event: MouseEvent, sourceId: string) => void;
     onToggle: () => void;
+    accountIssue: Snippet;
     children: Snippet;
   }
 
@@ -30,6 +31,7 @@
     onSettingsChange,
     onMetricMenu,
     onToggle,
+    accountIssue,
     children,
   }: Props = $props();
   let showAccounts = $state(false);
@@ -67,7 +69,14 @@
   const refreshing = $derived(accounts.some(({ state }) => state?.refreshing));
 </script>
 
-<section class="provider-card combined-limits" aria-label={`Combined ${label} limits`}>
+<section
+  class="provider-card combined-limits"
+  tabindex="-1"
+  aria-label={`Combined ${label} limits`}
+>
+  {#if !showAccounts}
+    {@render accountIssue()}
+  {/if}
   {#if !rows.length}<div class="combined-empty">
       {refreshing ? 'Refreshing…' : 'No limits available'}
     </div>{/if}
