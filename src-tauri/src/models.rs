@@ -233,6 +233,9 @@ pub struct ProviderViewState {
     // Internal ownership of the current reading, independent of the visible account name.
     #[serde(skip)]
     pub(crate) snapshot_identity: Option<String>,
+    // A hidden automatic card may point to a saved account without owning a reading.
+    #[serde(skip)]
+    pub(crate) covered_identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_label: Option<String>,
     #[serde(default)]
@@ -250,6 +253,7 @@ impl Default for ProviderViewState {
     fn default() -> Self {
         Self {
             snapshot_identity: None,
+            covered_identity: None,
             account_label: None,
             covered: false,
             snapshot: None,

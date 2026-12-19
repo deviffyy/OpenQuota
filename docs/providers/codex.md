@@ -59,6 +59,8 @@ Renew that login with the CLI in the same folder.
 OpenQuota checks the user, workspace and quota before adding a profile. It saves the folder
 reference locally and keeps login tokens out of its database. If your
 CLI switches to the same account, the connected card keeps its name and pins and appears only once.
+If that card has no pins, the tray uses the automatic card's pinned limits for the matching
+account. Switching back restores the automatic readings. Neither card's settings change.
 
 On an individual Codex card, open **Rate Limit Resets**, choose a credit and check the
 account before selecting **Use reset**. This spends one reset credit and cannot be undone.

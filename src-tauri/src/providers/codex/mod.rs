@@ -269,7 +269,9 @@ impl CodexProvider {
                 .iter()
                 .any(|(key, _)| Some(key) == identity.as_ref())
             {
-                return Err(CodexError::AlreadyLinked.into());
+                let mut duplicate = ProviderError::from(CodexError::AlreadyLinked);
+                duplicate.attempted_identity = identity;
+                return Err(duplicate);
             }
             match self.refresh_candidate(&auth, now, identity.as_deref(), single_account) {
                 Ok(snapshot) => {

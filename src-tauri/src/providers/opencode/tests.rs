@@ -223,6 +223,10 @@ fn automatic_go_defers_to_a_saved_key_without_requesting_it_or_losing_local_hist
     write_go_key(root, "saved");
     let duplicate = tauri::async_runtime::block_on(service.refresh("opencode", true));
     assert!(duplicate.covered);
+    assert_eq!(
+        duplicate.covered_identity.as_deref(),
+        Some(identity.as_str())
+    );
     let view = service.state();
     assert!(view.providers["opencode"].snapshot.is_none());
     assert_eq!(
@@ -235,6 +239,7 @@ fn automatic_go_defers_to_a_saved_key_without_requesting_it_or_losing_local_hist
     write_go_key(root, "other");
     let separate = tauri::async_runtime::block_on(service.refresh("opencode", true));
     assert!(!separate.covered);
+    assert!(separate.covered_identity.is_none());
     assert_eq!(separate.snapshot.unwrap().quotas[0].used_percent, 31.0);
 }
 

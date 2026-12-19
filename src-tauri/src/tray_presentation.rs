@@ -1,14 +1,15 @@
+use std::borrow::Cow;
 use tauri::{image::Image, AppHandle};
 
 #[cfg(not(target_os = "macos"))]
 use crate::tray_icon;
 use crate::{
     models::{
-        AppSettings, MetricDefinition, MetricSource, MetricValue, MetricValueKind,
+        AppSettings, MetricDefinition, MetricSource, MetricValue, MetricValueKind, ProviderLayout,
         ProviderSnapshot, QuotaFormat, QuotaWindow, UsageDisplay, UsagePeriod,
         UsagePeriodSelection, ValueMetric,
     },
-    providers::{provider_family, ProviderRegistry},
+    providers::{provider_family, ProviderRegistry, RegistrySnapshot},
     service::UsageViewState,
 };
 
@@ -202,17 +203,81 @@ fn text_groups(groups: &[TrayGroup]) -> Vec<crate::menu_bar::TextGroup> {
         .collect()
 }
 
+// When the automatic login is already shown on a saved card, its pins can
+// follow that login. Never copy a reading or change the user's saved layout.
+fn tray_layout<'a>(
+    card: &'a ProviderLayout,
+    settings: &AppSettings,
+    state: &UsageViewState,
+    registry: &RegistrySnapshot,
+) -> Cow<'a, ProviderLayout> {
+    let family = provider_family(&card.id);
+    if family == card.id || card.metrics.iter().any(|m| m.pinned) {
+        return Cow::Borrowed(card);
+    }
+    let Some(identity) = state
+        .providers
+        .get(family)
+        .filter(|automatic| automatic.covered)
+        .and_then(|automatic| automatic.covered_identity.as_deref())
+    else {
+        return Cow::Borrowed(card);
+    };
+    let Some(saved) = state.providers.get(&card.id) else {
+        return Cow::Borrowed(card);
+    };
+    if saved.snapshot_identity.as_deref() != Some(identity)
+        || saved
+            .snapshot
+            .as_ref()
+            .is_none_or(|s| s.provider_id != card.id)
+    {
+        return Cow::Borrowed(card);
+    }
+    let Some(automatic) = settings
+        .providers
+        .iter()
+        .find(|p| p.enabled && p.id == family)
+    else {
+        return Cow::Borrowed(card);
+    };
+    let mut layout = Cow::Borrowed(card);
+    for pin in automatic.metrics.iter().filter(|m| m.pinned) {
+        let Some(source) = registry
+            .metric(&pin.id)
+            .map(|m| &m.source)
+            .filter(|s| combined::supports(s))
+        else {
+            continue;
+        };
+        if let Some(metric) = layout.to_mut().metrics.iter_mut().find(|m| {
+            registry
+                .metric(&m.id)
+                .is_some_and(|target| target.source == *source)
+        }) {
+            metric.pinned = true;
+        }
+    }
+    layout
+}
+
 fn resolved_groups(
     state: &UsageViewState,
     settings: &AppSettings,
     registry: &ProviderRegistry,
 ) -> Vec<TrayGroup> {
     let registry = registry.snapshot();
-    let visible = settings.providers.iter().filter(|p| {
-        p.enabled
-            && registry.definition(&p.id).is_some()
-            && !state.providers.get(&p.id).is_some_and(|s| s.covered)
-    });
+    let layouts: Vec<_> = settings
+        .providers
+        .iter()
+        .filter(|p| {
+            p.enabled
+                && registry.definition(&p.id).is_some()
+                && !state.providers.get(&p.id).is_some_and(|s| s.covered)
+        })
+        .map(|p| tray_layout(p, settings, state, &registry))
+        .collect();
+    let visible = layouts.iter().map(|p| p.as_ref());
     let mut families = std::collections::BTreeMap::<_, Vec<_>>::new();
     for provider in visible.clone() {
         let family = provider_family(&provider.id);
@@ -758,6 +823,66 @@ mod tests {
             );
         }
         (catalog, settings, state)
+    }
+
+    #[test]
+    fn automatic_pins_follow_only_the_matching_saved_account_without_changing_settings() {
+        let (catalog, mut settings, mut state) = combined_fixture();
+        let automatic = state.providers.get_mut("codex").unwrap();
+        automatic.covered = true;
+        automatic.snapshot = None;
+        automatic.covered_identity = Some("current-workspace-member".into());
+        let saved = state.providers.get_mut(EXTRA).unwrap();
+        saved.snapshot_identity = Some("current-workspace-member".into());
+        for metric in &mut settings.providers[1].metrics {
+            metric.pinned = false;
+        }
+        let original = settings.clone();
+        let groups = resolved_groups(&state, &settings, &catalog);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].provider_id, EXTRA);
+        assert_eq!(text_groups(&groups)[0].values, ["35%", "80%"]);
+        assert_eq!(primary_gauge(&groups).unwrap().display_fraction, 0.35);
+        assert_eq!(groups[0].metrics[0].detail, "Secret Session 35% left");
+        assert_eq!(settings, original);
+        assert!(!serde_json::to_string(&state)
+            .unwrap()
+            .contains("current-workspace-member"));
+
+        settings.hide_account_names = true;
+        assert!(!resolved_groups(&state, &settings, &catalog)[0].metrics[0]
+            .detail
+            .contains("Secret"));
+        settings.providers[1].metrics[1].pinned = true;
+        assert_eq!(
+            text_groups(&resolved_groups(&state, &settings, &catalog))[0].values,
+            ["80%"]
+        );
+        settings.providers[1].metrics[1].pinned = false;
+        settings.providers[0].enabled = false;
+        assert!(resolved_groups(&state, &settings, &catalog).is_empty());
+        settings.providers[0].enabled = true;
+        settings.providers[1].enabled = false;
+        assert!(resolved_groups(&state, &settings, &catalog).is_empty());
+        settings.providers[1].enabled = true;
+        for identity in [None, Some("other-member".to_string())] {
+            state.providers.get_mut("codex").unwrap().covered_identity = identity;
+            assert!(resolved_groups(&state, &settings, &catalog).is_empty());
+        }
+        // A new automatic login owns the original pins again.
+        state.providers.insert(
+            "codex".into(),
+            ProviderViewState {
+                snapshot: Some(codex_snapshot()),
+                snapshot_identity: Some("another-account".into()),
+                source: SnapshotSource::Live,
+                ..Default::default()
+            },
+        );
+        let restored = resolved_groups(&state, &settings, &catalog);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].provider_id, "codex");
+        assert_eq!(text_groups(&restored)[0].values, ["75%", "40%"]);
     }
 
     #[test]

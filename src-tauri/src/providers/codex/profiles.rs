@@ -864,6 +864,12 @@ mod tests {
         );
         let (switched, active) = make_service(&profiles, &work);
         assert!(switched.state().providers["codex"].covered);
+        assert_eq!(
+            switched.state().providers["codex"]
+                .covered_identity
+                .as_deref(),
+            Some(identity.as_str())
+        );
         assert!(active.active_account_identity("codex").is_none());
         assert_eq!(active.active_account_identity(&id), Some(identity.clone()));
         assert_eq!(active.get().provider_names[&id], "Studio");

@@ -124,6 +124,7 @@ impl ProviderService {
             if catalog.covered_at_launch(&id) {
                 state = ProviderViewState {
                     covered: true,
+                    covered_identity: identity.resolved_value().map(str::to_owned),
                     ..Default::default()
                 };
                 last_live_refresh.remove(&id);
@@ -265,6 +266,7 @@ impl ProviderService {
             if let Some(automatic) = states.get_mut(provider_family(id)) {
                 if automatic.snapshot_identity.as_deref() == Some(identity) {
                     automatic.covered = true;
+                    automatic.covered_identity = Some(identity.to_owned());
                 }
             }
         } else {
@@ -805,16 +807,18 @@ impl ProviderService {
                 }
             })
             .and_then(|refresh| {
-                if refresh.account.as_ref().is_some_and(|account| {
+                if let Some(account) = refresh.account.as_ref().filter(|account| {
                     self.registry
                         .snapshot()
                         .has_profile(account.provider_id, &account.identity)
                 }) {
-                    return Err(ProviderError::new(
+                    let mut duplicate = ProviderError::new(
                         ProviderErrorKind::Authentication,
                         "Already tracked by a connected profile.",
                     )
-                    .covered_by_another_account());
+                    .covered_by_another_account();
+                    duplicate.attempted_identity = Some(account.identity.clone());
+                    return Err(duplicate);
                 }
                 Ok(refresh)
             });
@@ -904,7 +908,10 @@ impl ProviderService {
                 *state = cached;
             }
             merge_refresh_result(state, result);
-            state.covered |= covered_key;
+            if covered_key {
+                state.covered = true;
+                state.covered_identity.clone_from(&state.snapshot_identity);
+            }
             if cache_error {
                 state.error = Some(
                     "Usage refreshed, but the last successful snapshot could not be cached.".into(),
@@ -1078,6 +1085,7 @@ fn merge_refresh_result(
     result: Result<ProviderRefresh, ProviderError>,
 ) {
     state.covered = result.as_ref().is_err_and(|error| error.covered);
+    state.covered_identity = None;
     match result {
         Ok(refresh) => {
             state.stale = refresh.source == SnapshotSource::Cache
@@ -1100,6 +1108,9 @@ fn merge_refresh_result(
                 state.account_label = None;
                 state.source = SnapshotSource::None;
                 state.stale = false;
+            }
+            if state.covered {
+                state.covered_identity.clone_from(&error.attempted_identity);
             }
             state.error_kind = (!state.covered).then(|| error.kind());
             state.error = (!state.covered).then(|| error.to_string());
@@ -1574,6 +1585,7 @@ mod tests {
             }),
         );
         assert!(late_automatic.covered && late_automatic.snapshot.is_none());
+        assert_eq!(late_automatic.covered_identity.as_deref(), Some("work"));
         assert!(late_automatic.account_label.is_none());
         let previous = service.refresh_flights.lock().unwrap()[id].clone();
         let slots = queued.then(|| {

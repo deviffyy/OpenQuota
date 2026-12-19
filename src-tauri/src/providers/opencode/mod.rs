@@ -238,13 +238,13 @@ impl OpenCodeProvider {
         }
         let snapshot = result.map_err(|error| {
             let mut failure = ProviderError::from(error);
+            failure.attempted_identity = identity.clone();
             if covered {
                 return failure.covered_by_another_account();
             }
             if identity.is_none() || error == OpenCodeError::InvalidAuth {
                 failure = failure.without_snapshot();
             }
-            failure.attempted_identity = identity.clone();
             failure
         })?;
         Ok(ProviderRefresh {
