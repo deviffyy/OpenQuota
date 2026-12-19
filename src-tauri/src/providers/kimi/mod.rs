@@ -365,7 +365,11 @@ mod tests {
                 service.change_profile(
                     id,
                     &profile.identity,
-                    Some((profile.clone(), ProfileSource::SavedKey, reading)),
+                    Some((
+                        profile.clone(),
+                        ProfileSource::SavedKey(Some(" Team ")),
+                        reading,
+                    )),
                 )
             })
             .unwrap();
@@ -378,6 +382,7 @@ mod tests {
         );
         assert_eq!(auth.load().unwrap().unwrap().as_str(), "automatic-key");
         let (restored, settings) = start();
+        assert_eq!(settings.get().provider_names[id], "Team");
         assert_eq!(
             restored.state().providers[id]
                 .snapshot
@@ -425,6 +430,7 @@ mod tests {
             })
             .unwrap();
         assert!(profile.refresh().unwrap_err().discards_snapshot());
+        assert_eq!(settings.get().provider_names[id], "Team");
         assert!(restored
             .change_profile(id, &profile.identity, None)
             .is_err());

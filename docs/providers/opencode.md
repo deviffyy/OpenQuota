@@ -53,7 +53,8 @@ unchanged.
 
 ### Use a Go API key
 
-Use one key per workspace. The same key cannot be added twice. The quota response does not
+Use one key per workspace. You can name the workspace when you enter its key.
+The same key cannot be added twice. The quota response does not
 identify the workspace, so two different keys for one workspace can show the same limits.
 If the CLI starts using a saved key, only the saved workspace shows that quota.
 

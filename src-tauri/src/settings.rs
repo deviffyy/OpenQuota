@@ -45,7 +45,7 @@ pub(crate) enum ProfileSource<'a> {
     GitHub(&'a str),
     Folder(&'a str),
     Browser(&'a str),
-    SavedKey,
+    SavedKey(Option<&'a str>),
     ReplaceKey(&'a str),
 }
 
@@ -243,7 +243,12 @@ impl SettingsService {
                 ProfileSource::GitHub(login) => {
                     payload["githubLogin"] = Value::String(login.to_owned())
                 }
-                ProfileSource::SavedKey | ProfileSource::ReplaceKey(_) => {
+                ProfileSource::SavedKey(_) | ProfileSource::ReplaceKey(_) => {
+                    if let ProfileSource::SavedKey(Some(name)) = source {
+                        if !current.hide_account_names {
+                            set_account_custom_name(&mut payload, Some(name));
+                        }
+                    }
                     payload["savedKey"] = Value::Bool(true);
                     if next_registry
                         .runtime(id)

@@ -144,6 +144,11 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Manage Codex' }));
     expect(screen.queryByDisplayValue('Personal')).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: /Name for/ })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'OpenCode Go' }));
+    expect(screen.getByLabelText('OpenCode Go API key')).toBeVisible();
+    expect(screen.queryByLabelText('Account name')).not.toBeInTheDocument();
     expect(mocks.invoke).toHaveBeenCalledWith(
       'save_app_settings',
       expect.objectContaining({
@@ -214,6 +219,7 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByRole('button', { name: 'OpenCode Go' })).not.toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(screen.getByRole('button', { name: 'OpenCode Go' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Codex' })).toHaveFocus();
     expect(mocks.invoke).not.toHaveBeenCalledWith('sign_in_codex', expect.anything());
   });
 
@@ -902,17 +908,20 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'OpenRouter' }));
     const field = screen.getByLabelText('OpenRouter API key');
     expect(field).toHaveValue('');
+    await fireEvent.input(screen.getByLabelText('Account name'), { target: { value: '  Lab  ' } });
     await fireEvent.input(field, { target: { value: '  personal  ' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
     expect(mocks.invoke).toHaveBeenCalledWith('save_key_profile', {
       family: 'openrouter',
       key: 'personal',
+      name: 'Lab',
       providerId: null,
     });
     expect(await screen.findByRole('heading', { name: 'OpenRouter Key' })).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Replace API key…' }));
     expect(screen.queryByText(/OpenCode/)).not.toBeInTheDocument();
     const replacement = screen.getByLabelText('OpenRouter API key');
+    expect(screen.queryByLabelText('Account name')).not.toBeInTheDocument();
     await fireEvent.input(replacement, { target: { value: 'rejected' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Invalid API key');
@@ -967,6 +976,27 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByText('LATE-CODE')).not.toBeInTheDocument();
   });
 
+  it('returns to the selected provider without showing a late sign-in error', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let fail!: (reason: string) => void;
+    mockInvoke((command, args) => {
+      if (command === 'add_opencode_workspace') return new Promise((_, reject) => (fail = reject));
+      if (command === 'cancel_account_sign_in') return Promise.resolve();
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'OpenCode Go' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with OpenCode CLI' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('cancel_account_sign_in');
+    fail('Previous request failed');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'OpenCode Go' })).toHaveFocus());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('clears a rejected workspace key without sending it to settings or changing the current account', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     mockInvoke((command, args) => {
@@ -980,13 +1010,19 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: /OpenCode Go/ }));
     const field = screen.getByLabelText('OpenCode Go API key');
     expect(field).toHaveAttribute('type', 'password');
+    const name = screen.getByLabelText('Account name');
+    await fireEvent.input(name, { target: { value: 'Sandbox' } });
     await fireEvent.input(field, { target: { value: 'fake-workspace-key' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Invalid Go key');
     expect(field).toHaveValue('');
     expect(mocks.invoke).toHaveBeenCalledWith('add_opencode_workspace', {
       key: 'fake-workspace-key',
+      name: 'Sandbox',
     });
+    expect(name).toHaveValue('Sandbox');
+    await fireEvent.input(field, { target: { value: 'try-again' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
     await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();

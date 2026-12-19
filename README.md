@@ -104,7 +104,8 @@ Right-click a combined limit to star or hide it across the active accounts in th
 Each account keeps its two-star limit. Hiding a reading leaves its star in place.
 
 Select **+** in **Accounts**, then choose OpenRouter, Z.ai, Kimi or MiniMax to track another
-key. Enter the key and select **Connect**. OpenQuota checks usage before
+key. Enter the key, give the account an optional name and select **Connect**.
+OpenQuota checks usage before
 saving the key in a separate entry in your system keyring. The default card still uses your
 existing settings in **Customize**, configuration file or environment.
 

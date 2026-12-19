@@ -73,11 +73,8 @@ export function removeClaudeProfile(providerId: string) {
   return invoke<BootstrapState>('remove_claude_profile', { providerId });
 }
 
-export function saveOpenCodeWorkspace(key: string, providerId?: string) {
-  return invoke<BootstrapState>(
-    'add_opencode_workspace',
-    providerId ? { key, providerId } : { key },
-  );
+export function saveOpenCodeWorkspace(key: string, providerId?: string, name?: string) {
+  return invoke<BootstrapState>('add_opencode_workspace', { key, providerId, name });
 }
 
 export function signInOpenCode(providerId?: string) {
@@ -87,8 +84,13 @@ export function signInOpenCode(providerId?: string) {
   });
 }
 
-export function saveKeyProfile(family: string, key: string, providerId: string | null) {
-  return invoke<BootstrapState>('save_key_profile', { family, providerId, key });
+export function saveKeyProfile(
+  family: string,
+  key: string,
+  providerId: string | null,
+  name?: string,
+) {
+  return invoke<BootstrapState>('save_key_profile', { family, providerId, key, name });
 }
 
 export function removeKeyProfile(providerId: string) {

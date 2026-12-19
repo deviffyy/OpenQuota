@@ -22,6 +22,7 @@
     providerId,
     onSelect,
     onConnect,
+    onEdit,
     pending,
     signingIn,
     onCancel,
@@ -29,7 +30,8 @@
     catalog: ProviderCatalogIndex;
     providerId: string | null;
     onSelect: (id: string) => void;
-    onConnect: (method: AccountMethod, id?: string, key?: string) => void;
+    onConnect: (method: AccountMethod, id?: string, key?: string, name?: string) => void;
+    onEdit: () => void;
     pending: boolean;
     signingIn: boolean;
     onCancel: () => void;
@@ -59,6 +61,7 @@
         <button
           type="button"
           class="choice"
+          data-account-choice={choice.id}
           disabled={pending}
           aria-label={choice.name}
           aria-describedby={`method-${choice.id}`}
@@ -100,6 +103,7 @@
     {:else if catalog.usesGitHubCli(selected.id)}
       <p>Enter a username already signed in with GitHub CLI. Your active login stays the same.</p>
       <form
+        oninput={onEdit}
         onsubmit={(event) => {
           event.preventDefault();
           const login = String(new FormData(event.currentTarget).get('login') ?? '').trim();
@@ -129,12 +133,19 @@
         disabled={pending}
         onclick={() => onConnect('console')}>Sign in with OpenCode CLI</button
       >
-      <AccountKeyForm {pending} onSave={(key) => onConnect('workspace', undefined, key)} />
+      <AccountKeyForm
+        {pending}
+        {onEdit}
+        allowName={!catalog.hideAccountNames}
+        onSave={(key, name) => onConnect('workspace', undefined, key, name)}
+      />
     {:else}
       <AccountKeyForm
         {pending}
+        {onEdit}
+        allowName={!catalog.hideAccountNames}
         provider={selected.name}
-        onSave={(key) => onConnect('apiKey', selected?.id, key)}
+        onSave={(key, name) => onConnect('apiKey', selected?.id, key, name)}
       />
     {/if}
   {/if}

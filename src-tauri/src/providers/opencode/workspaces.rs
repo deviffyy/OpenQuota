@@ -789,7 +789,7 @@ mod tests {
                 &workspace.identity,
                 Some((
                     workspace.clone(),
-                    crate::settings::ProfileSource::SavedKey,
+                    crate::settings::ProfileSource::SavedKey(Some("Sandbox")),
                     reading,
                 )),
             )
@@ -816,6 +816,7 @@ mod tests {
         assert_eq!(saved(&db).unwrap().len(), 1);
         assert!(!format!("{:?}", db.load_provider_account_records(FAMILY).unwrap()).contains(key));
         let (restored, active) = start();
+        assert_eq!(active.get().provider_names[&workspace.id], "Sandbox");
         assert_eq!(
             active.active_account_identity(&workspace.id).as_deref(),
             Some(workspace.identity.as_str())

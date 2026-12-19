@@ -3,26 +3,45 @@
     pending,
     replace = false,
     provider,
+    allowName = false,
+    onEdit,
     onSave,
   }: {
     pending: boolean;
     replace?: boolean;
     provider?: string;
-    onSave: (key: string) => void;
+    allowName?: boolean;
+    onEdit?: () => void;
+    onSave: (key: string, name?: string) => void;
   } = $props();
 </script>
 
 <form
   class="workspace-key"
+  oninput={onEdit}
   onsubmit={(event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const key = String(new FormData(form).get('key') ?? '').trim();
+    const fields = new FormData(form);
+    const key = String(fields.get('key') ?? '').trim();
     if (!key || pending) return;
-    form.reset();
-    onSave(key);
+    const name = String(fields.get('name') ?? '').trim();
+    const input = form.elements.namedItem('key') as HTMLInputElement;
+    input.value = '';
+    onSave(key, name || undefined);
   }}
 >
+  {#if allowName && !replace}
+    <input
+      name="name"
+      type="text"
+      autocomplete="off"
+      maxlength="48"
+      aria-label="Account name"
+      placeholder="Name (optional)"
+      disabled={pending}
+    />
+  {/if}
   <input
     name="key"
     type="password"
@@ -72,8 +91,11 @@
     color: var(--meter-fill);
     font-size: 12px;
   }
+  .workspace-key input[name='name'],
   .workspace-key small {
     grid-column: 1/-1;
+  }
+  .workspace-key small {
     color: var(--secondary);
     font-size: 11px;
   }

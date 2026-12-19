@@ -84,6 +84,19 @@ pub async fn remove_copilot_account(
     Ok(get_bootstrap_state(app, service, settings))
 }
 
+// A key pasted into both fields must never become a plain-text account name.
+fn initial_key_name(name: Option<&str>, key: &str) -> Option<String> {
+    let name = name?.trim().chars().take(48).collect::<String>();
+    let key = key.trim();
+    if name.is_empty()
+        || name.contains(key)
+        || (name.chars().count() == 48 && key.starts_with(&name))
+    {
+        return None;
+    }
+    Some(name)
+}
+
 #[tauri::command]
 pub async fn add_opencode_workspace(
     app: AppHandle,
@@ -92,9 +105,13 @@ pub async fn add_opencode_workspace(
     settings: State<'_, Arc<SettingsService>>,
     key: Option<String>,
     provider_id: Option<String>,
+    name: Option<String>,
 ) -> Result<Option<BootstrapState>, String> {
     let db = storage.inner().clone();
     let key = key.map(zeroize::Zeroizing::new);
+    let name = key
+        .as_ref()
+        .and_then(|key| initial_key_name(name.as_deref(), key));
     let previous = provider_id
         .as_deref()
         .map(|id| {
@@ -179,7 +196,7 @@ pub async fn add_opencode_workspace(
                 Some(old) => {
                     ProfileSource::ReplaceKey(old.account_identity().ok_or("Unknown workspace.")?)
                 }
-                None => ProfileSource::SavedKey,
+                None => ProfileSource::SavedKey(name.as_deref()),
             };
             Workspace::change_key(&id, Some(key.trim()), || {
                 service.change_profile(&id, &identity, Some((workspace, source, reading)))
@@ -229,14 +246,16 @@ async fn refresh_covered_default(
 #[tauri::command]
 pub async fn save_key_profile(
     app: AppHandle,
-    storage: State<'_, Arc<Storage>>,
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
     family: String,
     provider_id: Option<String>,
     key: String,
+    name: Option<String>,
 ) -> Result<BootstrapState, String> {
+    let storage = app.state::<Arc<Storage>>();
     let key = zeroize::Zeroizing::new(key);
+    let name = initial_key_name(name.as_deref(), &key);
     let registry = settings.registry();
     let primary = registry
         .runtime(&family)
@@ -284,7 +303,7 @@ pub async fn save_key_profile(
                 Some(old) => {
                     ProfileSource::ReplaceKey(old.account_identity().ok_or("Unknown account.")?)
                 }
-                None => ProfileSource::SavedKey,
+                None => ProfileSource::SavedKey(name.as_deref()),
             };
             profile.change_key(key.trim(), || {
                 service.change_profile(
@@ -648,4 +667,25 @@ pub async fn remove_codex_profile(
         account_warning: warning,
         ..get_bootstrap_state(app, service, settings)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::initial_key_name;
+
+    #[test]
+    fn account_name_excludes_the_key_even_if_the_field_truncated_it() {
+        let key = "k".repeat(70);
+        for name in [None, Some("  "), Some(key.as_str()), Some(&key[..48])] {
+            assert_eq!(initial_key_name(name, &key), None);
+        }
+        assert_eq!(
+            initial_key_name(Some("Team: sample-key"), "sample-key"),
+            None
+        );
+        assert_eq!(
+            initial_key_name(Some("  Work  "), &key).as_deref(),
+            Some("Work")
+        );
+    }
 }

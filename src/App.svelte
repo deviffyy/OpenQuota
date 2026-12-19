@@ -80,6 +80,7 @@
   let screen = $state<Screen>('dashboard');
   type AccountAction = AccountMethod | 'remove';
   let accountPending = $state<AccountAction | null>(null);
+  let connectionError = $state<string | null>(null);
   const signingIn = $derived(
     accountPending === 'browser' || accountPending === 'device' || accountPending === 'console',
   );
@@ -215,7 +216,7 @@
   function navigate(next: Screen) {
     if (next === screen) return;
     if (signingIn) cancelSignIn();
-    if (screen.startsWith('add:')) settingsError = null;
+    connectionError = null;
     slidePageTransition = shouldSlideBetweenScreens(screen, next);
     slideDirection = screenRank(next) >= screenRank(screen) ? 1 : -1;
     screen = next;
@@ -232,9 +233,17 @@
     await tick();
     document.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Back"]')?.focus();
   }
+  async function focusAccountChoice(from: Screen) {
+    await tick();
+    if (screen !== 'add-account' || accountPending) return;
+    document.querySelector<HTMLButtonElement>(`[data-account-choice="${from.slice(4)}"]`)?.focus();
+  }
   function back() {
-    if (screen.startsWith('add:')) navigate('add-account');
-    else if (screen === 'add-account') navigate('accounts');
+    if (screen.startsWith('add:')) {
+      const from = screen;
+      navigate('add-account');
+      void focusAccountChoice(from);
+    } else if (screen === 'add-account') navigate('accounts');
     else if (screen.startsWith('provider:')) navigate(detailOrigin);
     else if (screen !== 'dashboard') navigate('dashboard');
     else closeMainWindow();
@@ -243,9 +252,11 @@
     deviceCode = null;
     void cancelAccountSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
   }
-  async function changeAccount(action: AccountAction, id?: string, key = '') {
+  async function changeAccount(action: AccountAction, id?: string, key = '', name?: string) {
     if (accountPending) return false;
+    const origin = screen;
     accountPending = action;
+    connectionError = null;
     settingsError = null;
     try {
       let state;
@@ -260,8 +271,8 @@
       } else if (action === 'apiKey') {
         if (!id) return false;
         const family = catalog.groupId(id);
-        state = await saveKeyProfile(family, key, family === id ? null : id);
-      } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id);
+        state = await saveKeyProfile(family, key, family === id ? null : id, name);
+      } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id, name);
       else if (action === 'console') state = await signInOpenCode(id);
       else if (action === 'folder') state = await addCodexProfile();
       else if (action === 'localProfile') state = await linkClaudeProfile(id);
@@ -278,15 +289,19 @@
       settingsController.acceptExternalState(state.settings);
       customizationHistory = [];
       if (action === 'remove' && screen === `provider:${id}`) navigate(detailOrigin);
-      if (added && screen.startsWith('add:')) void openProviderCustomization(added, true);
+      if (added && screen === origin && screen.startsWith('add:'))
+        void openProviderCustomization(added, true);
       if (state.accountWarning) settingsError = state.accountWarning;
       return true;
     } catch (error) {
-      settingsError = typeof error === 'string' ? error : 'Could not update the account.';
+      const message = typeof error === 'string' ? error : 'Could not update the account.';
+      if (!origin.startsWith('add:')) settingsError = message;
+      else if (screen === origin) connectionError = message;
       return false;
     } finally {
       deviceCode = null;
       accountPending = null;
+      if (origin.startsWith('add:') && screen === 'add-account') void focusAccountChoice(origin);
       if (action === 'remove') removeAccountId = null;
     }
   }
@@ -974,8 +989,8 @@
           <strong>{deviceCode}</strong>
         </div>
       {/if}
-      {#if settingsError}<div class="notice notice--blocking" role="alert">
-          {settingsError}
+      {#if settingsError || connectionError}<div class="notice notice--blocking" role="alert">
+          {settingsError ?? connectionError}
         </div>{/if}
       <div class="screen-stage">
         {#key screen}
@@ -1045,6 +1060,7 @@
                 providerId={screen === 'add-account' ? null : screen.slice(4)}
                 onSelect={(id) => navigate(`add:${id}`)}
                 onConnect={changeAccount}
+                onEdit={() => (connectionError = null)}
                 pending={accountPending !== null}
                 {signingIn}
                 onCancel={cancelSignIn}
