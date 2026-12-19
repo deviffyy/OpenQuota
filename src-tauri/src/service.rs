@@ -395,6 +395,31 @@ impl ProviderService {
         }
     }
 
+    // Keep the worker in its slot until it drains. If the user quickly enables
+    // the account again, the new refresh must wait for it, not join its result.
+    pub(crate) fn stop_disabled_refreshes(&self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let flights = self
+            .refresh_flights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for id in ids {
+            if let Some(flight) = flights.get(id) {
+                let mut current = flight.state.lock().unwrap_or_else(|e| e.into_inner());
+                current.discard_current = current.attempt_generation.is_some();
+                self.update_state(id, |state| state.refreshing = false);
+            }
+        }
+    }
+
+    fn disabled(&self, id: &str) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|s| !s.provider_enabled(id))
+    }
+
     pub async fn refresh(self: &Arc<Self>, provider_id: &str, force: bool) -> ProviderViewState {
         let Some((provider, flight)) = self.refresh_flights.lock().ok().and_then(|flights| {
             Some((
@@ -412,6 +437,9 @@ impl ProviderService {
                 ..ProviderViewState::default()
             };
         };
+        if self.disabled(provider_id) {
+            return self.provider_state(provider_id);
+        }
         if !force && self.is_fresh_this_session(provider_id) {
             crate::app_debug!("refresh", "cache hit {provider_id}");
             return self.provider_state(provider_id);
@@ -450,7 +478,7 @@ impl ProviderService {
                 );
                 drop(flight_state);
                 return self.provider_state(provider_id);
-            } else if force && !provider.joins_active_refresh() {
+            } else if flight_state.discard_current || (force && !provider.joins_active_refresh()) {
                 let generation = flight_state
                     .attempt_generation
                     .expect("active refresh generation must exist")
@@ -534,6 +562,12 @@ impl ProviderService {
                     .is_some_and(|current| Arc::ptr_eq(current, &flight))
                 {
                     flight.completed_tx.send_replace(u64::MAX);
+                    return;
+                }
+                if self.disabled(&provider_id) || flight.discard_current() {
+                    if flight.finish(generation) {
+                        continue;
+                    }
                     return;
                 }
                 self.update_state(&provider_id, |state| {
@@ -623,18 +657,22 @@ impl ProviderService {
                     flight.completed_tx.send_replace(u64::MAX);
                     return;
                 }
-                let state = self.apply_refresh_result(&provider_id, refresh_result);
-                if state.error.is_none() {
-                    if refreshed_live {
-                        if let Ok(mut last) = self.last_live_refresh.lock() {
-                            last.insert(provider_id.clone(), Instant::now());
+                if self.disabled(&provider_id) || flight.discard_current() {
+                    self.update_state(&provider_id, |state| state.refreshing = false);
+                } else {
+                    let state = self.apply_refresh_result(&provider_id, refresh_result);
+                    if state.error.is_none() {
+                        if refreshed_live {
+                            if let Ok(mut last) = self.last_live_refresh.lock() {
+                                last.insert(provider_id.clone(), Instant::now());
+                            }
                         }
+                        if let Ok(mut failures) = self.last_failed_refresh.lock() {
+                            failures.remove(&provider_id);
+                        }
+                    } else if let Ok(mut failures) = self.last_failed_refresh.lock() {
+                        failures.insert(provider_id.clone(), Instant::now());
                     }
-                    if let Ok(mut failures) = self.last_failed_refresh.lock() {
-                        failures.remove(&provider_id);
-                    }
-                } else if let Ok(mut failures) = self.last_failed_refresh.lock() {
-                    failures.insert(provider_id.clone(), Instant::now());
                 }
             }
             let run_follow_up = if let Some(worker) = late_worker {
@@ -661,17 +699,12 @@ impl ProviderService {
 
                 if let Ok(mut flight_state) = flight.state.lock() {
                     flight_state.runner_active = false;
+                    flight_state.discard_current = false;
                     flight_state.requested_generation = flight_state.completed_generation;
                 }
                 false
             } else {
-                let run_follow_up = if let Ok(mut flight_state) = flight.state.lock() {
-                    settle_completed_generation(&mut flight_state, generation)
-                } else {
-                    false
-                };
-                flight.completed_tx.send_replace(generation);
-                run_follow_up
+                flight.finish(generation)
             };
             if !run_follow_up {
                 return;
@@ -955,6 +988,7 @@ struct RefreshFlight {
 #[derive(Default)]
 struct RefreshFlightState {
     runner_active: bool,
+    discard_current: bool,
     attempt_generation: Option<u64>,
     requested_generation: u64,
     completed_generation: u64,
@@ -962,6 +996,7 @@ struct RefreshFlightState {
 
 fn settle_completed_generation(state: &mut RefreshFlightState, generation: u64) -> bool {
     state.completed_generation = generation;
+    state.discard_current = false;
     state.attempt_generation = None;
     if state.requested_generation > state.completed_generation {
         state.attempt_generation = Some(state.completed_generation.saturating_add(1));
@@ -973,6 +1008,20 @@ fn settle_completed_generation(state: &mut RefreshFlightState, generation: u64) 
 }
 
 impl RefreshFlight {
+    fn discard_current(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .discard_current
+    }
+
+    fn finish(&self, generation: u64) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let follow_up = settle_completed_generation(&mut state, generation);
+        self.completed_tx.send_replace(generation);
+        follow_up
+    }
+
     fn new() -> Self {
         let (completed_tx, _) = tokio::sync::watch::channel(0);
         Self {
@@ -1510,6 +1559,96 @@ mod tests {
         let old_service = ProviderService::new(registry, storage);
         let old = old_service.state();
         assert!(old.providers.get("cached").unwrap().stale);
+    }
+
+    #[test]
+    fn disabling_an_account_discards_its_late_reading_until_enabled_again() {
+        check_disable_during_refresh(false);
+    }
+
+    #[test]
+    fn reenabled_account_waits_for_the_old_request_and_gets_its_own_reading() {
+        check_disable_during_refresh(true);
+    }
+
+    fn check_disable_during_refresh(reenable_immediately: bool) {
+        let dir = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("db")).unwrap());
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let id = "codex@aaaaaaaa";
+        let runtime = Arc::new(GatedProvider {
+            id,
+            joins_active_refresh: true,
+            calls: calls.clone(),
+            active: Default::default(),
+            maximum: Default::default(),
+            gate: gate.clone(),
+        });
+        let registry = Arc::new(
+            ProviderRegistry::new(vec![
+                Arc::new(AccountSwitchProvider {
+                    identity: "personal".into(),
+                }),
+                runtime.clone(),
+            ])
+            .unwrap(),
+        );
+        let (settings, _) =
+            SettingsService::new_deferred(storage.clone(), registry.clone()).unwrap();
+        let settings = Arc::new(settings);
+        let set_enabled = |enabled| {
+            let mut layout = settings.get();
+            layout
+                .providers
+                .iter_mut()
+                .find(|p| p.id == id)
+                .unwrap()
+                .enabled = enabled;
+            settings.update(layout).unwrap();
+        };
+        set_enabled(true);
+        let service = Arc::new(ProviderService::new_with_settings(
+            registry,
+            storage.clone(),
+            settings.clone(),
+        ));
+        let worker = service.clone();
+        let refresh = tauri::async_runtime::spawn(async move { worker.refresh(id, true).await });
+        wait_until("account did not start refreshing", || {
+            calls.load(Ordering::SeqCst) == 1
+        });
+        set_enabled(false);
+        service.stop_disabled_refreshes(&[id.to_owned()]);
+        assert!(!service.provider_state(id).refreshing);
+        let next = reenable_immediately.then(|| {
+            set_enabled(true);
+            let worker = service.clone();
+            let next = tauri::async_runtime::spawn(async move { worker.refresh(id, true).await });
+            let flight = service.refresh_flights.lock().unwrap()[id].clone();
+            wait_until("fresh reading was not queued", || {
+                flight.state.lock().unwrap().requested_generation == 2
+            });
+            next
+        });
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        let previous = tauri::async_runtime::block_on(refresh).unwrap();
+        if let Some(next) = next {
+            let current = tauri::async_runtime::block_on(next).unwrap();
+            assert_eq!(current.snapshot.unwrap().plan.as_deref(), Some("live-2"));
+            assert_eq!(runtime.maximum.load(Ordering::SeqCst), 1);
+            return;
+        }
+        assert!(!previous.refreshing && previous.snapshot.is_none());
+        assert!(storage.load_snapshot(id).unwrap().is_none());
+        assert!(refresh_with_test_timeout(&service, id, true)
+            .snapshot
+            .is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        set_enabled(true);
+        let current = refresh_with_test_timeout(&service, id, true);
+        assert_eq!(current.snapshot.unwrap().plan.as_deref(), Some("live-2"));
     }
 
     #[test]

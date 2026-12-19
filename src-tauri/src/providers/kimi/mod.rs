@@ -349,6 +349,10 @@ mod tests {
         let (service, settings) = start();
         let service = Arc::new(service);
         auth.save("work-key").unwrap();
+        // Saving through the app enables the automatic card before refreshing it.
+        settings
+            .reconcile_provider_credential_state("kimi", true, true)
+            .unwrap();
         let previous = tauri::async_runtime::block_on(service.refresh("kimi", true));
         assert!(previous.snapshot.is_some());
         auth.delete().unwrap();

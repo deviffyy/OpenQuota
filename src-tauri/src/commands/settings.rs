@@ -169,6 +169,8 @@ async fn save_app_settings_inner(
             return Err(error);
         }
     };
+    let disabled = newly_enabled_provider_ids(&updated, &previous);
+    service.stop_disabled_refreshes(&disabled);
     if previous.log_level != updated.log_level {
         crate::logging::set_level(updated.log_level);
         crate::app_info!(
@@ -219,7 +221,7 @@ async fn save_app_settings_inner(
         .catalog()
         .profile_provider_ids
         .is_empty()
-        && !newly_enabled_provider_ids(&updated, &previous).is_empty()
+        && !disabled.is_empty()
     {
         service.refresh_shared_usage().await;
         let _ = app.emit("usage-state", service.state());
@@ -256,6 +258,7 @@ pub async fn reset_customization(
     let next =
         settings.update_from_view(next, expected_settings_revision, expected_account_revision)?;
     let newly_enabled = newly_enabled_provider_ids(&previous, &next);
+    service.stop_disabled_refreshes(&newly_enabled_provider_ids(&next, &previous));
     let credential_detection_plan = settings.reset_detection_plan();
     tray_presentation::update(&app, &service.state(), &next, settings.registry());
     let state = settings_view_state(&app, &settings);

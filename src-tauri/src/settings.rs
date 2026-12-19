@@ -655,6 +655,12 @@ impl SettingsService {
         })
     }
 
+    pub(crate) fn provider_enabled(&self, id: &str) -> bool {
+        self.settings
+            .read()
+            .is_ok_and(|settings| settings.providers.iter().any(|p| p.id == id && p.enabled))
+    }
+
     pub fn enabled_provider_ids(&self) -> Vec<String> {
         self.get()
             .providers
