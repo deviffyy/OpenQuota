@@ -36,7 +36,7 @@ pub struct GrokAuthEntry {
 
 #[derive(Debug, Clone)]
 pub struct GrokAuthState {
-    document: Value,
+    original: GrokAuthEntry,
     pub entry_key: String,
     pub entry: GrokAuthEntry,
     pub token: String,
@@ -48,13 +48,6 @@ pub struct GrokAuthStore {
 }
 
 impl GrokAuthStore {
-    pub fn new() -> Self {
-        Self {
-            path: home_directory().join(".grok").join("auth.json"),
-        }
-    }
-
-    #[cfg(test)]
     pub fn for_path(path: PathBuf) -> Self {
         Self { path }
     }
@@ -77,7 +70,7 @@ impl GrokAuthStore {
                 let entry = serde_json::from_value::<GrokAuthEntry>(value.clone()).ok()?;
                 let token = trimmed(entry.key.as_deref())?.to_owned();
                 Some(GrokAuthState {
-                    document: document.clone(),
+                    original: entry.clone(),
                     entry_key: entry_key.clone(),
                     entry,
                     token,
@@ -146,40 +139,34 @@ impl GrokAuthStore {
         state.entry.expires_at = Some(expiry.to_rfc3339_opts(SecondsFormat::Millis, true));
     }
 
-    /// Re-reads the current document before replacing it so another account and unknown fields are
-    /// retained. A present but unreadable file is never rebuilt from stale in-memory state.
-    pub fn save(&self, state: &mut GrokAuthState) -> Result<(), GrokError> {
-        let mut document = if self.path.exists() {
-            let text = fs::read_to_string(&self.path).map_err(|_| GrokError::InvalidAuth)?;
-            parse_auth_document(&text).ok_or(GrokError::InvalidAuth)?
-        } else {
-            state.document.clone()
-        };
-        let entries = document.as_object_mut().ok_or(GrokError::InvalidAuth)?;
-        let mut entry = entries
-            .get(&state.entry_key)
-            .and_then(Value::as_object)
-            .cloned()
-            .or_else(|| {
-                state
-                    .document
-                    .get(&state.entry_key)
-                    .and_then(Value::as_object)
-                    .cloned()
-            })
-            .unwrap_or_default();
-        set_optional_string(&mut entry, "key", state.entry.key.as_deref());
-        set_optional_string(
-            &mut entry,
-            "refresh_token",
-            state.entry.refresh_token.as_deref(),
-        );
-        set_optional_string(&mut entry, "id_token", state.entry.id_token.as_deref());
-        set_optional_string(&mut entry, "expires_at", state.entry.expires_at.as_deref());
-        entries.insert(state.entry_key.clone(), Value::Object(entry));
+    // A token refresh may finish after the CLI signs out, rotates its tokens or switches users.
+    pub(super) fn current_document(
+        &self,
+        state: &GrokAuthState,
+    ) -> Result<(String, Value), GrokError> {
+        let text = fs::read_to_string(&self.path).map_err(|_| GrokError::LoginChanged)?;
+        let document = parse_auth_document(&text).ok_or(GrokError::InvalidAuth)?;
+        let current: GrokAuthEntry = serde_json::from_value(document[&state.entry_key].clone())
+            .map_err(|_| GrokError::LoginChanged)?;
+        if current != state.original {
+            return Err(GrokError::LoginChanged);
+        }
+        Ok((text, document))
+    }
 
-        write_private_json_atomic(&self.path, &document)?;
-        state.document = document;
+    pub fn save(&self, state: &mut GrokAuthState) -> Result<(), GrokError> {
+        let (original_text, mut document) = self.current_document(state)?;
+        let entry = document
+            .get_mut(&state.entry_key)
+            .and_then(Value::as_object_mut)
+            .ok_or(GrokError::LoginChanged)?;
+        set_optional_string(entry, "key", state.entry.key.as_deref());
+        set_optional_string(entry, "refresh_token", state.entry.refresh_token.as_deref());
+        set_optional_string(entry, "id_token", state.entry.id_token.as_deref());
+        set_optional_string(entry, "expires_at", state.entry.expires_at.as_deref());
+
+        write_private_json_atomic(&self.path, &original_text, &document)?;
+        state.original.clone_from(&state.entry);
         Ok(())
     }
 }
@@ -190,9 +177,12 @@ fn set_optional_string(object: &mut Map<String, Value>, key: &str, value: Option
     }
 }
 
-fn write_private_json_atomic(path: &Path, document: &Value) -> Result<(), GrokError> {
+fn write_private_json_atomic(
+    path: &Path,
+    original_text: &str,
+    document: &Value,
+) -> Result<(), GrokError> {
     let parent = path.parent().ok_or(GrokError::AuthWrite)?;
-    fs::create_dir_all(parent).map_err(|_| GrokError::AuthWrite)?;
     let mut temporary = NamedTempFile::new_in(parent).map_err(|_| GrokError::AuthWrite)?;
     #[cfg(unix)]
     {
@@ -211,6 +201,10 @@ fn write_private_json_atomic(path: &Path, document: &Value) -> Result<(), GrokEr
         .as_file()
         .sync_all()
         .map_err(|_| GrokError::AuthWrite)?;
+    // The CLI can also change another entry while the temporary file is being flushed.
+    if fs::read_to_string(path).as_deref().ok() != Some(original_text) {
+        return Err(GrokError::LoginChanged);
+    }
     temporary.persist(path).map_err(|_| GrokError::AuthWrite)?;
     Ok(())
 }
@@ -255,13 +249,6 @@ fn trimmed(value: Option<&str>) -> Option<&str> {
 fn trimmed_owned(value: String) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_owned())
-}
-
-fn home_directory() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -358,12 +345,44 @@ mod tests {
             now,
         );
 
+        let mut changed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        changed["other"]["key"] = json!("rotated-by-cli");
+        changed["https://auth.x.ai::client"]["custom_field"] = json!("changed-by-cli");
+        fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
         store.save(&mut state).unwrap();
+        store.current_document(&state).unwrap();
 
         let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(saved["https://auth.x.ai::client"]["custom_field"], "keep");
+        assert_eq!(
+            saved["https://auth.x.ai::client"]["custom_field"],
+            "changed-by-cli"
+        );
+        assert_eq!(saved["other"]["key"], "rotated-by-cli");
         assert_eq!(saved["https://auth.x.ai::client"]["key"], "new-token");
         assert_eq!(saved["other"]["nested"]["keep"], true);
+    }
+
+    #[test]
+    fn save_never_overwrites_another_login_or_a_newer_refresh() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("auth.json");
+        fs::write(
+            &path,
+            r#"{"account":{"key":"old","refresh_token":"first"}}"#,
+        )
+        .unwrap();
+        let store = GrokAuthStore::for_path(path.clone());
+        let mut state = store.load_candidates().unwrap().remove(0);
+        state.entry.key = Some("rotated".into());
+        for updated in [
+            r#"{"other":{"key":"other"}}"#,
+            r#"{"account":{"key":"other","refresh_token":"first"}}"#,
+            r#"{"account":{"key":"old","refresh_token":"second"}}"#,
+        ] {
+            fs::write(&path, updated).unwrap();
+            assert!(store.save(&mut state).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+        }
     }
 
     #[test]

@@ -29,20 +29,6 @@ pub struct GrokLogUsageScanner {
 }
 
 impl GrokLogUsageScanner {
-    pub fn new() -> Self {
-        Self {
-            path: log_path(
-                &home_directory(),
-                std::env::var("GROK_HOME")
-                    .ok()
-                    .map(|value| value.trim().to_owned())
-                    .filter(|value| !value.is_empty())
-                    .as_deref(),
-            ),
-        }
-    }
-
-    #[cfg(test)]
     pub fn for_path(path: PathBuf) -> Self {
         Self { path }
     }
@@ -97,21 +83,6 @@ fn scan_path(
         .ok_or(GrokError::LocalUsage)?;
     storage.prune_log_events("grok", &HashSet::from([path.to_path_buf()]))?;
     Ok(aggregate(events, now, pricing))
-}
-
-fn log_path(home: &Path, configured_home: Option<&str>) -> PathBuf {
-    configured_home
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".grok"))
-        .join("logs")
-        .join("unified.jsonl")
-}
-
-fn home_directory() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_default()
 }
 
 fn parse_jsonl(content: &str) -> Vec<TokenEvent> {
@@ -246,12 +217,12 @@ fn finite_number(value: &Value) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
+    use std::fs;
 
     use chrono::{TimeZone, Utc};
     use tempfile::tempdir;
 
-    use super::{aggregate, log_path, parse_jsonl, GrokLogUsageScanner};
+    use super::{aggregate, parse_jsonl, GrokLogUsageScanner};
     use crate::{pricing::test_bundled_pricing, providers::grok::GrokError, storage::Storage};
 
     fn now() -> chrono::DateTime<Utc> {
@@ -308,18 +279,6 @@ mod tests {
         let history = aggregate(parse_jsonl(content), now(), &test_bundled_pricing());
         assert!(history.today.is_none());
         assert!(history.daily.is_empty());
-    }
-
-    #[test]
-    fn path_uses_override_or_cross_platform_home() {
-        assert_eq!(
-            log_path(Path::new("/users/me"), None),
-            Path::new("/users/me/.grok/logs/unified.jsonl")
-        );
-        assert_eq!(
-            log_path(Path::new("/ignored"), Some("/custom/grok")),
-            Path::new("/custom/grok/logs/unified.jsonl")
-        );
     }
 
     #[test]

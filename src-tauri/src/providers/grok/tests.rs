@@ -104,6 +104,71 @@ fn definition_matches_the_complete_default_layout() {
 }
 
 #[test]
+fn configured_home_moves_login_history_and_cache_together() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let default = home.join(".grok");
+    let custom = home.join("İş hesabı");
+    for root in [&default, &custom] {
+        fs::create_dir_all(root.join("logs")).unwrap();
+    }
+    fs::write(default.join("auth.json"), valid_auth()).unwrap();
+    fs::write(default.join("logs/unified.jsonl"), "").unwrap();
+    fs::write(
+        custom.join("auth.json"),
+        valid_auth().replace("old-token", "work-token"),
+    )
+    .unwrap();
+    fs::write(
+        custom.join("logs/unified.jsonl"),
+        include_str!("fixtures/usage.jsonl"),
+    )
+    .unwrap();
+
+    let storage = Arc::new(Storage::open(&home.join("cache.db")).unwrap());
+    let pricing =
+        Arc::new(PricingStore::new_without_refresh_for_test(home.join("pricing")).unwrap());
+    let server = TestServer::new(6, |request| {
+        if request.starts_with("GET /credits ") {
+            (200, CREDITS.into())
+        } else {
+            (200, "{}".into())
+        }
+    });
+    for (configured, expected) in [
+        (None, None),
+        (custom.to_str(), Some(2_000_000)),
+        (Some("  "), None),
+    ] {
+        let mut provider = GrokProvider::from_home(
+            storage.clone(),
+            pricing.clone(),
+            server.client(),
+            home,
+            configured,
+        );
+        provider.now = Arc::new(now);
+        let result = provider.refresh_for_service().unwrap();
+        assert_eq!(
+            result.snapshot.usage.today.map(|period| period.tokens),
+            expected
+        );
+        assert_eq!(result.cache_identity.is_some(), expected.is_some());
+    }
+    let auth: Vec<_> = server
+        .requests()
+        .iter()
+        .filter(|request| request.starts_with("GET /credits "))
+        .map(|request| header(request, "authorization").unwrap())
+        .collect();
+    assert_eq!(
+        auth,
+        ["Bearer old-token", "Bearer work-token", "Bearer old-token"]
+    );
+    server.finish();
+}
+
+#[test]
 fn weekly_status_plan_and_local_history_form_one_snapshot() {
     let server = TestServer::new(2, |request| {
         if request.starts_with("GET /credits ") {
@@ -131,6 +196,54 @@ fn weekly_status_plan_and_local_history_form_one_snapshot() {
     assert_eq!(snapshot.status_metrics[0].tone, StatusTone::Neutral);
     assert_eq!(snapshot.usage.today.unwrap().tokens, 2_000_000);
     assert!(snapshot.warnings.is_empty());
+    server.finish();
+}
+
+#[test]
+fn changing_login_while_fetching_usage_discards_the_old_result() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("auth.json");
+    let server = TestServer::new(2, move |request| {
+        if request.starts_with("GET /credits ") {
+            (200, CREDITS.into())
+        } else {
+            fs::write(&path, valid_auth().replace("old-token", "other-user")).unwrap();
+            (200, "{}".into())
+        }
+    });
+    let (provider, _) = build_provider(
+        &directory,
+        server.client(),
+        valid_auth(),
+        directory.path().join("missing.jsonl"),
+    );
+    let error = provider.refresh().unwrap_err();
+    assert_eq!(error.kind(), ProviderErrorKind::Authentication);
+    assert!(error.discards_snapshot());
+    server.finish();
+}
+
+#[test]
+fn sign_out_during_proactive_refresh_does_not_restore_the_account() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("auth.json");
+    let server = TestServer::new(1, move |request| {
+        assert!(request.starts_with("POST /token "));
+        fs::remove_file(&path).unwrap();
+        (
+            200,
+            r#"{"access_token":"rotated","expires_in":3600}"#.into(),
+        )
+    });
+    let (provider, _) = build_provider(
+        &directory,
+        server.client(),
+        &valid_auth().replace("2027-01-01T00:00", "2026-06-18T12:01"),
+        directory.path().join("missing.jsonl"),
+    );
+    let error = provider.refresh().unwrap_err();
+    assert!(!directory.path().join("auth.json").exists());
+    assert!(error.discards_snapshot());
     server.finish();
 }
 

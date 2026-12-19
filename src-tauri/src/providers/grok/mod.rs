@@ -3,7 +3,10 @@ mod client;
 mod local_usage;
 mod mapper;
 
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
@@ -26,7 +29,7 @@ use self::{
     mapper::{map_credits, plan_name},
 };
 
-use super::{ProviderError, UsageProvider};
+use super::{CacheIdentity, ProviderError, UsageProvider};
 
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
@@ -88,6 +91,8 @@ pub(crate) enum GrokError {
     NotLoggedIn,
     #[error("Grok login data is invalid. Run `grok login` again.")]
     InvalidAuth,
+    #[error("Grok login changed during refresh. Refresh again.")]
+    LoginChanged,
     #[error("Grok login expired. Run `grok login` again.")]
     Expired,
     #[error("Refreshed Grok credentials could not be saved.")]
@@ -114,6 +119,7 @@ pub struct GrokProvider {
     storage: Arc<Storage>,
     pricing: Arc<PricingStore>,
     auth: GrokAuthStore,
+    cache_scope: Option<String>,
     client: GrokClient,
     log_usage: GrokLogUsageScanner,
     now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
@@ -121,14 +127,39 @@ pub struct GrokProvider {
 
 impl GrokProvider {
     pub fn new(storage: Arc<Storage>, pricing: Arc<PricingStore>) -> Result<Self, GrokError> {
-        Ok(Self {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        Ok(Self::from_home(
             storage,
             pricing,
-            auth: GrokAuthStore::new(),
-            client: GrokClient::new()?,
-            log_usage: GrokLogUsageScanner::new(),
+            GrokClient::new()?,
+            &home,
+            std::env::var("GROK_HOME").ok().as_deref(),
+        ))
+    }
+
+    fn from_home(
+        storage: Arc<Storage>,
+        pricing: Arc<PricingStore>,
+        client: GrokClient,
+        home: &Path,
+        configured: Option<&str>,
+    ) -> Self {
+        let configured = configured.map(str::trim).filter(|value| !value.is_empty());
+        let root = configured
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".grok"));
+        Self {
+            storage,
+            pricing,
+            auth: GrokAuthStore::for_path(root.join("auth.json")),
+            cache_scope: configured.map(|path| crate::hashing::sha256_hex(path.as_bytes())),
+            client,
+            log_usage: GrokLogUsageScanner::for_path(root.join("logs").join("unified.jsonl")),
             now: Arc::new(Utc::now),
-        })
+        }
     }
 
     #[cfg(test)]
@@ -144,6 +175,7 @@ impl GrokProvider {
             storage,
             pricing,
             auth,
+            cache_scope: None,
             client,
             log_usage,
             now: Arc::new(move || now),
@@ -160,7 +192,11 @@ impl GrokProvider {
         );
         let mut last_auth_error = None;
         for mut state in candidates {
-            match self.refresh_candidate(&mut state, now) {
+            let result = self.refresh_candidate(&mut state, now);
+            self.auth
+                .current_document(&state)
+                .map_err(|_| GrokError::LoginChanged)?;
+            match result {
                 Ok(snapshot) => return Ok(snapshot),
                 Err(error @ (GrokError::Expired | GrokError::InvalidAuth)) => {
                     last_auth_error = Some(error);
@@ -179,6 +215,9 @@ impl GrokProvider {
         let mut warnings = Vec::new();
         if self.auth.needs_refresh(state, now) {
             if let Err(error) = self.refresh_access_token(state, now, &mut warnings) {
+                if matches!(error, GrokError::LoginChanged) {
+                    return Err(error);
+                }
                 if self.auth.is_expired(state, now) {
                     return Err(GrokError::Expired);
                 }
@@ -208,7 +247,7 @@ impl GrokProvider {
         let usage = scan_or_cached_usage(
             &self.storage,
             "grok",
-            crate::providers::CacheIdentity::Unscoped,
+            self.cache_identity(),
             "Grok",
             || self.log_usage.scan(&self.storage, now, &pricing),
             &mut warnings,
@@ -247,7 +286,10 @@ impl GrokProvider {
             refreshed.expires_in,
             now,
         );
-        if self.auth.save(state).is_err() {
+        if let Err(error) = self.auth.save(state) {
+            if !matches!(error, GrokError::AuthWrite) {
+                return Err(GrokError::LoginChanged);
+            }
             crate::app_error!(
                 "auth:grok",
                 "failed to persist rotated credentials; using them for this session only"
@@ -266,6 +308,12 @@ impl UsageProvider for GrokProvider {
         definition()
     }
 
+    fn cache_identity(&self) -> CacheIdentity<'_> {
+        self.cache_scope
+            .as_deref()
+            .map_or(CacheIdentity::Unscoped, CacheIdentity::Resolved)
+    }
+
     fn has_local_credentials(&self) -> bool {
         self.auth.has_local_credentials()
     }
@@ -273,9 +321,11 @@ impl UsageProvider for GrokProvider {
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
         self.refresh_inner().map_err(|error| {
             let kind = match error {
-                GrokError::NotLoggedIn | GrokError::InvalidAuth | GrokError::Expired => {
-                    ProviderErrorKind::Authentication
+                GrokError::NotLoggedIn | GrokError::InvalidAuth | GrokError::LoginChanged => {
+                    return ProviderError::from_display(ProviderErrorKind::Authentication, error)
+                        .without_snapshot();
                 }
+                GrokError::Expired => ProviderErrorKind::Authentication,
                 GrokError::AuthWrite => ProviderErrorKind::CredentialStorage,
                 GrokError::RequestFailed(429) => ProviderErrorKind::RateLimited,
                 GrokError::RequestFailed(_) | GrokError::ConnectionFailed => {
