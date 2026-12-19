@@ -69,12 +69,12 @@ export function claudeStatuslineSettings() {
   return invoke<string>('claude_statusline_settings');
 }
 
-export function linkClaudeProfile(providerId?: string) {
-  return invoke<BootstrapState | null>('link_claude_profile', { providerId: providerId ?? null });
+export function linkLocalProfile(family: string, providerId: string | null) {
+  return invoke<BootstrapState | null>('link_local_profile', { family, providerId });
 }
 
-export function removeClaudeProfile(providerId: string) {
-  return invoke<BootstrapState>('remove_claude_profile', { providerId });
+export function removeLocalProfile(providerId: string) {
+  return invoke<BootstrapState>('remove_local_profile', { providerId });
 }
 
 export function saveOpenCodeWorkspace(key: string, providerId?: string, name?: string) {

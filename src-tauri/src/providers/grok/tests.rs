@@ -66,6 +66,216 @@ fn build_provider(
     )
 }
 
+fn login_for(subject: &str, version: u32) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let claims =
+        serde_json::json!({"sub": subject, "email": "team@example.invalid", "version":version});
+    let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+    valid_auth().replace("old-token", &format!("header.{payload}.test"))
+}
+
+#[test]
+fn linked_profile_requires_one_identifiable_login_and_never_writes_tokens() {
+    let server = TestServer::new(1, |request| {
+        assert!(request.starts_with("GET /credits "));
+        (401, "{}".into())
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (mut provider, _) = build_provider(
+        &directory,
+        server.client(),
+        valid_auth(),
+        directory.path().join("usage.jsonl"),
+    );
+    assert!(provider.bind().is_err());
+    let path = directory.path().join("auth.json");
+    fs::write(
+        &path,
+        login_for("work", 1).replace("auth.x.ai", "other.invalid"),
+    )
+    .unwrap();
+    assert!(provider.bind().is_err());
+    fs::write(&path, r#"{"a":{"key":"abc"},"b":{"key":"def"}}"#).unwrap();
+    assert!(provider.bind().is_err());
+    let login = login_for("work", 1).replace("2027-01-01T00:00", "2026-06-18T12:01");
+    fs::write(&path, &login).unwrap();
+    provider.bind().unwrap();
+    let err = provider.refresh().unwrap_err();
+    assert!(err.discards_snapshot());
+    assert_eq!(fs::read_to_string(&path).unwrap(), login);
+    fs::write(&path, login.replace("12:01", "11:59")).unwrap();
+    assert!(provider.refresh().unwrap_err().discards_snapshot());
+    fs::write(&path, login_for("personal", 1)).unwrap();
+    assert!(provider.refresh().unwrap_err().discards_snapshot());
+    server.finish();
+}
+
+#[test]
+fn local_grok_profile_survives_restart_and_does_not_share_history_with_the_automatic_login() {
+    use crate::{
+        providers::ProviderRegistry,
+        service::ProviderService,
+        settings::{ProfileSource, SettingsService},
+    };
+    let server = TestServer::new(10, |request| {
+        if request.starts_with("GET /credits ") {
+            (200, CREDITS.into())
+        } else {
+            (200, "{}".into())
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("other");
+    fs::create_dir_all(home.join("logs")).unwrap();
+    let file = home.join("auth.json");
+    fs::write(&file, login_for("work", 1)).unwrap();
+    fs::write(
+        home.join("logs/unified.jsonl"),
+        include_str!("fixtures/usage.jsonl"),
+    )
+    .unwrap();
+    let (auto, db) = build_provider(
+        &dir,
+        server.client(),
+        &login_for("work", 2),
+        dir.path().join("empty.jsonl"),
+    );
+    let pricing = auto.pricing.clone();
+    let make = || {
+        let mut provider =
+            GrokProvider::at_root(db.clone(), pricing.clone(), server.client(), &home);
+        provider.now = Arc::new(now);
+        provider.bind().unwrap();
+        Arc::new(provider)
+    };
+    let mut fallback = crate::providers::opencode::definition();
+    fallback.fallback_enabled = true;
+    let mut runtimes = ProviderRegistry::from_definitions(vec![fallback])
+        .unwrap()
+        .snapshot()
+        .runtimes();
+    runtimes.push(Arc::new(auto));
+    let registry = Arc::new(ProviderRegistry::new(runtimes).unwrap());
+    let (settings, _) = SettingsService::new_deferred(db.clone(), registry.clone()).unwrap();
+    let settings = Arc::new(settings);
+    settings
+        .reconcile_provider_credential_state("grok", true, true)
+        .unwrap();
+    let service = Arc::new(ProviderService::new_with_settings(
+        registry.clone(),
+        db.clone(),
+        settings.clone(),
+    ));
+
+    let linked = make();
+    let id = linked.provider_id();
+    let identity = linked.account_identity().unwrap();
+    let initial = linked.refresh_for_service().unwrap();
+    assert_eq!(
+        initial.account_label.as_deref(),
+        Some("team@example.invalid")
+    );
+    assert_eq!(
+        initial.snapshot.usage.today.as_ref().unwrap().tokens,
+        2_000_000
+    );
+    assert!(linked
+        .definition()
+        .metrics
+        .iter()
+        .all(|metric| metric.id.starts_with(id)));
+    service
+        .change_profile(
+            id,
+            identity,
+            Some((
+                linked.clone(),
+                ProfileSource::Folder(home.to_str().unwrap()),
+                initial,
+            )),
+        )
+        .unwrap();
+    assert!(settings.enabled_provider_ids().contains(&id.to_owned()));
+    let catalog = registry.catalog();
+    assert!(catalog.local_profile_ids.iter().any(|value| value == id));
+    assert!(!catalog.profile_provider_ids.iter().any(|value| value == id));
+    let restored = super::profiles::saved(&db, &pricing)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(restored.account_identity(), Some(identity));
+    let records = format!("{:?}", db.load_provider_account_records("grok").unwrap());
+    assert!(!records.contains("header.") && !records.contains("team@example.invalid"));
+    let refresh = || tauri::async_runtime::block_on(service.refresh("grok", true));
+    assert!(refresh().covered);
+    assert!(service.state().providers["grok"].snapshot.is_none());
+    fs::write(dir.path().join("auth.json"), login_for("personal", 3)).unwrap();
+    assert!(!refresh().covered);
+    let state = service.state();
+    assert!(state.providers["grok"]
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .usage
+        .today
+        .is_none());
+    assert!(state.providers[id]
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .usage
+        .today
+        .is_some());
+    assert!(!state.shared_usage.contains_key("grok"));
+    fs::write(&file, login_for("work", 4)).unwrap();
+    assert_eq!(linked.refresh().unwrap().provider_id, id);
+    fs::write(&file, login_for("personal", 5)).unwrap();
+    assert!(linked.refresh().unwrap_err().discards_snapshot());
+    fs::write(&file, login_for("work", 6)).unwrap();
+    let moved = dir.path().join("moved");
+    fs::create_dir(&moved).unwrap();
+    fs::write(moved.join("auth.json"), login_for("work", 7)).unwrap();
+    let mut replacement =
+        GrokProvider::at_root(db.clone(), pricing.clone(), server.client(), &moved);
+    replacement.now = Arc::new(now);
+    replacement.bind().unwrap();
+    assert_eq!(replacement.provider_id(), id);
+    let reading = replacement.refresh_for_service().unwrap();
+    assert!(reading.snapshot.usage.today.is_none());
+    service
+        .change_profile(
+            id,
+            identity,
+            Some((
+                Arc::new(replacement),
+                ProfileSource::Folder(moved.to_str().unwrap()),
+                reading,
+            )),
+        )
+        .unwrap();
+    assert_eq!(
+        db.load_provider_account_records("grok")
+            .unwrap()
+            .iter()
+            .find(|(_, saved_id, _)| saved_id == id)
+            .map(
+                |(_, _, data)| serde_json::from_str::<serde_json::Value>(data).unwrap()
+                    ["profileHome"]
+                    .clone()
+            ),
+        Some(serde_json::json!(moved))
+    );
+    service.change_profile(id, identity, None).unwrap();
+    assert!(super::profiles::saved(&db, &pricing).unwrap().is_empty());
+    assert_eq!(fs::read_to_string(file).unwrap(), login_for("work", 6));
+    assert_eq!(
+        fs::read_to_string(moved.join("auth.json")).unwrap(),
+        login_for("work", 7)
+    );
+    assert_eq!(make().provider_id(), id);
+    server.finish();
+}
+
 #[test]
 fn definition_matches_the_complete_default_layout() {
     let definition = definition();
@@ -140,13 +350,10 @@ fn configured_home_moves_login_history_and_cache_together() {
         (custom.to_str(), Some(2_000_000)),
         (Some("  "), None),
     ] {
-        let mut provider = GrokProvider::from_home(
-            storage.clone(),
-            pricing.clone(),
-            server.client(),
-            home,
-            configured,
-        );
+        let (root, scope) = GrokProvider::resolve_root(home, configured);
+        let mut provider =
+            GrokProvider::at_root(storage.clone(), pricing.clone(), server.client(), &root);
+        provider.cache_scope = scope;
         provider.now = Arc::new(now);
         let result = provider.refresh_for_service().unwrap();
         assert_eq!(
@@ -187,7 +394,7 @@ fn weekly_status_plan_and_local_history_form_one_snapshot() {
     fs::write(&log_path, include_str!("fixtures/usage.jsonl")).unwrap();
     let (provider, _) = build_provider(&directory, server.client(), valid_auth(), log_path);
 
-    let snapshot = provider.refresh_inner().unwrap();
+    let snapshot = provider.refresh().unwrap();
 
     assert_eq!(snapshot.plan.as_deref(), Some("SuperGrok Heavy"));
     assert_eq!(snapshot.quotas[0].id, "weekly");
@@ -284,7 +491,7 @@ fn billing_auth_failure_refreshes_once_persists_and_retries() {
         directory.path().join("missing-log.jsonl"),
     );
 
-    let snapshot = provider.refresh_inner().unwrap();
+    let snapshot = provider.refresh().unwrap();
 
     assert_eq!(snapshot.quotas[0].used_percent, 99.0);
     let requests = server.requests();
@@ -342,7 +549,7 @@ fn expired_first_account_does_not_hide_a_usable_second_account() {
         directory.path().join("missing-log.jsonl"),
     );
 
-    let snapshot = provider.refresh_inner().unwrap();
+    let snapshot = provider.refresh().unwrap();
 
     assert_eq!(snapshot.provider_id, "grok");
     let request = server
@@ -377,7 +584,7 @@ fn monthly_accounts_keep_extra_usage_without_a_fake_weekly_meter() {
         directory.path().join("missing-log.jsonl"),
     );
 
-    let snapshot = provider.refresh_inner().unwrap();
+    let snapshot = provider.refresh().unwrap();
 
     assert!(snapshot.quotas.is_empty());
     assert_eq!(snapshot.status_metrics[0].text, "Disabled");
@@ -400,7 +607,7 @@ fn settings_is_optional_but_billing_failure_or_schema_drift_is_not() {
         valid_auth(),
         directory.path().join("missing-log.jsonl"),
     );
-    assert_eq!(provider.refresh_inner().unwrap().plan, None);
+    assert_eq!(provider.refresh().unwrap().plan, None);
     optional.finish();
 
     for (status, body, expected_kind) in [
@@ -461,7 +668,7 @@ fn local_scan_failure_keeps_cached_history_and_live_limits() {
         })
         .unwrap();
 
-    let snapshot = provider.refresh_inner().unwrap();
+    let snapshot = provider.refresh().unwrap();
 
     assert_eq!(snapshot.usage, cached_usage);
     assert_eq!(snapshot.quotas[0].used_percent, 99.0);

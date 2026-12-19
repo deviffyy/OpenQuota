@@ -23,6 +23,21 @@ the next launch. Quit and reopen the app to use the new folder.
 
 Spend history is estimated locally from Grok's usage log and is not uploaded by OpenQuota.
 
+## Track another account
+
+1. In a separate terminal, set [`GROK_HOME`](https://docs.grok.com/build/settings/reference)
+   to an empty folder for the other account. Run [`grok login`](https://docs.grok.com/build/cli/reference)
+   in that terminal. You can also use an existing folder dedicated to that account.
+2. Open **Options → Accounts → Add account → Grok** and choose the folder containing `auth.json`.
+
+Each linked folder needs a single identifiable login. OpenQuota checks the account with Grok,
+reads that folder's usage log and leaves its files unchanged. If the CLI login expires, sign in
+again in that folder and refresh. **Relink folder…** lets you move the same account to a new
+folder. For a different account, add a new connection.
+
+If your regular CLI switches to an account you already linked, only one card appears.
+**Remove account…** stops tracking the folder and leaves the CLI signed in.
+
 ## Troubleshooting
 
 - **Not logged in** — run `grok login`, then refresh OpenQuota.

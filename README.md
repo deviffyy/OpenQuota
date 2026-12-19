@@ -94,7 +94,8 @@ OpenQuota runs locally and has no account, cloud backend, analytics, or usage te
 
 Open **Options → Accounts** to manage [Codex profiles](docs/providers/codex.md),
 [Claude Code accounts](docs/providers/claude.md), [OpenCode workspaces](docs/providers/opencode.md),
-[Copilot logins](docs/providers/copilot.md) and [Devin CLI accounts](docs/providers/devin.md).
+[Copilot logins](docs/providers/copilot.md), [Devin CLI accounts](docs/providers/devin.md)
+and [Grok profiles](docs/providers/grok.md#track-another-account).
 Existing logins are still detected automatically. Select the provider icon beside a group
 of accounts to refresh that group, manage accounts or combine Codex or Claude limits.
 Select a combined limit to compare readings, or expand the card to inspect each account.

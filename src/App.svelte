@@ -10,8 +10,8 @@
     addCopilotAccount,
     linkDevinProfile,
     removeLinkedAccount,
-    linkClaudeProfile,
-    removeClaudeProfile,
+    linkLocalProfile,
+    removeLocalProfile,
     saveOpenCodeWorkspace,
     saveKeyProfile,
     signInOpenCode,
@@ -267,7 +267,7 @@
     try {
       let state;
       if (action === 'remove' && id) {
-        if (catalog.isLocalProfile(id)) state = await removeClaudeProfile(id);
+        if (catalog.isLocalProfile(id)) state = await removeLocalProfile(id);
         else if (catalog.usesGitHubCli(id) || catalog.usesCredentialFile(id))
           state = await removeLinkedAccount(id);
         else if (catalog.isKeyProfile(id)) state = await removeKeyProfile(id);
@@ -282,8 +282,11 @@
       } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id, name);
       else if (action === 'console') state = await signInOpenCode(id);
       else if (action === 'folder') state = await addCodexProfile();
-      else if (action === 'localProfile') state = await linkClaudeProfile(id);
-      else if (action === 'credentialFile') state = await linkDevinProfile(id);
+      else if (action === 'localProfile') {
+        if (!id) return false;
+        const family = catalog.groupId(id);
+        state = await linkLocalProfile(family, family === id ? null : id);
+      } else if (action === 'credentialFile') state = await linkDevinProfile(id);
       else if (action === 'device') state = await signInCodexWithDevice(id);
       else state = await signInCodex(id);
       accountPending = null;
@@ -1276,17 +1279,19 @@
           ? 'OpenQuota will stop tracking this account separately. GitHub CLI and your editor will stay signed in.'
           : catalog.usesCredentialFile(removeAccountId)
             ? 'OpenQuota will stop tracking this account. Your credentials file and CLI login will stay in place.'
-            : catalog.isLocalProfile(removeAccountId)
-              ? 'OpenQuota will stop tracking this profile. Claude Code will stay signed in and your files will stay in place.'
-              : catalog.isApiKeyProfile(removeAccountId)
-                ? 'OpenQuota will delete this saved API key from this device. Your default key will stay in place.'
-                : catalog.isKeyProfile(removeAccountId)
-                  ? catalog.isBrowserProfile(removeAccountId)
-                    ? 'OpenQuota will remove the saved OpenCode session from this device. Your usual CLI login will stay signed in.'
-                    : 'OpenQuota will remove this workspace and delete its saved Go key from this device.'
-                  : catalog.isBrowserProfile(removeAccountId)
-                    ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
-                    : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.'}
+            : catalog.usesCliHome(removeAccountId)
+              ? 'OpenQuota will stop tracking this folder. Your CLI login and files will stay in place.'
+              : catalog.isLocalProfile(removeAccountId)
+                ? 'OpenQuota will stop tracking this profile. Claude Code will stay signed in and your files will stay in place.'
+                : catalog.isApiKeyProfile(removeAccountId)
+                  ? 'OpenQuota will delete this saved API key from this device. Your default key will stay in place.'
+                  : catalog.isKeyProfile(removeAccountId)
+                    ? catalog.isBrowserProfile(removeAccountId)
+                      ? 'OpenQuota will remove the saved OpenCode session from this device. Your usual CLI login will stay signed in.'
+                      : 'OpenQuota will remove this workspace and delete its saved Go key from this device.'
+                    : catalog.isBrowserProfile(removeAccountId)
+                      ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
+                      : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.'}
         confirmLabel="Remove"
         pending={accountPending !== null}
         onConfirm={() => removeAccountId && void changeAccount('remove', removeAccountId)}

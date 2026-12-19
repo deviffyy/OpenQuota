@@ -543,27 +543,33 @@ pub fn claude_statusline_settings() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn link_claude_profile(
+pub async fn link_local_profile(
     app: AppHandle,
     popup: State<'_, crate::popup::PopupDismissGuard>,
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
+    family: String,
     provider_id: Option<String>,
 ) -> Result<Option<BootstrapState>, String> {
-    use crate::providers::claude;
+    use crate::providers::{claude, grok};
+    let (family, title) = match family.as_str() {
+        "claude" => ("claude", "Select a Claude Code configuration folder"),
+        "grok" => ("grok", "Select a Grok home containing auth.json"),
+        _ => return Err("Unknown profile type.".into()),
+    };
     let previous = provider_id
         .as_ref()
         .map(|id| {
             settings
                 .registry()
                 .runtime(id)
-                .filter(|p| p.is_local_profile() && provider_family(id) == "claude")
-                .ok_or("Unknown Claude profile.")
+                .filter(|p| p.is_local_profile() && provider_family(id) == family)
+                .ok_or("Unknown local profile.")
         })
         .transpose()?;
     let dialog = popup.native_dialog();
     let Some(folder) = rfd::AsyncFileDialog::new()
-        .set_title("Select a Claude Code configuration folder")
+        .set_title(title)
         .pick_folder()
         .await
     else {
@@ -575,35 +581,44 @@ pub async fn link_claude_profile(
         .state::<Arc<crate::pricing::PricingStore>>()
         .inner()
         .clone();
+    let expected = previous
+        .as_ref()
+        .and_then(|profile| profile.account_identity())
+        .map(str::to_owned);
     let (home, runtime, reading) = tauri::async_runtime::spawn_blocking(move || {
         let home = folder
             .path()
             .canonicalize()
             .map_err(|_| "Cannot read that folder.")?;
-        let runtime = claude::prepare_local_profile(storage, pricing, home.clone())?;
+        let runtime = if family == "grok" {
+            grok::profiles::prepare(storage, pricing, &home)?
+        } else {
+            claude::prepare_local_profile(storage, pricing, home.clone())?
+        };
+        if expected.is_some() && expected.as_deref() != runtime.account_identity() {
+            return Err("Select the same account to reconnect.".into());
+        }
         let reading = runtime.refresh_for_service().map_err(|e| e.to_string())?;
         Ok::<_, String>((home, runtime, reading))
     })
     .await
-    .map_err(|_| "Could not check that Claude Code profile.")??;
+    .map_err(|_| "Could not check that profile.")??;
     let id = runtime.definition().id;
     let identity = runtime
         .account_identity()
-        .ok_or("Missing Claude identity.")?
+        .ok_or("Missing account identity.")?
         .to_owned();
     let path = home.to_str().ok_or("This folder path is not supported.")?;
     {
         let _guard = settings.lock_command_mutation().await;
         match (previous, settings.registry().runtime(&id)) {
             (None, None) => {}
-            (None, Some(_)) => return Err("This Claude account is already connected.".into()),
+            (None, Some(_)) => return Err("This account is already connected.".into()),
             (Some(old), Some(current))
                 if Arc::ptr_eq(&old, &current) && old.account_identity() == Some(&identity) => {}
-            _ => {
-                return Err("Select the same Claude account and organization to reconnect.".into())
-            }
+            _ => return Err("Select the same account to reconnect.".into()),
         }
-        if !claude::local_profile_matches(&home, &identity) {
+        if family == "claude" && !claude::local_profile_matches(&home, &identity) {
             return Err("Check your default Claude login and choose a separate profile.".into());
         }
         service.change_profile(
@@ -612,12 +627,20 @@ pub async fn link_claude_profile(
             Some((runtime, ProfileSource::Folder(path), reading)),
         )?;
     }
+    if family == "grok"
+        && settings
+            .enabled_provider_ids()
+            .iter()
+            .any(|id| id == family)
+    {
+        service.refresh(family, true).await;
+    }
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(Some(get_bootstrap_state(app, service, settings)))
 }
 
 #[tauri::command]
-pub async fn remove_claude_profile(
+pub async fn remove_local_profile(
     app: AppHandle,
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
@@ -628,8 +651,10 @@ pub async fn remove_claude_profile(
         let profile = settings
             .registry()
             .runtime(&provider_id)
-            .filter(|p| p.is_local_profile() && provider_family(&provider_id) == "claude")
-            .ok_or("Unknown Claude profile.")?;
+            .filter(|p| {
+                p.is_local_profile() && matches!(provider_family(&provider_id), "claude" | "grok")
+            })
+            .ok_or("Unknown local profile.")?;
         service.change_profile(
             &provider_id,
             profile
@@ -638,6 +663,7 @@ pub async fn remove_claude_profile(
             None,
         )?;
     }
+    refresh_covered_default(&service, &settings, provider_family(&provider_id)).await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(get_bootstrap_state(app, service, settings))
 }

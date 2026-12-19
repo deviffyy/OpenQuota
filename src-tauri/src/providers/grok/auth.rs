@@ -222,13 +222,32 @@ fn entry_expiry(entry: &GrokAuthEntry) -> Option<DateTime<Utc>> {
         .map(|value| value.to_utc())
 }
 
-pub fn token_expiry(token: &str) -> Option<DateTime<Utc>> {
+fn token_claims(token: &str) -> Option<Value> {
     let payload = token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD
         .decode(payload)
         .or_else(|_| URL_SAFE.decode(payload))
         .ok()?;
-    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+// The subject is a binding hint. A successful billing response for this
+// access token is still required before attaching the profile.
+pub(super) fn login(state: &GrokAuthState) -> Option<(String, Option<String>)> {
+    let issuer = state.entry_key.split("::").next()?.trim_end_matches('/');
+    if issuer != "https://auth.x.ai" {
+        return None;
+    }
+    let claims = token_claims(&state.token)?;
+    let subject = trimmed(claims.get("sub")?.as_str())?;
+    let label = trimmed(claims.get("email").and_then(Value::as_str))
+        .filter(|value| value.contains('@') && !value.chars().any(char::is_control))
+        .map(str::to_owned);
+    Some((crate::hashing::sha256_hex(subject.as_bytes()), label))
+}
+
+pub fn token_expiry(token: &str) -> Option<DateTime<Utc>> {
+    let value = token_claims(token)?;
     let seconds = value
         .get("exp")
         .and_then(number)

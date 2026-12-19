@@ -42,6 +42,7 @@
             (detected &&
               (catalog.usesGitHubCli(id) ||
                 catalog.usesCredentialFile(id) ||
+                catalog.usesCliHome(id) ||
                 catalog.supportsApiKeyConfiguration(id)))) &&
             !viewState.providers[id]?.covered)),
     ),

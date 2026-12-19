@@ -42,6 +42,11 @@
     { id: 'codex', name: 'Codex', hint: 'ChatGPT, device code or folder' },
     { id: 'claude', name: 'Claude Code', hint: 'Local status line' },
     { id: 'opencode', name: 'OpenCode Go', hint: 'Console or workspace API key' },
+    ...catalog.cliHomeFamilies.map((id) => ({
+      id,
+      name: catalog.displayName(id),
+      hint: 'CLI folder',
+    })),
     ...catalog.githubCliFamilies.map((id) => ({
       id,
       name: catalog.displayName(id),
@@ -105,7 +110,19 @@
         >
       </div>
     {:else if selected.id === 'claude'}
-      <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile')} />
+      <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile', 'claude')} />
+    {:else if catalog.usesCliHome(selected.id)}
+      <p>
+        Choose a separate GROK_HOME folder where you’ve signed in with <code>grok login</code>.
+        OpenQuota reads its quota and usage history without changing the login.
+      </p>
+      <button
+        class="action primary"
+        type="button"
+        disabled={pending}
+        onclick={() => onConnect('localProfile', selected?.id)}
+        >{pending ? 'Checking…' : 'Choose Grok folder…'}</button
+      >
     {:else if catalog.usesCredentialFile(selected.id)}
       <p>
         Choose the credentials.toml file for another {selected.name} CLI login. OpenQuota reads it in

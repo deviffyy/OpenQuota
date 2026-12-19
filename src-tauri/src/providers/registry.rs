@@ -107,7 +107,9 @@ impl ProviderRegistry {
             for (index, &slot) in indices.iter().enumerate() {
                 let definition = &mut definitions[slot];
                 let alias = format!("{prefix}{kind} {}", index + 1);
-                if indices.len() > 1 && profile_provider_ids.contains(&definition.id) {
+                if indices.len() > 1
+                    && (profile_provider_ids.contains(&definition.id) || family == "grok")
+                {
                     definition.display_name.clone_from(&alias);
                 }
                 account_aliases.insert(definition.id.clone(), alias);
@@ -123,6 +125,11 @@ impl ProviderRegistry {
         Ok(Self(RwLock::new(Arc::new(RegistrySnapshot {
             runtimes,
             catalog: ProviderCatalog {
+                cli_home_families: definitions
+                    .iter()
+                    .filter(|d| d.id == "grok")
+                    .map(|d| d.id.clone())
+                    .collect(),
                 credential_file_families: definitions
                     .iter()
                     .filter(|d| d.id == "devin")
@@ -193,12 +200,16 @@ impl RegistrySnapshot {
     }
 
     pub(crate) fn has_profile(&self, id: &str, identity: &str) -> bool {
-        self.catalog.profile_provider_ids.iter().any(|profile| {
-            super::provider_family(profile) == id
-                && self
-                    .runtime(profile)
-                    .is_some_and(|runtime| runtime.account_identity() == Some(identity))
-        })
+        self.catalog
+            .profile_provider_ids
+            .iter()
+            .chain(&self.catalog.local_profile_ids)
+            .any(|profile| {
+                super::provider_family(profile) == id
+                    && self
+                        .runtime(profile)
+                        .is_some_and(|runtime| runtime.account_identity() == Some(identity))
+            })
     }
 
     pub fn runtimes(&self) -> Vec<Arc<dyn UsageProvider>> {
@@ -228,6 +239,7 @@ impl RegistrySnapshot {
             .github_cli_families
             .iter()
             .chain(&self.catalog.credential_file_families)
+            .chain(&self.catalog.cli_home_families)
             .any(|id| id == family)
     }
 
@@ -235,6 +247,7 @@ impl RegistrySnapshot {
         self.catalog
             .profile_provider_ids
             .iter()
+            .chain(&self.catalog.local_profile_ids)
             .any(|id| super::provider_family(id) == family)
     }
 

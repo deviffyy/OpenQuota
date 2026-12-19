@@ -901,69 +901,83 @@ describe('OpenQuota dashboard', () => {
     },
   );
 
-  it('links a Devin file, preserves the account after a failed relink and only removes its link', async () => {
-    const fallback = mocks.invoke.getMockImplementation()!;
-    const initial = structuredClone(providerCatalog);
-    const base = { ...initial.providers[0], id: 'devin', displayName: 'Devin', metrics: [] };
-    initial.providers.push(base);
-    initial.credentialFileFamilies = ['devin'];
-    const id = 'devin@1234abcd';
-    const saved = structuredClone(settingsState);
-    saved.settings.providers.push({
-      id,
-      enabled: true,
-      detected: true,
-      expanded: false,
-      metrics: [],
-    });
-    saved.renamableProviderIds.push(id);
-    const linked = structuredClone(initial);
-    linked.providers.push({ ...base, id, displayName: 'Devin Account' });
-    linked.profileProviderIds = [id];
-    let cancelled = true;
-    mockInvoke((command, args) => {
-      if (command === 'link_devin_profile') {
-        if (args?.providerId) return Promise.reject('Choose the same account and team.');
-        if (cancelled) return Promise.resolve(null);
-        return Promise.resolve({
-          settings: saved,
-          catalog: linked,
-          usage: { providers: { [id]: { accountLabel: 'member@example.invalid' } } },
-        });
-      }
-      if (command === 'remove_linked_account')
-        return Promise.resolve({ settings: settingsState, catalog: initial, usage: liveState });
-      return fallback(command, args);
-    }, initial);
-    render(App);
-    const click = async (name: string) =>
-      fireEvent.click(await screen.findByRole('button', { name }));
-    await fireEvent.click(await screen.findByLabelText('Open options'));
-    await click('Accounts');
-    await click('Add account');
-    await click('Devin');
-    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
-    await click('Choose credentials file…');
-    expect(mocks.invoke).toHaveBeenCalledWith('link_devin_profile', { providerId: null });
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    cancelled = false;
-    await click('Choose credentials file…');
-    expect(await screen.findByText('CLI credentials file')).toBeVisible();
-    await click('Relink file…');
-    expect(mocks.invoke).toHaveBeenCalledWith('link_devin_profile', { providerId: id });
-    expect(await screen.findByRole('alert')).toHaveTextContent('same account and team');
-    expect(screen.getByRole('heading', { name: 'Devin · member@example.invalid' })).toBeVisible();
-    await click('Remove account…');
-    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
-      'credentials file and CLI login will stay in place',
-    );
-    await click('Remove');
-    await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith('remove_linked_account', { providerId: id }),
-    );
-    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeVisible();
-    expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
-  });
+  it.each(['Devin', 'Grok'])(
+    'links %s, keeps the account on failed relink and removes only its link',
+    async (name) => {
+      const folder = name === 'Grok';
+      const family = name.toLowerCase();
+      const connect = folder ? 'link_local_profile' : 'link_devin_profile';
+      const remove = folder ? 'remove_local_profile' : 'remove_linked_account';
+      const choose = folder ? 'Choose Grok folder…' : 'Choose credentials file…';
+      const params = folder ? { family } : {};
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const initial = structuredClone(providerCatalog);
+      const base = { ...initial.providers[0], id: family, displayName: name, metrics: [] };
+      initial.providers.push(base);
+      if (folder) initial.cliHomeFamilies = [family];
+      else initial.credentialFileFamilies = [family];
+      const id = family + '@1234abcd';
+      const saved = structuredClone(settingsState);
+      saved.settings.providers.push({
+        id,
+        enabled: true,
+        detected: true,
+        expanded: false,
+        metrics: [],
+      });
+      saved.renamableProviderIds.push(id);
+      const linked = structuredClone(initial);
+      linked.providers.push({ ...base, id, displayName: name + ' Account' });
+      if (folder) linked.localProfileIds = [id];
+      else linked.profileProviderIds = [id];
+      let cancelled = true;
+      mockInvoke((command, args) => {
+        if (command === connect) {
+          if (args?.providerId) return Promise.reject('Choose the same account and team.');
+          if (cancelled) return Promise.resolve(null);
+          return Promise.resolve({
+            settings: saved,
+            catalog: linked,
+            usage: { providers: { [id]: { accountLabel: 'member@example.invalid' } } },
+          });
+        }
+        if (command === remove)
+          return Promise.resolve({ settings: settingsState, catalog: initial, usage: liveState });
+        return fallback(command, args);
+      }, initial);
+      render(App);
+      const click = async (name: string) =>
+        fireEvent.click(await screen.findByRole('button', { name }));
+      await fireEvent.click(await screen.findByLabelText('Open options'));
+      await click('Accounts');
+      await click('Add account');
+      await click(name);
+      if (folder) expect(screen.getByText(/GROK_HOME/)).toBeVisible();
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+      await click(choose);
+      expect(mocks.invoke).toHaveBeenCalledWith(connect, { ...params, providerId: null });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      cancelled = false;
+      await click(choose);
+      expect(await screen.findByText(folder ? 'CLI folder' : 'CLI credentials file')).toBeVisible();
+      await click(folder ? 'Relink folder…' : 'Relink file…');
+      expect(mocks.invoke).toHaveBeenCalledWith(connect, { ...params, providerId: id });
+      expect(await screen.findByRole('alert')).toHaveTextContent('same account and team');
+      expect(
+        screen.getByRole('heading', { name: name + ' · member@example.invalid' }),
+      ).toBeVisible();
+      await click('Remove account…');
+      expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+        folder
+          ? 'CLI login and files will stay in place'
+          : 'credentials file and CLI login will stay in place',
+      );
+      await click('Remove');
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith(remove, { providerId: id }));
+      expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeVisible();
+      expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
+    },
+  );
 
   it('connects and removes a named Copilot login without a key or a Codex sign-in', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
@@ -1685,8 +1699,8 @@ describe('OpenQuota dashboard', () => {
       .mockRejectedValueOnce('Select the same Claude account and organization to reconnect.');
     mockInvoke((cmd, args) => {
       if (cmd === 'claude_statusline_settings') return Promise.resolve(snippet);
-      if (cmd === 'link_claude_profile') return link(args);
-      if (cmd === 'remove_claude_profile')
+      if (cmd === 'link_local_profile') return link(args);
+      if (cmd === 'remove_local_profile')
         return Promise.resolve({
           catalog: providerCatalog,
           usage: liveState,
@@ -1706,19 +1720,19 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByText(/\/Apps\/quota/)).not.toBeInTheDocument();
     const folder = screen.getByRole('button', { name: /Choose Claude Code folder/ });
     await fireEvent.click(folder);
-    expect(link).toHaveBeenCalledWith({ providerId: null });
+    expect(link).toHaveBeenCalledWith({ family: 'claude', providerId: null });
     await waitFor(() => expect(folder).toBeEnabled());
     await fireEvent.click(folder);
     expect(await screen.findByRole('heading', { name: 'Claude — Work' })).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: /Relink folder/ }));
     expect(await screen.findByText(/Select the same Claude account/)).toBeVisible();
-    expect(link).toHaveBeenLastCalledWith({ providerId: id });
+    expect(link).toHaveBeenLastCalledWith({ family: 'claude', providerId: id });
     expect(screen.queryByText('Sign in again')).not.toBeInTheDocument();
     await fireEvent.click(screen.getByText('Remove account…'));
     expect(screen.getByText(/Claude Code will stay signed in/)).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeVisible();
-    expect(mocks.invoke).toHaveBeenCalledWith('remove_claude_profile', { providerId: id });
+    expect(mocks.invoke).toHaveBeenCalledWith('remove_local_profile', { providerId: id });
     expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
   });
 

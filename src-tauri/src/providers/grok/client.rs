@@ -48,7 +48,10 @@ impl GrokClient {
         refresh_url: &str,
         timeout: Duration,
     ) -> Result<Self, GrokError> {
-        let client = Client::builder()
+        let builder = Client::builder().redirect(reqwest::redirect::Policy::none());
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let client = builder
             .connect_timeout(Duration::from_secs(8))
             .timeout(timeout)
             .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))
@@ -76,6 +79,8 @@ impl GrokClient {
         access_token: &str,
         endpoint: &str,
     ) -> Result<GrokResponse, GrokError> {
+        #[cfg(test)]
+        assert!(url.starts_with("http://127.0.0.1:"));
         let started = std::time::Instant::now();
         let response = self
             .send_request(|| {
@@ -108,6 +113,8 @@ impl GrokClient {
         refresh_token: &str,
         client_id: &str,
     ) -> Result<TokenRefresh, GrokError> {
+        #[cfg(test)]
+        assert!(self.refresh_url.starts_with("http://127.0.0.1:"));
         let started = std::time::Instant::now();
         crate::app_info!("auth:grok", "token refresh attempt");
         let response = self

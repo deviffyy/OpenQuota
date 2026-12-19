@@ -36,10 +36,11 @@ impl GrokLogUsageScanner {
     pub fn scan(
         &self,
         storage: &Storage,
+        provider_id: &str,
         now: DateTime<Utc>,
         pricing: &ModelPricing,
     ) -> Result<UsageHistory, GrokError> {
-        scan_path(storage, &self.path, now, pricing)
+        scan_path(storage, provider_id, &self.path, now, pricing)
     }
 }
 
@@ -55,6 +56,7 @@ struct TokenEvent {
 
 fn scan_path(
     storage: &Storage,
+    provider_id: &str,
     path: &Path,
     now: DateTime<Utc>,
     pricing: &ModelPricing,
@@ -66,7 +68,7 @@ fn scan_path(
             return Err(GrokError::LocalUsage);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            storage.prune_log_events("grok", &HashSet::new())?;
+            storage.prune_log_events(provider_id, &HashSet::new())?;
             return Ok(UsageHistory::default());
         }
         Err(_) => {
@@ -75,13 +77,19 @@ fn scan_path(
         }
     }
 
-    let events = load_or_parse_log(storage, "grok", path, LOG_CACHE_SCHEMA_VERSION, parse_jsonl)
-        .map_err(|error| match error {
-            LogCacheError::Storage(_) => GrokError::Storage,
-            LogCacheError::Encode(_) => GrokError::LocalUsage,
-        })?
-        .ok_or(GrokError::LocalUsage)?;
-    storage.prune_log_events("grok", &HashSet::from([path.to_path_buf()]))?;
+    let events = load_or_parse_log(
+        storage,
+        provider_id,
+        path,
+        LOG_CACHE_SCHEMA_VERSION,
+        parse_jsonl,
+    )
+    .map_err(|error| match error {
+        LogCacheError::Storage(_) => GrokError::Storage,
+        LogCacheError::Encode(_) => GrokError::LocalUsage,
+    })?
+    .ok_or(GrokError::LocalUsage)?;
+    storage.prune_log_events(provider_id, &HashSet::from([path.to_path_buf()]))?;
     Ok(aggregate(events, now, pricing))
 }
 
@@ -288,13 +296,13 @@ mod tests {
         let log = directory.path().join("logs").join("unified.jsonl");
         let scanner = GrokLogUsageScanner::for_path(log.clone());
         let missing = scanner
-            .scan(&storage, now(), &test_bundled_pricing())
+            .scan(&storage, "grok", now(), &test_bundled_pricing())
             .unwrap();
         assert!(missing.daily.is_empty());
 
         fs::create_dir_all(&log).unwrap();
         let error = scanner
-            .scan(&storage, now(), &test_bundled_pricing())
+            .scan(&storage, "grok", now(), &test_bundled_pricing())
             .unwrap_err();
         assert!(matches!(error, GrokError::LocalUsage));
     }

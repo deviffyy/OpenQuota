@@ -234,6 +234,8 @@
         <p class="local-help">
           {#if catalog.usesCredentialFile(provider.id)}
             Choose a credentials file for the same account and team.
+          {:else if catalog.usesCliHome(provider.id)}
+            Sign in again in this CLI folder to renew access. Relink only the same account.
           {:else}
             To renew access, sign in again in Claude Code. Relink a folder only for the same account
             and organization.
