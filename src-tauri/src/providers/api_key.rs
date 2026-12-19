@@ -1,6 +1,8 @@
 use std::{fs, path::PathBuf, sync::Arc};
 
 use crate::models::{ApiKeyStatus, ProviderErrorKind, ProviderSnapshot, SnapshotSource};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use ring::hmac;
 use zeroize::Zeroizing;
 
 use super::credential_store::{delete_owned_password, read_owned_password, write_owned_password};
@@ -31,13 +33,19 @@ impl SecretString {
         self.0.as_str()
     }
 
-    pub(super) fn fingerprint(&self) -> String {
-        crate::hashing::sha256_hex(self.as_str().as_bytes())
-    }
-
     fn len(&self) -> usize {
         self.0.len()
     }
+}
+
+/// The provider issues a random bearer key. Use it only to authenticate a
+/// local, provider-specific label. The resulting tag can identify a card
+/// across restarts without storing the key or sharing IDs across providers.
+pub(crate) fn fingerprint(family: &str, token: &str) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
+    let label = format!("{SERVICE}/card/v1/{family}");
+    let tag = hmac::sign(&key, label.as_bytes());
+    format!("key1:{}", URL_SAFE_NO_PAD.encode(tag.as_ref()))
 }
 
 pub trait KeySource {
@@ -48,6 +56,7 @@ pub trait KeySource {
 /// Read the effective key again after I/O. A config file or keyring change
 /// can race a refresh even when no settings command is running.
 pub(super) fn refresh(
+    family: &str,
     load: impl Fn() -> Result<SecretString, ProviderError>,
     fetch: impl FnOnce(&SecretString) -> Result<ProviderSnapshot, ProviderError>,
 ) -> Result<ProviderRefresh, ProviderError> {
@@ -61,7 +70,7 @@ pub(super) fn refresh(
         )
         .without_snapshot());
     }
-    let identity = key.fingerprint();
+    let identity = fingerprint(family, key.as_str());
     let snapshot = result.map_err(|mut error| {
         error.attempted_identity = Some(identity.clone());
         if matches!(
@@ -377,6 +386,7 @@ mod tests {
         for remove in [false, true] {
             store.save("before").unwrap();
             let error = super::refresh(
+                "keyed",
                 || {
                     store.load().unwrap().ok_or_else(|| {
                         ProviderError::new(ProviderErrorKind::Authentication, "Missing")

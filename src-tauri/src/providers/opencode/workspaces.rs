@@ -5,7 +5,6 @@ use serde_json::Value;
 
 use super::{client::OpenCodeClient, login::Session, OpenCodeError, OpenCodePaths, RateLimits};
 use crate::{
-    hashing::sha256_hex,
     models::{MetricSource, ProviderDefinition, ProviderErrorKind, ProviderLink, ProviderSnapshot},
     providers::{
         api_key::ApiKeyStore, is_account_provider_id, provider_family, CacheIdentity,
@@ -52,7 +51,7 @@ pub(crate) fn saved(storage: &Storage) -> Result<Vec<Arc<dyn UsageProvider>>, St
 // Go keys are scoped to one workspace. The quota endpoint does not identify
 // the workspace, so only a repeated key can be recognized reliably.
 pub(super) fn fingerprint(key: &str) -> String {
-    sha256_hex(key.as_bytes())
+    crate::providers::api_key::fingerprint(FAMILY, key)
 }
 
 impl Workspace {
@@ -93,7 +92,7 @@ impl Workspace {
     }
 
     fn select(storage: &Storage, key: &str, replace: Option<&str>) -> Result<Self, String> {
-        Self::select_identity(storage, fingerprint(key), replace, false)
+        Self::select_identity(storage, fingerprint(key), replace, Some(key))
     }
 
     pub fn for_session(
@@ -101,18 +100,23 @@ impl Workspace {
         session: &Session,
         replace: Option<&str>,
     ) -> Result<Self, String> {
-        Self::select_identity(storage, session.identity(), replace, true)
+        Self::select_identity(storage, session.identity(), replace, None)
     }
 
     fn select_identity(
         storage: &Storage,
         identity: String,
         replace: Option<&str>,
-        console: bool,
+        key: Option<&str>,
     ) -> Result<Self, String> {
-        let records = storage
-            .load_provider_account_records(FAMILY)
-            .map_err(|_| "Could not read OpenCode workspaces.")?;
+        let console = key.is_none();
+        let records = match key {
+            Some(key) => {
+                crate::providers::key_profiles::records_for_key(storage, FAMILY, key, &identity)
+            }
+            None => storage.load_provider_account_records(FAMILY),
+        }
+        .map_err(|_| "Could not read OpenCode workspaces.")?;
         let id = match records.iter().find(|(known, _, _)| known == &identity) {
             // The card can outlive its keyring entry. Only that card can restore it.
             Some((_, id, data)) if replace == Some(id.as_str()) && connected(data) => id.clone(),
@@ -538,6 +542,27 @@ mod tests {
         assert!(workspace
             .verify_migration(&client, &login, &fingerprint("different"))
             .is_err());
+    }
+
+    #[test]
+    fn only_the_original_key_can_reclaim_a_removed_legacy_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(&dir.path().join("legacy.db")).unwrap();
+        let id = "opencode@1234abcd";
+        let old = crate::hashing::sha256_hex(b"removed");
+        db.save_provider_account_record(FAMILY, &old, id, r#"{"customName":"Team"}"#)
+            .unwrap();
+        assert_ne!(Workspace::select(&db, "other", None).unwrap().id, id);
+        assert_eq!(db.load_provider_account_records(FAMILY).unwrap()[0].0, old);
+        assert_eq!(Workspace::select(&db, "removed", None).unwrap().id, id);
+        assert_eq!(
+            db.load_provider_account_records(FAMILY).unwrap(),
+            vec![(
+                fingerprint("removed"),
+                id.into(),
+                r#"{"customName":"Team"}"#.into()
+            )]
+        );
     }
 
     #[test]

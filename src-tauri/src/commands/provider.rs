@@ -9,7 +9,7 @@ use crate::{
     models::{ApiKeyMutationOutcome, ApiKeyStatus, ProviderApiKeyState, ProviderLink},
     notifications::finish_refresh,
     pacing::NotificationEvaluator,
-    providers::{ProviderRegistry, UsageProvider},
+    providers::{api_key, ProviderRegistry, UsageProvider},
     service::ProviderService,
     settings::SettingsService,
     tray_presentation,
@@ -178,7 +178,7 @@ pub async fn save_provider_api_key(
     let credential_guard = settings.lock_credential_mutation().await;
     if registry.snapshot().has_profile(
         &provider_id,
-        &crate::hashing::sha256_hex(api_key.trim().as_bytes()),
+        &api_key::fingerprint(&provider_id, api_key.trim()),
     ) {
         return Err("This API key is already linked in Accounts.".into());
     }

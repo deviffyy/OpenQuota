@@ -28,6 +28,64 @@ fn connected(data: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(data).is_ok_and(|v| v["savedKey"] == true)
 }
 
+fn legacy_tag(tag: &str) -> bool {
+    tag.len() == 64 && tag.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Earlier builds identified saved key cards by the token's plain digest.
+/// Only rebind a card after checking the original credential. Preserve its
+/// provider ID and settings, and leave stale snapshots scoped to the old ID.
+pub(crate) fn upgrade_saved_keys(
+    storage: &Storage,
+    load: impl Fn(&str) -> Option<api_key::SecretString>,
+) -> Result<(), StorageError> {
+    for (family, old, id, data) in storage.load_all_provider_account_records()? {
+        if (family != "opencode" && resolver(&family).is_none())
+            || provider_family(&id) != family
+            || !is_account_provider_id(&id)
+            || !legacy_tag(&old)
+            || !serde_json::from_str::<serde_json::Value>(&data)
+                .is_ok_and(|v| v["savedKey"] == true && v["console"] != true)
+        {
+            continue;
+        }
+        let Some(key) = load(&id) else { continue };
+        if sha256_hex(key.as_str().as_bytes()) == old {
+            let identity = api_key::fingerprint(&family, key.as_str());
+            storage.upgrade_account_record(&family, &old, &identity)?;
+        }
+    }
+    Ok(())
+}
+
+// Removed cards have no vault entry. Only the same key can reclaim their
+// original slot. Never change an active binding during account selection.
+pub(crate) fn records_for_key(
+    storage: &Storage,
+    family: &str,
+    token: &str,
+    identity: &str,
+) -> Result<Vec<(String, String, String)>, StorageError> {
+    let records = storage.load_provider_account_records(family)?;
+    if !records.iter().any(|(tag, _, _)| tag == identity)
+        && records
+            .iter()
+            .any(|(tag, _, data)| legacy_tag(tag) && !connected(data))
+    {
+        let old = sha256_hex(token.as_bytes());
+        if records.iter().any(|(tag, id, data)| {
+            tag == &old
+                && provider_family(id) == family
+                && is_account_provider_id(id)
+                && !connected(data)
+        }) {
+            storage.upgrade_account_record(family, &old, identity)?;
+            return storage.load_provider_account_records(family);
+        }
+    }
+    Ok(records)
+}
+
 pub(super) fn bindings(
     storage: &Storage,
     family: &str,
@@ -105,9 +163,8 @@ impl KeyProfile {
             }
             _ => {}
         }
-        let identity = sha256_hex(key.as_bytes());
-        let records = storage
-            .load_provider_account_records(&family)
+        let identity = api_key::fingerprint(&family, key);
+        let records = records_for_key(storage, &family, key, &identity)
             .map_err(|_| "Could not read saved accounts.")?;
         let valid_id = |id: &str| provider_family(id) == family && is_account_provider_id(id);
         let id = match records.iter().find(|(known, _, _)| known == &identity) {
@@ -136,7 +193,7 @@ impl KeyProfile {
     }
 
     fn fetch(&self, key: &str) -> Result<ProviderSnapshot, ProviderError> {
-        if sha256_hex(key.as_bytes()) != self.identity {
+        if api_key::fingerprint(provider_family(&self.id), key) != self.identity {
             return Err(missing_key());
         }
         let mut snapshot = self
@@ -216,6 +273,7 @@ impl UsageProvider for KeyProfile {
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         api_key::refresh(
+            provider_family(&self.id),
             || {
                 self.store
                     .load()
@@ -236,6 +294,87 @@ impl UsageProvider for KeyProfile {
 mod tests {
     use super::*;
     use crate::providers::{kimi, minimax, openrouter, zai, ProviderRegistry};
+
+    #[test]
+    fn verified_legacy_cards_keep_names_order_and_tray_pins_across_restarts() {
+        use crate::models::{AppSettings, MetricLayout, MetricSection, ProviderLayout};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let db = Storage::open(&path).unwrap();
+        let vault = ApiKeyStore::in_memory();
+        vault.save("test-credential").unwrap();
+        let old = sha256_hex(b"test-credential");
+        let payload = r#"{"savedKey":true,"customName":"Team"}"#;
+        let mut settings = AppSettings::default();
+        let families = ["opencode", "kimi", "zai", "minimax", "openrouter"];
+        for family in families {
+            let id = format!("{family}@1234abcd");
+            db.save_provider_account_record(family, &old, &id, payload)
+                .unwrap();
+            settings.provider_names.insert(id.clone(), "Team".into());
+            settings.providers.push(ProviderLayout {
+                metrics: vec![MetricLayout {
+                    id: format!("{id}.session"),
+                    enabled: true,
+                    pinned: true,
+                    section: MetricSection::AlwaysVisible,
+                }],
+                id,
+                enabled: true,
+                detected: true,
+                expanded: false,
+            });
+        }
+        db.save_settings(&settings).unwrap();
+        upgrade_saved_keys(&db, |_| vault.load().unwrap()).unwrap();
+        drop(db);
+        let db = Storage::open(&path).unwrap();
+        upgrade_saved_keys(&db, |_| panic!("a migrated key must not be read again")).unwrap();
+        assert_eq!(db.load_settings().unwrap(), Some(settings));
+        let mut tags = std::collections::HashSet::new();
+        for family in families {
+            let tag = api_key::fingerprint(family, "test-credential");
+            assert_ne!(tag, old);
+            assert!(!tag.contains("test-credential"));
+            assert!(tags.insert(tag.clone()));
+            assert_eq!(
+                db.load_provider_account_records(family).unwrap(),
+                vec![(tag, format!("{family}@1234abcd"), payload.into())]
+            );
+        }
+    }
+
+    #[test]
+    fn migration_skips_console_removed_unavailable_and_mismatched_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(&dir.path().join("keys.db")).unwrap();
+        for (family, data) in [
+            ("opencode", r#"{"savedKey":true,"console":true}"#),
+            ("zai", "{}"),
+            ("codex", r#"{"savedKey":true}"#),
+            ("kimi", r#"{"savedKey":true}"#),
+            ("minimax", r#"{"savedKey":true}"#),
+        ] {
+            db.save_provider_account_record(
+                family,
+                &sha256_hex(b"old"),
+                &format!("{family}@1234abcd"),
+                data,
+            )
+            .unwrap();
+        }
+        let before = db.load_all_provider_account_records().unwrap();
+        let vault = ApiKeyStore::in_memory();
+        vault.save("different").unwrap();
+        upgrade_saved_keys(&db, |id| match id {
+            "kimi@1234abcd" => vault.load().unwrap(),
+            "minimax@1234abcd" => None,
+            _ => panic!("unrelated keyring entry"),
+        })
+        .unwrap();
+        assert_eq!(db.load_all_provider_account_records().unwrap(), before);
+    }
 
     #[test]
     fn saved_card_definitions_and_aliases_are_isolated_for_every_key_source() {

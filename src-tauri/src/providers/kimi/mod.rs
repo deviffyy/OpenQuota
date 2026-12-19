@@ -26,7 +26,7 @@ pub(super) fn current_identity() -> Option<String> {
         .load()
         .ok()
         .flatten()
-        .map(|key| key.fingerprint())
+        .map(|key| super::api_key::fingerprint("kimi", key.as_str()))
 }
 
 pub(crate) fn definition() -> ProviderDefinition {

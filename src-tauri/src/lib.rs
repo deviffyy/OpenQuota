@@ -408,6 +408,12 @@ pub fn run() {
                     as Arc<dyn UsageProvider>,
                 Arc::new(OpenCodeProvider::new(pricing.clone())) as Arc<dyn UsageProvider>,
             ]);
+            providers::key_profiles::upgrade_saved_keys(&storage, |id| {
+                providers::api_key::ApiKeyStore::new_with_sources(id, &[], &[])
+                    .load()
+                    .ok()
+                    .flatten()
+            })?;
             providers.extend(providers::opencode::workspaces::saved(&storage)?);
             providers.extend(providers::copilot::accounts::Profile::saved(&storage)?);
             providers.extend(providers::cursor::profiles::saved(&storage, &pricing)?);

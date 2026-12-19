@@ -198,9 +198,10 @@ pub trait UsageProvider: Send + Sync {
         if let Some(source) = self.key_source() {
             let family = self.definition().id;
             return api_key::refresh(
+                &family,
                 || source.load_key(),
                 |key| {
-                    if catalog.has_profile(&family, &key.fingerprint()) {
+                    if catalog.has_profile(&family, &api_key::fingerprint(&family, key.as_str())) {
                         return Err(ProviderError::new(
                             ProviderErrorKind::Authentication,
                             "Already tracked by a saved key.",
@@ -216,7 +217,11 @@ pub trait UsageProvider: Send + Sync {
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         if let Some(source) = self.key_source() {
-            return api_key::refresh(|| source.load_key(), |key| source.fetch_usage(key.as_str()));
+            return api_key::refresh(
+                &self.definition().id,
+                || source.load_key(),
+                |key| source.fetch_usage(key.as_str()),
+            );
         }
         let snapshot = self.refresh()?;
         Ok(ProviderRefresh {

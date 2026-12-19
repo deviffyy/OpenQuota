@@ -208,7 +208,7 @@ fn automatic_go_defers_to_a_saved_key_without_requesting_it_or_losing_local_hist
         &exact_message("opencode-go", "priced-model", 1.0, 100, 0),
     );
     drop(connection);
-    let identity = crate::hashing::sha256_hex(b"saved");
+    let identity = super::workspaces::fingerprint("saved");
     storage
         .save_provider_account_record(
             "opencode",
