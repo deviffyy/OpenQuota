@@ -98,6 +98,8 @@ and [Copilot logins](docs/providers/copilot.md).
 Existing logins are still detected automatically. Select the provider icon beside a group
 of accounts to refresh that group, manage accounts or combine Codex or Claude limits.
 Select a combined limit to compare readings, or expand the card to inspect each account.
+Drag the handle beside a limit or focus it and press **Alt/Option + ↑/↓** to reorder the
+group. Individual account cards keep their own order.
 Right-click a combined limit to star or hide it across the active accounts in that group.
 Each account keeps its two-star limit. Hiding a reading leaves its star in place.
 

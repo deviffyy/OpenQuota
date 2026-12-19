@@ -19,7 +19,7 @@ pub(super) fn pinned(
     accounts: &[&ProviderLayout],
     state: &UsageViewState,
     registry: &RegistrySnapshot,
-    display: UsageDisplay,
+    settings: &crate::models::AppSettings,
 ) -> Vec<TrayMetric> {
     let Some(base) = registry.definition(family) else {
         return Vec::new();
@@ -27,12 +27,21 @@ pub(super) fn pinned(
     let now = Utc::now();
     let mut seen = Vec::new();
     let mut metrics = Vec::new();
-    let pins = accounts
+    let mut pins: Vec<_> = accounts
         .iter()
         .flat_map(|p| &p.metrics)
         .filter(|m| m.pinned)
         .filter_map(|m| registry.metric(&m.id))
-        .filter(|metric| supports(&metric.source));
+        .filter(|metric| supports(&metric.source))
+        .collect();
+    if let Some(order) = settings.combined_limit_order.get(family) {
+        pins.sort_by_key(|metric| {
+            order
+                .iter()
+                .position(|id| metric.source.source_id() == Some(id.as_str()))
+                .unwrap_or(usize::MAX)
+        });
+    }
     for metric in pins {
         if seen.contains(&&metric.source) {
             continue;
@@ -57,7 +66,7 @@ pub(super) fn pinned(
             readings,
             &base.display_name,
             accounts.len(),
-            display,
+            settings.usage_display,
             now,
         ));
     }

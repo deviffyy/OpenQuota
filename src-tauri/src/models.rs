@@ -759,6 +759,8 @@ pub struct AppSettings {
     pub hide_account_names: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub combined_accounts: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub combined_limit_order: BTreeMap<String, Vec<String>>,
     pub show_total_spend: bool,
     pub theme: ThemePreference,
     pub density: DensityPreference,
@@ -790,6 +792,7 @@ impl Default for AppSettings {
             provider_names: BTreeMap::new(),
             hide_account_names: false,
             combined_accounts: Vec::new(),
+            combined_limit_order: BTreeMap::new(),
             show_total_spend: true,
             theme: ThemePreference::System,
             density: DensityPreference::Default,

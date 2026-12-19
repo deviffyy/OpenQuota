@@ -878,6 +878,23 @@ fn normalize_with_persisted_accounts(
         .retain(|id| catalog.combinable_families.contains(id));
     settings.combined_accounts.sort_unstable();
     settings.combined_accounts.dedup();
+    // Use source IDs, so a saved order outlives a missing reading or a change of login.
+    settings.combined_limit_order.retain(|family, order| {
+        let Some(provider) = registry.definition(family) else {
+            return false;
+        };
+        if !catalog.combinable_families.contains(family) {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        order.retain(|id| {
+            provider.metrics.iter().any(|m| {
+                !matches!(m.source, MetricSource::Status { .. })
+                    && m.source.source_id() == Some(id.as_str())
+            }) && seen.insert(id.clone())
+        });
+        !order.is_empty()
+    });
     settings.dismissed_update_version = settings
         .dismissed_update_version
         .take()
@@ -1637,6 +1654,16 @@ mod tests {
         let mut settings = service.get();
         let layouts = settings.providers.clone();
         assert!(settings.combined_accounts.is_empty());
+        assert!(settings.combined_limit_order.is_empty());
+        settings.combined_limit_order.insert(
+            "codex".into(),
+            ["weekly", "missing", "session", "weekly"]
+                .map(String::from)
+                .to_vec(),
+        );
+        settings
+            .combined_limit_order
+            .insert("cursor".into(), vec!["usage".into()]);
         settings.combined_accounts = ["codex", "codex@1234abcd", "cursor", "claude", "codex"]
             .map(String::from)
             .to_vec();
@@ -1649,6 +1676,11 @@ mod tests {
             .unwrap();
         let reloaded = load().get();
         assert_eq!(reloaded.combined_accounts, ["claude", "codex"]);
+        assert_eq!(reloaded.combined_limit_order.len(), 1);
+        assert_eq!(
+            reloaded.combined_limit_order["codex"],
+            ["weekly", "session"]
+        );
         assert_eq!(reloaded.providers, layouts);
     }
 

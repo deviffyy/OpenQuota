@@ -254,6 +254,7 @@ pub async fn reset_customization(
         .map(|provider| provider.id.clone())
         .collect::<HashSet<_>>();
     next.providers = settings.default_settings(&detected_before_reset).providers;
+    next.combined_limit_order.clear();
     next.detection_notice_dismissed = false;
     let next =
         settings.update_from_view(next, expected_settings_revision, expected_account_revision)?;

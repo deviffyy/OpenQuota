@@ -297,8 +297,7 @@ fn resolved_groups(
         let combined = families.get(family);
         if let Some(accounts) = combined {
             if accounts[0].id == provider.id {
-                let metrics =
-                    combined::pinned(family, accounts, state, &registry, settings.usage_display);
+                let metrics = combined::pinned(family, accounts, state, &registry, settings);
                 if !metrics.is_empty() {
                     groups.push(TrayGroup {
                         provider_id: family.to_owned(),
@@ -926,6 +925,21 @@ mod tests {
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].provider_id, "codex");
         assert_eq!(text_groups(&restored)[0].values, ["75%", "40%"]);
+    }
+
+    #[test]
+    fn combined_order_follows_the_group_without_reordering_individual_pins() {
+        let (catalog, mut settings, state) = combined_fixture();
+        let separate = resolved_groups(&state, &settings, &catalog);
+        settings.combined_accounts.push("codex".into());
+        settings
+            .combined_limit_order
+            .insert("codex".into(), vec!["weekly".into(), "session".into()]);
+        let combined = resolved_groups(&state, &settings, &catalog);
+        assert_eq!(text_groups(&combined)[0].values, ["60%", "55%"]);
+        assert_eq!(bar_fractions(&combined), [0.6, 0.55]);
+        settings.combined_accounts.clear();
+        assert_eq!(resolved_groups(&state, &settings, &catalog), separate);
     }
 
     #[test]

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { codexState, providerCatalogIndex } from '../test/appFixtures';
-import { combinedLimits, combinedPlan, type AccountReading } from './combinedAccounts';
+import {
+  combinedLimits,
+  combinedPlan,
+  moveCombinedLimit,
+  type AccountReading,
+} from './combinedAccounts';
 import type { QuotaWindow } from './types';
 
 const now = Date.parse('2026-08-10T09:00:00Z');
@@ -18,6 +23,16 @@ function account(changes: Partial<QuotaWindow> = {}, id = 'codex.session'): Acco
 }
 
 describe('combined account limits', () => {
+  it('reorders visible limits without moving absent ones', () => {
+    const order = ['session', 'credits', 'weekly'];
+    expect(moveCombinedLimit(order, ['session', 'weekly'], 'weekly', 'session')).toEqual([
+      'weekly',
+      'credits',
+      'session',
+    ]);
+    expect(moveCombinedLimit(order, ['session'], 'session', 'weekly')).toBe(order);
+  });
+
   it('weights percentage windows equally and uses the next reported reset, regardless of order', () => {
     const first = account({ usedPercent: 130 });
     const second = account({ usedPercent: 20, resetsAt: '2026-08-10T10:00:00Z', estimated: true });

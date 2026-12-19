@@ -114,7 +114,11 @@ describe('OpenQuota dashboard', () => {
       return Promise.reject(new Error(`unexpected command ${command}`));
     });
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    // Keyboard reordering announces moves outside the Svelte mount point.
+    document.querySelector('[data-reorder-announcer]')?.remove();
+  });
 
   it('hides saved names across the dashboard and account details without clearing the name', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
@@ -283,6 +287,48 @@ describe('OpenQuota dashboard', () => {
       expect(mocks.invoke).not.toHaveBeenCalledWith('sign_in_codex', expect.anything());
     },
   );
+
+  it('moves a combined limit without changing the underlying account layouts', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const { saved, catalog, active } = combinedCodexAccounts();
+    const work = structuredClone(codexState);
+    work.snapshot!.providerId = active;
+    const before = structuredClone(saved.settings.providers);
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_app_settings') return Promise.resolve(saved);
+      if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+        return Promise.resolve({ providers: { codex: codexState, [active]: work } });
+      if (cmd === 'save_app_settings')
+        return Promise.resolve({
+          ...saved,
+          settings: args!.settings,
+          settingsRevision: saved.settingsRevision + 1,
+        });
+      return fallback(cmd, args);
+    }, catalog);
+    render(App);
+    const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
+    const handle = summary.getByRole('button', { name: 'Move combined Weekly' });
+    await fireEvent.keyDown(handle, { key: 'ArrowUp', altKey: true });
+    const buttons = summary.getAllByRole('button', { name: /^Move combined/ });
+    expect(buttons[0]).toBe(handle);
+    expect(await screen.findByText(/Weekly moved to position 1 of/)).toHaveRole('status');
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        'save_app_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            providers: before,
+            combinedLimitOrder: { codex: expect.any(Array) },
+          }),
+        }),
+      ),
+    );
+    const savedOrder = mocks.invoke.mock.calls.find(([cmd]) => cmd === 'save_app_settings')![1]
+      .settings.combinedLimitOrder.codex;
+    expect(savedOrder.slice(0, 2)).toEqual(['weekly', 'session']);
+    expect(Object.keys(saved.settings.combinedLimitOrder ?? {})).toHaveLength(0);
+  });
 
   it('retries only the failed account from the combined card', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;

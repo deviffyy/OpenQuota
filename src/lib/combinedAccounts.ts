@@ -20,6 +20,23 @@ export interface AccountReading {
   demandMetrics: MetricLayout[];
 }
 
+export function moveCombinedLimit(
+  order: string[],
+  visible: string[],
+  source: string,
+  target: string,
+) {
+  const from = visible.indexOf(source);
+  const to = visible.indexOf(target);
+  if (from < 0 || to < 0 || from === to) return order;
+  const moved = [...visible];
+  moved.splice(from, 1);
+  moved.splice(to, 0, source);
+  let index = 0;
+  // A hidden or temporarily missing limit keeps its place when it returns.
+  return order.map((id) => (visible.includes(id) ? moved[index++] : id));
+}
+
 type Member<T> = { providerId: string; data: T };
 type Group = { always: boolean } & (
   | { kind: 'quota'; members: Member<QuotaWindow>[] }

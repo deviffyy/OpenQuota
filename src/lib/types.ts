@@ -244,6 +244,7 @@ export interface AppSettings {
   providerNames: Record<string, string>;
   hideAccountNames: boolean;
   combinedAccounts?: string[];
+  combinedLimitOrder?: Record<string, string[]>;
   showTotalSpend: boolean;
   theme: 'system' | 'light' | 'dark';
   density: 'default' | 'compact';

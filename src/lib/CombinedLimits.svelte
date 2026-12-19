@@ -1,6 +1,9 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { combinedLimits, type AccountReading } from './combinedAccounts';
+  import { flip } from 'svelte/animate';
+  import { pointerReorder } from './pointerReorder';
+  import { reorderFlip } from './motion';
+  import { combinedLimits, moveCombinedLimit, type AccountReading } from './combinedAccounts';
   import type { ProviderCatalogIndex } from './metrics';
   import type { AppSettings } from './types';
   import Icon from './Icon.svelte';
@@ -8,6 +11,11 @@
   import ValueMetric from './ValueMetric.svelte';
 
   interface Props {
+    family: string;
+    reducedMotion: boolean;
+    onCustomizationChange: (settings: AppSettings) => void;
+    onReorderStart: () => void;
+    onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     label: string;
     accounts: AccountReading[];
     accountName: (providerId: string) => string;
@@ -22,6 +30,11 @@
   }
 
   let {
+    family,
+    reducedMotion,
+    onCustomizationChange,
+    onReorderStart,
+    onReorderEnd,
     label,
     accounts,
     accountName,
@@ -59,6 +72,28 @@
   const warningId = $props.id();
   let showMore = $state(false);
   const rows = $derived(combinedLimits(accounts, catalog, now));
+  const order = $derived([
+    ...new Set([
+      ...(settings.combinedLimitOrder?.[family] ?? []),
+      ...rows.map((row) => row.data.id),
+    ]),
+  ]);
+  const visible = $derived(
+    rows
+      .filter((row) => row.always || showMore)
+      .sort((a, b) => order.indexOf(a.data.id) - order.indexOf(b.data.id)),
+  );
+  const sources = $derived([...new Set(visible.map((row) => row.data.id))]);
+  const group = $derived(`combined-limits:${family}`);
+
+  function move(source: string, target: string) {
+    const next = moveCombinedLimit(order, sources, source, target);
+    if (next === order) return;
+    onCustomizationChange({
+      ...settings,
+      combinedLimitOrder: { ...settings.combinedLimitOrder, [family]: next },
+    });
+  }
   const hasMore = $derived(rows.some((row) => !row.always));
   const issues = $derived(
     accounts.filter(
@@ -80,57 +115,88 @@
   {#if !rows.length}<div class="combined-empty">
       {refreshing ? 'Refreshing…' : 'No limits available'}
     </div>{/if}
-  {#each rows.filter((row) => row.always || showMore) as row (row.key)}
+  {#each visible as row (row.key)}
+    {@const source = row.data.id}
+    {@const movable = sources.length > 1 && visible.find((item) => item.data.id === source) === row}
     {@const title =
       row.count === accounts.length
         ? row.data.label
         : `${row.data.label} · ${row.count}/${accounts.length}`}
-    {#snippet heading()}
-      <button
-        type="button"
-        class="limit-toggle"
-        aria-label={`${title} by account`}
-        aria-expanded={expanded === row.key}
-        onclick={() => {
-          onToggle();
-          showAccounts = false;
-          expanded = expanded === row.key ? null : row.key;
-        }}
-      >
-        {title}
-        <Icon name={expanded === row.key ? 'chevron-up' : 'chevron-down'} size={10} />
-      </button>
-    {/snippet}
     <div
-      role="group"
-      aria-label={`${title} options`}
-      oncontextmenu={(event) => onMetricMenu(event, row.data.id)}
+      class:metric-context-target={movable}
+      data-reorder-group={movable ? group : undefined}
+      data-reorder-id={movable ? source : undefined}
+      use:pointerReorder={{
+        id: source,
+        group,
+        label: title,
+        disabled: !movable,
+        gripOnly: true,
+        onReorder: (target) => move(source, target),
+        onStart: onReorderStart,
+        onEnd: onReorderEnd,
+      }}
+      animate:flip={reorderFlip(reducedMotion)}
     >
-      {#if row.kind === 'quota'}
-        <QuotaMetric quota={{ ...row.data, label: title }} {heading} combined {...meter} />
-      {:else}
-        <ValueMetric label={title} metric={row.data} {heading} {...display} />
+      {#snippet heading()}
+        <button
+          type="button"
+          class="limit-toggle"
+          aria-label={`${title} by account`}
+          aria-expanded={expanded === row.key}
+          onclick={() => {
+            onToggle();
+            showAccounts = false;
+            expanded = expanded === row.key ? null : row.key;
+          }}
+        >
+          {title}
+          <Icon name={expanded === row.key ? 'chevron-up' : 'chevron-down'} size={10} />
+        </button>
+      {/snippet}
+      {#if movable}
+        <button
+          class="metric-reorder-handle"
+          data-reorder-handle
+          data-reorder-touch-handle
+          type="button"
+          aria-label={`Move combined ${title}`}
+          aria-describedby="reorder-instructions"
+          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+          ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
+        >
       {/if}
-    </div>
-    {#if expanded === row.key}
-      <div class="limit-members" role="group" aria-label={`${title} by account`}>
+      <div
+        role="group"
+        aria-label={`${title} options`}
+        oncontextmenu={(event) => onMetricMenu(event, row.data.id)}
+      >
         {#if row.kind === 'quota'}
-          {#each row.members as member (member.providerId)}
-            {@const name = accountName(member.providerId)}
-            <QuotaMetric quota={{ ...member.data, label: name }} {...meter}>
-              {#snippet heading()}<span class="member" title={name}>{name}</span>{/snippet}
-            </QuotaMetric>
-          {/each}
+          <QuotaMetric quota={{ ...row.data, label: title }} {heading} combined {...meter} />
         {:else}
-          {#each row.members as member (member.providerId)}
-            {@const name = accountName(member.providerId)}
-            <ValueMetric label={name} metric={member.data} {...display}>
-              {#snippet heading()}<span class="member" title={name}>{name}</span>{/snippet}
-            </ValueMetric>
-          {/each}
+          <ValueMetric label={title} metric={row.data} {heading} {...display} />
         {/if}
       </div>
-    {/if}
+      {#if expanded === row.key}
+        <div class="limit-members" role="group" aria-label={`${title} by account`}>
+          {#if row.kind === 'quota'}
+            {#each row.members as member (member.providerId)}
+              {@const name = accountName(member.providerId)}
+              <QuotaMetric quota={{ ...member.data, label: name }} {...meter}>
+                {#snippet heading()}<span class="member" title={name}>{name}</span>{/snippet}
+              </QuotaMetric>
+            {/each}
+          {:else}
+            {#each row.members as member (member.providerId)}
+              {@const name = accountName(member.providerId)}
+              <ValueMetric label={name} metric={member.data} {...display}>
+                {#snippet heading()}<span class="member" title={name}>{name}</span>{/snippet}
+              </ValueMetric>
+            {/each}
+          {/if}
+        </div>
+      {/if}
+    </div>
   {/each}
   <div class="combined-actions">
     <button

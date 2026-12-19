@@ -636,6 +636,11 @@
         {/snippet}
         <CombinedLimits
           {accountIssue}
+          family={id}
+          {onCustomizationChange}
+          {onReorderStart}
+          {onReorderEnd}
+          {reducedMotion}
           {label}
           {accounts}
           accountName={(providerId) =>
