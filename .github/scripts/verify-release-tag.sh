@@ -3,7 +3,7 @@ set -euo pipefail
 
 tag="${1:?Release tag is required}"
 expected_commit="${2:?Validated release commit is required}"
-if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?$ ]]; then
   echo "Invalid release tag: $tag" >&2
   exit 1
 fi

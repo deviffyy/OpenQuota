@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag (for example v0.1.0)
+        description: Existing stable or beta tag (v0.1.0 or v0.1.0-beta.1)
         required: true
         type: string
       verify_only:
@@ -32,6 +32,7 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       release_commit: ${{ steps.trusted_tag.outputs.release_commit }}
+      prerelease: ${{ steps.trusted_tag.outputs.prerelease }}
       windows_signing: ${{ steps.signing_policy.outputs.windows_signing }}
       macos_signing: ${{ steps.signing_policy.outputs.macos_signing }}
     steps:
@@ -45,9 +46,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?$ ]]; then
             echo "Invalid release tag: $RELEASE_TAG" >&2
             exit 1
+          fi
+          if [[ "$RELEASE_TAG" == *-beta.* ]]; then
+            echo 'prerelease=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'prerelease=false' >> "$GITHUB_OUTPUT"
           fi
           git fetch --force --no-tags origin \
             "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}" \
@@ -194,17 +200,17 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
         run: |
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            is_draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
-            test "$is_draft" = true || {
-              echo "Release $RELEASE_TAG already exists and is not a draft." >&2
-              exit 1
-            }
+            gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName |
+              jq -e --arg tag "$RELEASE_TAG" --argjson beta "$PRERELEASE" \
+                '.isDraft == true and .tagName == $tag and .isPrerelease == $beta' >/dev/null
           else
             gh release create "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --draft \
+              --prerelease="$PRERELEASE" \
               --verify-tag \
               --title "OpenQuota ${RELEASE_TAG#v}" \
               --generate-notes
@@ -357,6 +363,7 @@ jobs:
         with:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           releaseDraft: true
+          prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
           uploadUpdaterJson: false
           updaterJsonPreferNsis: true
           uploadUpdaterSignatures: true
@@ -439,6 +446,7 @@ jobs:
       - name: Download and verify release metadata
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
         run: |
           mkdir -p release-check
           release_id="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json databaseId --jq '.databaseId')"
@@ -448,6 +456,8 @@ jobs:
           }
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" \
             > release-check/release.json
+          jq -e --arg tag "$RELEASE_TAG" --argjson beta "$PRERELEASE" \
+            '.draft == true and .tag_name == $tag and .prerelease == $beta' release-check/release.json >/dev/null
           jq -r '.assets[]
             | select(
                 .name | test("(-setup\\.exe|\\.AppImage|\\.deb|\\.dmg|\\.app\\.tar\\.gz)(\\.sig)?$")
@@ -515,15 +525,26 @@ jobs:
       - name: Publish verified release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
         run: |
           bash .github/scripts/verify-release-tag.sh \
             "$RELEASE_TAG" \
             "${{ needs.validate.outputs.release_commit }}"
           release_id="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json databaseId --jq '.databaseId')"
           test -n "$release_id"
+          case "$RELEASE_TAG:$PRERELEASE" in
+            *-beta.*:true) make_latest=false ;;
+            *-beta.*:*) exit 1 ;;
+            *:false) make_latest=true ;;
+            *) exit 1 ;;
+          esac
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" |
+            jq -e --arg tag "$RELEASE_TAG" --argjson beta "$PRERELEASE" \
+              '.draft == true and .tag_name == $tag and .prerelease == $beta' >/dev/null
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
             -F draft=false \
-            -f make_latest=true
+            -F prerelease="$PRERELEASE" \
+            -f make_latest="$make_latest"
 
       - name: Verify public release downloads
         env:

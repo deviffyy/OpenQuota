@@ -262,6 +262,21 @@ requireContracts('release tag verification', releaseTagVerification, [
   'exit 1',
 ]);
 
+const tagPattern = String.raw`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?$`;
+requireContracts('release channels', release, [
+  tagPattern,
+  'prerelease: ${{ steps.trusted_tag.outputs.prerelease }}',
+  '--prerelease="$PRERELEASE"',
+  '.draft == true and .tag_name == $tag and .prerelease == $beta',
+  '*-beta.*:true) make_latest=false',
+  '-F prerelease="$PRERELEASE"',
+  '-f make_latest="$make_latest"',
+]);
+requireContracts('release tag recheck', releaseTagVerification, [tagPattern]);
+if (release.includes('-f make_latest=true')) {
+  throw new Error('Beta releases must never replace the latest stable download.');
+}
+
 requireContracts('Windows package smoke', windows, [
   '*-setup.exe',
   'RUNNER_TEMP is required for the Windows installer smoke test',

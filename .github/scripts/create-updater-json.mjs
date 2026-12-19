@@ -64,6 +64,14 @@ export function createUpdaterMetadata(release, signatures, repository, tag, vers
   if (!repository || !tag || !version) {
     throw new Error('Repository, tag, and version are required.');
   }
+  if (
+    tag !== `v${version}` ||
+    !/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?$/.test(tag) ||
+    (release.tag_name !== undefined && release.tag_name !== tag) ||
+    (release.prerelease !== undefined && release.prerelease !== tag.includes('-beta.'))
+  ) {
+    throw new Error('Release tag, version and channel must match.');
+  }
 
   const assets = release.assets;
   const assetNames = new Set(assets.map((asset) => asset.name));

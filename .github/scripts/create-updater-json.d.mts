@@ -6,6 +6,8 @@ export interface UpdaterMetadata {
 }
 
 export interface GithubReleaseMetadata {
+  tag_name?: string;
+  prerelease?: boolean;
   body?: string;
   created_at?: string;
   assets: Array<{ id: number; name: string }>;

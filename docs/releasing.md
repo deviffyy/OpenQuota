@@ -11,6 +11,22 @@ Credit first-time contributors under `## New Contributors` when applicable, then
 a `Full Changelog` link comparing the previous and current tags. General download,
 verification and installation instructions belong in the README.
 
+## Release channels
+
+Stable releases use a tag like `v1.2.3`. A beta uses `v1.2.3-beta.1` with a positive
+sequence number. Use the same version without the leading `v` in the package, Cargo and
+Tauri manifests. The tag commit must be on `main` for both channels.
+
+Each release has its own signed packages and `latest.json`. Beta builds must be GitHub
+prereleases. The workflow checks the draft's tag and channel before publishing, including
+when resuming a draft. A beta leaves the latest stable release in place. Clients that opt
+into Beta select the newest eligible version in the recent GitHub release list. A stable
+version takes precedence over a beta with the same major, minor and patch numbers.
+
+Check both the stable and beta update paths with an isolated installation before distribution.
+Keep the previous installer and a backup of the app data for rollback. Switching the channel
+back to Stable waits for a newer version and never installs an older build.
+
 ## Default release policy
 
 Leave both native-signing repository variables unset or set them to `false`:
