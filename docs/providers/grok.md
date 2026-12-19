@@ -17,7 +17,9 @@ Weekly row shows **No data**.
 ## Sign-in and local data
 
 Sign in by running `grok login`. OpenQuota reads the authentication data and usage history stored by
-the Grok CLI. `GROK_HOME` is respected when it is set.
+the Grok CLI. If you set `GROK_HOME`, both the login and the usage log come from that folder.
+When launched from the desktop on macOS or Linux, OpenQuota reads login shell settings for
+the next launch. Quit and reopen the app to use the new folder.
 
 Spend history is estimated locally from Grok's usage log and is not uploaded by OpenQuota.
 

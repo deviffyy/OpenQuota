@@ -9,6 +9,7 @@ use crate::{child_process, storage::Storage};
 const IDENTITY_KEYS: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
+    "GROK_HOME",
     "XDG_CONFIG_HOME",
     "USER_TYPE",
     "USE_LOCAL_OAUTH",
@@ -108,16 +109,13 @@ fn capture_login_shell_snapshot() -> Option<HashMap<String, String>> {
         return None;
     }
 
-    parse_environment(&output.stdout, BEGIN, END).map(|environment| {
-        IDENTITY_KEYS
-            .iter()
-            .filter_map(|key| {
-                environment
-                    .get(*key)
-                    .map(|value| ((*key).to_owned(), value.clone()))
-            })
-            .collect()
-    })
+    parse_environment(&output.stdout, BEGIN, END).map(identity_snapshot)
+}
+
+#[cfg(any(unix, test))]
+fn identity_snapshot(mut environment: HashMap<String, String>) -> HashMap<String, String> {
+    environment.retain(|name, _| IDENTITY_KEYS.contains(&name.as_str()));
+    environment
 }
 
 #[cfg(any(unix, test))]
@@ -182,20 +180,20 @@ mod tests {
         let mut source = HashMap::new();
         source.insert("CLAUDE_CONFIG_DIR".to_owned(), "/tmp/claude".to_owned());
         source.insert("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "secret".to_owned());
+        source.insert("GROK_HOME".to_owned(), "/tmp/Grok work".to_owned());
+        source.insert("XAI_API_KEY".to_owned(), "secret".to_owned());
 
-        let filtered = super::IDENTITY_KEYS
-            .iter()
-            .filter_map(|key| {
-                source
-                    .get(*key)
-                    .map(|value| ((*key).to_owned(), value.clone()))
-            })
-            .collect::<HashMap<_, _>>();
+        let filtered = super::identity_snapshot(source);
 
         assert_eq!(
             filtered.get("CLAUDE_CONFIG_DIR").map(String::as_str),
             Some("/tmp/claude")
         );
         assert!(!filtered.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
+        assert_eq!(
+            filtered.get("GROK_HOME").map(String::as_str),
+            Some("/tmp/Grok work")
+        );
+        assert!(!filtered.contains_key("XAI_API_KEY"));
     }
 }

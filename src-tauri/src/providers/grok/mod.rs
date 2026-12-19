@@ -136,7 +136,7 @@ impl GrokProvider {
             pricing,
             GrokClient::new()?,
             &home,
-            std::env::var("GROK_HOME").ok().as_deref(),
+            crate::provider_environment::value("GROK_HOME").as_deref(),
         ))
     }
 
