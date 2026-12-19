@@ -114,11 +114,7 @@ describe('OpenQuota dashboard', () => {
       return Promise.reject(new Error(`unexpected command ${command}`));
     });
   });
-  afterEach(() => {
-    cleanup();
-    // Keyboard reordering announces moves outside the Svelte mount point.
-    document.querySelector('[data-reorder-announcer]')?.remove();
-  });
+  afterEach(cleanup);
 
   it('hides saved names across the dashboard and account details without clearing the name', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
@@ -158,6 +154,46 @@ describe('OpenQuota dashboard', () => {
         }),
       }),
     );
+  });
+
+  it('removes old keyboard announcements when account names are hidden', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const saved = structuredClone(settingsState);
+    saved.settings.providerNames.codex = 'Personal';
+    saved.settings.providers.push({
+      id: 'claude',
+      enabled: true,
+      detected: true,
+      expanded: false,
+      metrics: [],
+    });
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_app_settings') return Promise.resolve(saved);
+      if (cmd === 'save_app_settings')
+        return Promise.resolve({
+          ...saved,
+          settings: args!.settings,
+          settingsRevision: ++saved.settingsRevision,
+        });
+      return fallback(cmd, args);
+    });
+    render(App);
+    await fireEvent.keyDown(await screen.findByLabelText('Move Personal'), {
+      key: 'ArrowDown',
+      altKey: true,
+    });
+    expect(await screen.findByText(/Personal moved to position/)).toHaveRole('status');
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: /Hide Account Names/ }));
+    expect(screen.queryByText(/Personal moved to position/)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await fireEvent.keyDown(await screen.findByLabelText('Move Codex'), {
+      key: 'ArrowUp',
+      altKey: true,
+    });
+    expect(await screen.findByText(/Codex moved to position 1/)).toHaveRole('status');
+    expect(document.body).not.toHaveTextContent('Personal');
   });
 
   it('keeps a disabled account manageable and retains its pins when enabled again', async () => {

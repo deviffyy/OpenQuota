@@ -42,6 +42,11 @@ function hapticSnap(pointerType: string) {
   }
 }
 
+export function clearReorderAnnouncement() {
+  // Detach the previous region so a queued announcement cannot restore a private name.
+  document.querySelector('[data-reorder-announcer]')?.remove();
+}
+
 function reorderAnnouncementRegion() {
   const existing = document.querySelector<HTMLElement>('[data-reorder-announcer]');
   if (existing) return existing;

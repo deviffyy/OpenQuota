@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { clearReorderAnnouncement } from './lib/pointerReorder';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import {
     beginPanelResize,
@@ -153,6 +154,10 @@
     automatic: () => panelHeightMode === 'automatic',
     reducedMotion: () => reducedMotion,
     onError: (message) => (settingsError = message),
+  });
+
+  $effect(() => {
+    if (hideNames) clearReorderAnnouncement();
   });
 
   $effect(() => {
@@ -890,6 +895,7 @@
       .catch(() => (settingsError = 'OpenQuota backend is unavailable.'));
     return () => {
       if (signingIn) cancelSignIn();
+      clearReorderAnnouncement();
       document.removeEventListener('keydown', handleKeydown);
       window.clearInterval(clock);
       windowController.dispose();
