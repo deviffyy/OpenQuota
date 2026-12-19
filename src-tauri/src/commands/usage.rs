@@ -125,25 +125,34 @@ pub async fn refresh_usage(
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
     notifications: State<'_, Arc<NotificationEvaluator>>,
+    family: Option<String>,
 ) -> Result<UsageViewState, ()> {
     let progress_app = app.clone();
     let progress_settings = settings.inner().clone();
     let observed_account_revision = Arc::new(AtomicU64::new(settings.account_revision()));
     let progress_account_revision = observed_account_revision.clone();
-    let state = service
-        .refresh_all_with_progress(
-            &settings.enabled_provider_ids(),
-            crate::service::RefreshReason::Manual,
-            move |state| {
-                emit_settings_if_account_changed(
-                    &progress_app,
-                    &progress_settings,
-                    &progress_account_revision,
-                );
-                let _ = progress_app.emit("usage-state", state);
-            },
-        )
-        .await;
+    let progress = move |state: &UsageViewState| {
+        emit_settings_if_account_changed(
+            &progress_app,
+            &progress_settings,
+            &progress_account_revision,
+        );
+        let _ = progress_app.emit("usage-state", state);
+    };
+    let state = if let Some(family) = family {
+        service
+            .refresh_account_group(&family, progress)
+            .await
+            .ok_or(())?
+    } else {
+        service
+            .refresh_all_with_progress(
+                &settings.enabled_provider_ids(),
+                crate::service::RefreshReason::Manual,
+                progress,
+            )
+            .await
+    };
     emit_settings_if_account_changed(&app, &settings, &observed_account_revision);
     let _ = app.emit("usage-state", &state);
     finish_refresh(&app, &state, &settings, &notifications);

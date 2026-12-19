@@ -41,6 +41,8 @@
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     onCustomize: () => void;
     onAccounts: () => void;
+    onRefreshGroup: (id: string) => void;
+    anyRefreshing: boolean;
     onOpenProviderCustomize: (providerId: string) => void;
     onRenameProvider: (providerId: string) => void;
     onShare: (providerId: string) => void;
@@ -68,6 +70,8 @@
     onReorderEnd,
     onCustomize,
     onAccounts,
+    onRefreshGroup,
+    anyRefreshing,
     onOpenProviderCustomize,
     onRenameProvider,
     onShare,
@@ -298,7 +302,7 @@
       id,
       groupTrigger: trigger,
       x: Math.max(6, rect.right - 190),
-      y: rect.bottom + 90 > window.innerHeight ? Math.max(6, rect.top - 80) : rect.bottom + 4,
+      y: rect.bottom + 112 > window.innerHeight ? Math.max(6, rect.top - 108) : rect.bottom + 4,
     };
     queueMicrotask(() => focusContextMenu(true));
   }
@@ -832,6 +836,14 @@
       onkeydown={handleContextMenuKey}
     >
       {#if providerMenu.groupTrigger}
+        <button
+          type="button"
+          role="menuitem"
+          disabled={anyRefreshing}
+          onclick={() => onRefreshGroup(menuProvider.id)}
+        >
+          <Icon name="refresh" size={15} />Refresh {catalog.displayName(menuProvider.id)} accounts
+        </button>
         <button type="button" role="menuitem" onclick={onAccounts}>
           <Icon name="accounts" size={15} />Manage accounts…
         </button>

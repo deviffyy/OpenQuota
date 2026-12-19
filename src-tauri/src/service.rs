@@ -294,6 +294,10 @@ impl ProviderService {
     // Local logs can predate a login. Read each connected family once per batch
     // and keep this data out of account snapshots, tray pins and notifications.
     pub(crate) async fn refresh_shared_usage(&self) {
+        self.refresh_shared_usage_for(None).await;
+    }
+
+    async fn refresh_shared_usage_for(&self, selected: Option<&[String]>) {
         let catalog = self.registry.snapshot();
         for family in catalog
             .catalog()
@@ -301,6 +305,9 @@ impl ProviderService {
             .iter()
             .filter(|id| !catalog.catalog().key_profile_ids.contains(id))
             .map(|id| provider_family(id))
+            .filter(|family| {
+                selected.is_none_or(|ids| ids.iter().any(|id| provider_family(id) == *family))
+            })
             .collect::<BTreeSet<_>>()
         {
             self.refresh_family_history(family).await;
@@ -723,6 +730,22 @@ impl ProviderService {
             .await
     }
 
+    pub(crate) async fn refresh_account_group(
+        self: &Arc<Self>,
+        family: &str,
+        on_progress: impl FnMut(&UsageViewState) + Send,
+    ) -> Option<UsageViewState> {
+        let mut enabled = self.settings.as_ref()?.enabled_provider_ids();
+        enabled.retain(|id| provider_family(id) == family);
+        if enabled.is_empty() {
+            return None;
+        }
+        Some(
+            self.refresh_enabled_with_progress(&enabled, RefreshReason::Manual, on_progress)
+                .await,
+        )
+    }
+
     pub async fn refresh_enabled_with_progress<F>(
         self: &Arc<Self>,
         provider_ids: &[String],
@@ -776,7 +799,8 @@ impl ProviderService {
             on_progress(&current);
         }
         failed += scheduled.saturating_sub(completed);
-        self.refresh_shared_usage().await;
+        self.refresh_shared_usage_for((reason == RefreshReason::Manual).then_some(provider_ids))
+            .await;
         crate::app_info!(
             "refresh",
             "batch end ({}ms, {succeeded} ok / {failed} failed)",
@@ -1948,6 +1972,52 @@ mod tests {
         let mut unknown_status = snapshot;
         unknown_status.status_metrics[0].id = "unknown".into();
         assert!(validate_snapshot(&registry, "dynamic", unknown_status).is_err());
+    }
+
+    #[test]
+    fn group_refresh_only_visits_enabled_siblings_and_keeps_the_full_refresh_clock() {
+        let directory = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&directory.path().join("db")).unwrap());
+        let ids = ["codex", "codex@aaaaaaaa", "codex@bbbbbbbb", "claude"];
+        let providers = ids
+            .into_iter()
+            .map(|id| {
+                Arc::new(SlowProvider {
+                    id,
+                    calls: Default::default(),
+                    active: Default::default(),
+                    maximum: Default::default(),
+                    delay: Duration::ZERO,
+                }) as Arc<dyn UsageProvider>
+            })
+            .collect();
+        let registry = Arc::new(ProviderRegistry::new(providers).unwrap());
+        let (settings, _) =
+            SettingsService::new_deferred(storage.clone(), registry.clone()).unwrap();
+        let mut layout = settings.get();
+        for p in &mut layout.providers {
+            p.enabled = p.id != ids[2];
+        }
+        settings.update(layout).unwrap();
+        let service = Arc::new(ProviderService::new_with_settings(
+            registry,
+            storage,
+            Arc::new(settings),
+        ));
+        let mut reports = 0;
+        let result = tauri::async_runtime::block_on(
+            service.refresh_account_group("codex", |_| reports += 1),
+        )
+        .unwrap();
+        assert_eq!(reports, 2);
+        assert!(result.last_full_refresh_at.is_none());
+        for (index, id) in ids.iter().enumerate() {
+            assert_eq!(result.providers[*id].snapshot.is_some(), index < 2, "{id}");
+        }
+        assert!(tauri::async_runtime::block_on(
+            service.refresh_account_group(ids[1], |_| unreachable!())
+        )
+        .is_none());
     }
 
     #[test]

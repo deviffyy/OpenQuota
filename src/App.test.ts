@@ -236,7 +236,7 @@ describe('OpenQuota dashboard', () => {
     work.snapshot!.quotas = [{ ...work.snapshot!.quotas[0], usedPercent: 99.7 }];
     mockInvoke(
       (cmd, args) => {
-        if (cmd === 'get_usage_state')
+        if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
           return Promise.resolve({ providers: { codex: personal, [id]: work } });
         if (cmd === 'get_app_settings') return Promise.resolve(saved);
         if (cmd === 'save_app_settings')
@@ -302,6 +302,9 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
     const options = screen.getByRole('button', { name: 'Codex account options' });
     await fireEvent.click(options);
+    const refresh = screen.getByRole('menuitem', { name: 'Refresh Codex accounts' });
+    expect(refresh).toHaveFocus();
+    await fireEvent.keyDown(refresh, { key: 'ArrowDown' });
     const manage = screen.getByRole('menuitem', { name: 'Manage accounts…' });
     expect(manage).toHaveFocus();
     await fireEvent.keyDown(manage, { key: 'ArrowDown' });
@@ -310,6 +313,10 @@ describe('OpenQuota dashboard', () => {
     expect(toggle).toHaveFocus();
     await fireEvent.keyDown(toggle, { key: 'Escape' });
     expect(options).toHaveFocus();
+    await fireEvent.click(options);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Refresh Codex accounts' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('refresh_usage', { family: 'codex' });
+    expect(mocks.invoke).not.toHaveBeenCalledWith('refresh_provider_usage', expect.anything());
     await fireEvent.contextMenu(options);
     await fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Combine Codex accounts' }));
     await waitFor(() =>

@@ -91,8 +91,10 @@ export function removeCodexProfile(providerId: string) {
   return invoke<BootstrapState>('remove_codex_profile', { providerId });
 }
 
-export function refreshUsage() {
-  return invoke<UsageViewState>('refresh_usage');
+export function refreshUsage(family?: string) {
+  return family
+    ? invoke<UsageViewState>('refresh_usage', { family })
+    : invoke<UsageViewState>('refresh_usage');
 }
 
 export function refreshProviderUsage(providerId: string) {

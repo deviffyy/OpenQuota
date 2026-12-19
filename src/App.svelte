@@ -373,26 +373,33 @@
     customizationHistory = customizationHistory.slice(0, -1);
     saveSettings(restoreCustomization(current.settings, previous));
   }
-  async function refresh() {
+  async function refresh(family?: string) {
     if (anyRefreshing) return;
+    const selected = family
+      ? new Set(
+          settingsState?.settings.providers
+            .filter((p) => p.enabled && catalog.groupId(p.id) === family)
+            .map((p) => p.id),
+        )
+      : null;
     viewState = {
       ...viewState,
       providers: Object.fromEntries(
         Object.entries(viewState.providers).map(([id, state]) => [
           id,
-          { ...state, refreshing: true },
+          !selected || selected.has(id) ? { ...state, refreshing: true } : state,
         ]),
       ),
     };
     try {
-      viewState = await refreshUsage();
+      viewState = await refreshUsage(family);
     } catch {
       viewState = {
         ...viewState,
         providers: Object.fromEntries(
           Object.entries(viewState.providers).map(([id, state]) => [
             id,
-            { ...state, refreshing: false },
+            !selected || selected.has(id) ? { ...state, refreshing: false } : state,
           ]),
         ),
       };
@@ -985,6 +992,8 @@
                 onReorderEnd={endCustomizationGesture}
                 onCustomize={() => navigate('customize')}
                 onAccounts={() => navigate('accounts')}
+                onRefreshGroup={refresh}
+                {anyRefreshing}
                 onOpenProviderCustomize={(id) => void openProviderCustomization(id, true)}
                 onRenameProvider={openRenameProvider}
                 onShare={shareProvider}
@@ -1090,7 +1099,7 @@
         <button
           class="identity"
           type="button"
-          onclick={refresh}
+          onclick={() => void refresh()}
           disabled={anyRefreshing}
           aria-label="Refresh all provider usage"
         >
