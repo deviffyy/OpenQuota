@@ -747,9 +747,10 @@ mod tests {
         );
         let client = OpenCodeClient::for_test(&url, std::time::Duration::from_secs(3));
         assert!(client.quotas("second", &workspace.limits).is_ok());
-        assert!(workspace.limits.check(&workspace.identity).is_err());
+        let bucket = workspace.limits.key_bucket(key, "go");
+        assert!(workspace.limits.check(&bucket).is_err());
         let replaced = Workspace::new(workspace.id.clone(), fingerprint("replacement"));
-        assert!(replaced.limits.check(&replaced.identity).is_ok());
+        assert!(replaced.limits.check(&bucket).is_ok());
     }
 
     #[test]

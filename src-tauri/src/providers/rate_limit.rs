@@ -1,6 +1,8 @@
 use std::{collections::HashMap, sync::Mutex};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Duration, Local, Utc};
+use ring::{hmac, rand::SystemRandom};
 
 pub(super) fn parse_retry_after(value: &str, now: DateTime<Utc>) -> Option<u64> {
     let value = value.trim();
@@ -18,10 +20,31 @@ pub(crate) struct RateLimited(DateTime<Utc>);
 
 // Each runtime owns its waits. An automatic provider may see several logins,
 // while replacing a connection creates a fresh runtime and retires its waits.
-#[derive(Default)]
-pub(super) struct RateLimits(Mutex<HashMap<String, (RateLimited, u32)>>);
+pub(super) struct RateLimits {
+    waits: Mutex<HashMap<String, (RateLimited, u32)>>,
+    secret: Option<hmac::Key>,
+}
+
+impl Default for RateLimits {
+    fn default() -> Self {
+        Self {
+            waits: Mutex::default(),
+            secret: hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new()).ok(),
+        }
+    }
+}
 
 impl RateLimits {
+    // Waits never leave this runtime. If the OS can't supply randomness,
+    // honor the server's delay for the endpoint without retaining the key.
+    pub fn key_bucket(&self, key: &str, endpoint: &str) -> String {
+        let Some(secret) = &self.secret else {
+            return endpoint.to_owned();
+        };
+        let tag = hmac::sign(secret, key.as_bytes());
+        format!("{endpoint}:{}", URL_SAFE_NO_PAD.encode(tag.as_ref()))
+    }
+
     /// Some APIs serve credits and key usage separately. A throttled endpoint
     /// must not suppress the other reading or a different key's request.
     pub fn send_for_key<E: From<RateLimited>>(
@@ -30,7 +53,7 @@ impl RateLimits {
         endpoint: &str,
         send: impl FnOnce() -> Result<reqwest::blocking::Response, E>,
     ) -> Result<reqwest::blocking::Response, E> {
-        let identity = format!("{endpoint}:{}", crate::hashing::sha256_hex(key.as_bytes()));
+        let identity = self.key_bucket(key, endpoint);
         self.check(&identity)?;
         let response = send()?;
         if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -47,7 +70,7 @@ impl RateLimits {
     }
 
     pub fn check(&self, identity: &str) -> Result<(), RateLimited> {
-        let limits = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let limits = self.waits.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&(limit, _)) = limits.get(identity) {
             if Utc::now() < limit.0 {
                 return Err(limit);
@@ -58,7 +81,7 @@ impl RateLimits {
 
     pub fn record(&self, identity: &str, retry_after: Option<&str>) -> RateLimited {
         let now = Utc::now();
-        let mut limits = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut limits = self.waits.lock().unwrap_or_else(|e| e.into_inner());
         let failures = limits.get(identity).map_or(0, |(_, count)| *count);
         let until = retry_after
             .and_then(|value| parse_retry_after(value, now))
@@ -72,7 +95,7 @@ impl RateLimits {
     }
 
     pub fn clear(&self, identity: &str) {
-        self.0
+        self.waits
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(identity);
@@ -82,6 +105,19 @@ impl RateLimits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_keys_are_private_to_a_runtime_and_endpoint() {
+        let limits = RateLimits::default();
+        let key = "test-only-access-key";
+        let quota = limits.key_bucket(key, "quota");
+        assert!(!quota.contains(key));
+        assert_ne!(quota, RateLimits::default().key_bucket(key, "quota"));
+        limits.record(&quota, Some("300"));
+        assert!(limits.check(&limits.key_bucket(key, "quota")).is_err());
+        assert!(limits.check(&limits.key_bucket("other", "quota")).is_ok());
+        assert!(limits.check(&limits.key_bucket(key, "credits")).is_ok());
+    }
 
     #[test]
     fn key_requests_honor_retry_after_before_reading_the_response_body() {

@@ -48,7 +48,7 @@ impl OpenCodeClient {
         key: &str,
         limits: &RateLimits,
     ) -> Result<Vec<QuotaWindow>, OpenCodeError> {
-        let identity = super::workspaces::fingerprint(key);
+        let identity = limits.key_bucket(key, "go");
         self.scoped_quotas(key, None, &identity, limits)
     }
 

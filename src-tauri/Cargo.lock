@@ -2867,6 +2867,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rfd",
+ "ring",
  "roxmltree",
  "rusqlite",
  "secret-service",
