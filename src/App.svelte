@@ -551,18 +551,29 @@
   async function shareProvider(providerId: string) {
     const current = settingsState;
     if (!current) return;
+    const provider = viewState.providers[providerId]?.snapshot;
+    const layout = shareableProviders.find((item) => item.id === providerId);
+    if (!provider || !layout) return;
     const card = document.querySelector<HTMLElement>(
       `[data-provider-id="${providerId}"] .provider-card`,
     );
-    if (!card) return;
-    const provider = viewState.providers[providerId]?.snapshot;
-    const layout = current.settings.providers.find((item) => item.id === providerId);
-    if (!provider || !layout) return;
-    // Keep the sign-in email out of both the image and the text fallback.
-    const shareName = catalog.displayName(providerId, current.settings.providerNames);
-    const snapshot = [shareName, provider.plan, card.innerText.trim()].filter(Boolean).join('\n');
     try {
       const rows = buildProviderShareRows(catalog, provider, layout, current.settings, now);
+      // Collapsed groups have no individual card in the DOM. Never export the group total.
+      const text =
+        card?.innerText?.trim() ??
+        rows
+          .map((row) => {
+            if (row.kind === 'text') return `${row.label} ${row.value}`;
+            if (row.kind === 'quota')
+              return [row.label, row.reading, row.trailing, row.paceLabel]
+                .filter(Boolean)
+                .join(' ');
+            return row.label;
+          })
+          .join('\n');
+      const shareName = catalog.displayName(providerId, current.settings.providerNames);
+      const snapshot = [shareName, provider.plan, text].filter(Boolean).join('\n');
       const canvas = renderProviderShareCard(catalog, {
         providerId,
         providerNames: current.settings.providerNames,

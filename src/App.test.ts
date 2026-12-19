@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
+import * as shareCard from './lib/shareCard';
 import type { PanelHeightMode } from './lib/backend';
 import type {
   AppSettings,
@@ -656,6 +657,55 @@ describe('OpenQuota dashboard', () => {
     update({ payload: { providers: { codex: { ...codexState, source: 'cache' } } } });
     await waitFor(() => expect(screen.queryByText('Profile activity')).not.toBeInTheDocument());
   });
+
+  it.each([false, true])(
+    'copies only the selected account in a collapsed group (privacy %s)',
+    async (hidden) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const { saved, catalog, active } = combinedCodexAccounts();
+      saved.settings.hideAccountNames = hidden;
+      catalog.accountAliases = { [active]: 'Codex Account 2' };
+      const name = hidden ? 'Codex Account 2' : 'Work';
+      saved.settings.providerNames[active] = 'Work';
+      const work = structuredClone(codexState);
+      work.accountLabel = 'private@example.invalid';
+      work.snapshot!.providerId = active;
+      work.snapshot!.plan = 'Business';
+      work.snapshot!.quotas[0].usedPercent = 12;
+      mockInvoke((cmd, args) => {
+        if (cmd === 'get_app_settings') return Promise.resolve(saved);
+        if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+          return Promise.resolve({ providers: { codex: codexState, [active]: work } });
+        return fallback(cmd, args);
+      }, catalog);
+      const writeText = vi.fn();
+      const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      const draw = vi.spyOn(shareCard, 'renderProviderShareCard').mockReturnValue({
+        toBlob: (done: BlobCallback) => done(new Blob()),
+      } as HTMLCanvasElement);
+      try {
+        render(App);
+        await screen.findByRole('region', { name: 'Combined Codex limits' });
+        expect(document.querySelector('[data-provider-id]')).toBeNull();
+        await fireEvent.click(screen.getByLabelText('Open options'));
+        await fireEvent.click(screen.getByText('Share Screenshot').closest('summary')!);
+        await fireEvent.click(await screen.findByRole('button', { name }));
+        expect(draw).toHaveBeenCalledTimes(1);
+        expect(draw.mock.calls[0][1]).toMatchObject({ providerId: active, plan: 'Business' });
+        await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+        const text = writeText.mock.calls[0][0];
+        expect(text).toContain(name);
+        if (hidden) expect(text).not.toContain('Work');
+        expect(text).toContain('88% left');
+        expect(text).not.toMatch(/private@|Plus|68% left|78% left/);
+      } finally {
+        draw.mockRestore();
+        if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+        else Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    },
+  );
 
   it('omits the covered CLI card from the share menu', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
