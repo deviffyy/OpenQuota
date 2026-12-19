@@ -91,6 +91,8 @@ available in API-key-only sessions.
 - **Pacing alerts.** See whether your current usage is likely to last until the next reset.
 - **Custom layouts.** Reorder providers and metrics, hide rows, and choose what stays visible.
 - **Desktop integration.** Launch at login, use a global shortcut, and follow the system theme.
+- **Language.** Choose English, Turkish or Simplified Chinese in **Settings → General → Language**
+  for navigation and settings. English is the default. Account names and provider data stay unchanged.
 - **Fast refresh.** Cached values appear immediately and providers refresh automatically in the
   background. Antigravity refreshes on demand.
 

@@ -1512,6 +1512,9 @@ describe('OpenQuota dashboard', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       "Couldn't copy the log path to the clipboard.",
     );
+    await fireEvent.click(screen.getByRole('combobox', { name: 'Language' }));
+    await fireEvent.click(screen.getByRole('option', { name: 'Türkçe' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Günlük yolu panoya kopyalanamadı.');
   });
 
   it('shows the detected Linux fallback mode in Settings', async () => {

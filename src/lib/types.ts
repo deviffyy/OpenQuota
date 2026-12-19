@@ -255,6 +255,7 @@ export interface AppSettings {
   alwaysShowPacing: boolean;
   launchAtLogin: boolean;
   autoCheckUpdates: boolean;
+  language?: Language;
   updateChannel?: UpdateChannel;
   dismissedUpdateVersion: string | null;
   lastUpdateCheckAt: string | null;
@@ -266,6 +267,7 @@ export interface AppSettings {
   detectionNoticeDismissed: boolean;
 }
 
+export type Language = 'en' | 'tr' | 'zh-CN';
 export type UpdateChannel = 'stable' | 'beta';
 
 export interface UpdateStatus {

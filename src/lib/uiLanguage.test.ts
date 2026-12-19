@@ -73,9 +73,9 @@ describe('native UI language contract', () => {
     ]) {
       expect(settings).toContain(label);
     }
-    expect(settings).toContain("{ value: 'system', label: 'Auto' }");
-    expect(settings).toContain("{ value: 'twelveHour', label: '12-hour' }");
-    expect(settings).toContain("{ value: 'twentyFourHour', label: '24-hour' }");
+    expect(settings).toContain("{ value: 'system', label: t('Auto') }");
+    expect(settings).toContain("{ value: 'twelveHour', label: t('12-hour') }");
+    expect(settings).toContain("{ value: 'twentyFourHour', label: t('24-hour') }");
     expect(settings).not.toContain('<h2>Startup</h2>');
     expect(settings).not.toContain('Automatic Checks');
     expect(settings).not.toContain('Combined cost and token summary.');

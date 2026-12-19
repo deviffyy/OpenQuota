@@ -1,5 +1,6 @@
 import { checkForApplicationUpdates, installApplicationUpdate, openUpdatePage } from './backend';
 import { SvelteDate } from 'svelte/reactivity';
+import { english, type Translate } from './i18n';
 import type { UpdateChannel, UpdateFailure, UpdateProgress, UpdateStatus } from './types';
 
 const USAGE_REFRESH_INTERVAL_MS = 5 * 60_000;
@@ -79,18 +80,18 @@ export class UpdateController {
   }
 }
 
-export function nextUpdateLabel(value: string | undefined, now: number) {
-  if (!value) return 'Waiting for first update';
+export function nextUpdateLabel(value: string | undefined, now: number, t: Translate = english) {
+  if (!value) return t('Waiting for first update');
   const timestamp = Date.parse(value);
-  if (Number.isNaN(timestamp)) return 'Next update unavailable';
+  if (Number.isNaN(timestamp)) return t('Next update unavailable');
   const remaining = Math.min(
     USAGE_REFRESH_INTERVAL_MS,
     Math.max(0, timestamp + USAGE_REFRESH_INTERVAL_MS - now),
   );
   const seconds = Math.ceil(remaining / 1000);
   return seconds >= 60
-    ? `Next update in ${Math.ceil(seconds / 60)}m`
-    : `Next update in ${seconds}s`;
+    ? t('Next update in {count}m', { count: Math.ceil(seconds / 60) })
+    : t('Next update in {count}s', { count: seconds });
 }
 
 export function updateFailure(error: unknown, fallback: string): UpdateFailure {

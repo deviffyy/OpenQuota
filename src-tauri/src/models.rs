@@ -744,6 +744,23 @@ pub struct NotificationPreferences {
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Language {
+    #[serde(rename = "tr")]
+    Turkish,
+    #[serde(rename = "zh-CN")]
+    SimplifiedChinese,
+    #[default]
+    #[serde(rename = "en", other)]
+    English,
+}
+
+impl Language {
+    fn is_english(&self) -> bool {
+        *self == Self::English
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum UpdateChannel {
     Beta,
@@ -780,6 +797,8 @@ pub struct AppSettings {
     pub always_show_pacing: bool,
     pub launch_at_login: bool,
     pub auto_check_updates: bool,
+    #[serde(skip_serializing_if = "Language::is_english")]
+    pub language: Language,
     #[serde(skip_serializing_if = "UpdateChannel::is_stable")]
     pub update_channel: UpdateChannel,
     pub dismissed_update_version: Option<String>,
@@ -813,6 +832,7 @@ impl Default for AppSettings {
             always_show_pacing: false,
             launch_at_login: false,
             auto_check_updates: true,
+            language: Language::English,
             update_channel: UpdateChannel::Stable,
             dismissed_update_version: None,
             last_update_check_at: None,
@@ -864,6 +884,25 @@ mod tests {
         ProviderErrorKind, ProviderLink, ProviderSnapshot, ProviderViewState, UsagePeriod,
         WindowMode,
     };
+
+    #[test]
+    fn language_preferences_round_trip_and_keep_older_settings_in_english() {
+        for language in ["tr", "zh-CN"] {
+            let settings: AppSettings =
+                serde_json::from_value(serde_json::json!({"language": language})).unwrap();
+            assert_eq!(
+                serde_json::to_value(settings).unwrap()["language"],
+                language
+            );
+        }
+        for data in ["{}", r#"{"language":"en"}"#, r#"{"language":"unknown"}"#] {
+            let settings: AppSettings = serde_json::from_str(data).unwrap();
+            assert!(serde_json::to_value(settings)
+                .unwrap()
+                .get("language")
+                .is_none());
+        }
+    }
 
     #[test]
     fn older_settings_default_new_update_state_fields() {

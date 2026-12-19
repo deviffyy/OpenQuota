@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
+  import { useTranslations } from './i18n';
 
   interface Props {
     title: string;
@@ -12,6 +13,7 @@
   }
 
   let { title, message, confirmLabel, pending = false, onConfirm, onCancel }: Props = $props();
+  const t = useTranslations();
   let sheet = $state<HTMLElement>();
   let cancelButton = $state<HTMLButtonElement>();
 
@@ -66,13 +68,13 @@
     </div>
     <div class="confirmation-sheet__actions">
       <button bind:this={cancelButton} type="button" disabled={pending} onclick={onCancel}
-        >Cancel</button
+        >{t('Cancel')}</button
       >
       <button
         class="confirmation-sheet__confirm"
         type="button"
         disabled={pending}
-        onclick={onConfirm}>{pending ? 'Resetting…' : confirmLabel}</button
+        onclick={onConfirm}>{pending ? t('Resetting…') : confirmLabel}</button
       >
     </div>
   </div>

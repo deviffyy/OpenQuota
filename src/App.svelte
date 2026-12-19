@@ -45,6 +45,7 @@
   import ConfirmationSheet from './lib/ConfirmationSheet.svelte';
   import { restoreCustomization } from './lib/customizationHistory';
   import Dashboard from './lib/Dashboard.svelte';
+  import { provideTranslations } from './lib/i18n';
   import Icon from './lib/Icon.svelte';
   import { createListenerRegistry } from './lib/listenerRegistry';
   import { ProviderCatalogIndex } from './lib/metrics';
@@ -112,6 +113,7 @@
   const shortcuts = shortcutLabels(platform);
   const settingsController = new SettingsController((message) => (settingsError = message));
   const settingsState = $derived(settingsController.state);
+  const t = provideTranslations(() => settingsState?.settings.language);
   const hideNames = $derived(settingsState?.settings.hideAccountNames ?? false);
   const catalog = $derived(new ProviderCatalogIndex(providerCatalog, hideNames));
   const shareableProviders = $derived(
@@ -152,6 +154,7 @@
 
   $effect(() => {
     const root = document.documentElement;
+    root.lang = settingsState?.settings.language ?? 'en';
     root.toggleAttribute('data-reduced-motion', reducedMotion);
     if (!settingsState) return;
     if (settingsState.settings.theme === 'system') delete root.dataset.theme;
@@ -222,7 +225,7 @@
     navigate(`provider:${providerId}`);
     if (!focusBack) return;
     await tick();
-    document.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Back"]')?.focus();
+    document.querySelector<HTMLButtonElement>('.screen-header .back-button')?.focus();
   }
   function back() {
     if (screen.startsWith('provider:')) navigate(detailOrigin);
@@ -558,8 +561,8 @@
   }
   function topBarTitle() {
     if (screen.startsWith('provider:')) return providerDisplayName(screen.slice(9));
-    if (screen === 'accounts') return 'Accounts';
-    return screen === 'settings' ? 'Settings' : 'Customize';
+    if (screen === 'accounts') return t('Accounts');
+    return screen === 'settings' ? t('Settings') : t('Customize');
   }
   async function openAbout() {
     aboutTrigger = optionsMenuElement?.querySelector<HTMLElement>(':scope > summary') ?? null;
@@ -869,23 +872,23 @@
   class="popover"
   class:popover--floating={floatingWindow}
   class:popover--macos={floatingWindow && platform === 'macos'}
-  aria-label="OpenQuota usage dashboard"
+  aria-label={t('OpenQuota usage dashboard')}
   oncontextmenu={(event) => event.preventDefault()}
 >
   <p id="reorder-instructions" class="sr-only">
-    Drag to reorder. With a keyboard, use Alt plus Up Arrow or Alt plus Down Arrow.
+    {t('Drag to reorder. With a keyboard, use Alt plus Up Arrow or Alt plus Down Arrow.')}
   </p>
   {#if renderedResizeEdge === 'top'}
     <div
       class="panel-resize-dragger panel-resize-dragger--top"
       role="separator"
-      aria-label="Resize panel height"
+      aria-label={t('Resize panel height')}
       aria-orientation="horizontal"
       onpointerdown={handlePanelResizePointerDown}
     ></div>
   {/if}
   {#if floatingWindow}
-    <header class="floating-chrome" aria-label="OpenQuota window controls">
+    <header class="floating-chrome" aria-label={t('OpenQuota window controls')}>
       <div class="floating-chrome__drag">
         <OpenQuotaMark size={14} />
         <span>OpenQuota</span>
@@ -893,7 +896,7 @@
       <button
         class="floating-chrome__close"
         type="button"
-        aria-label={settingsState?.trayAvailable ? 'Hide OpenQuota' : 'Close OpenQuota'}
+        aria-label={settingsState?.trayAvailable ? t('Hide OpenQuota') : t('Close OpenQuota')}
         onclick={closeMainWindow}
       >
         <Icon name="close" size={12} strokeWidth={2.1} />
@@ -903,7 +906,13 @@
   {#if settingsState}
     {#if screen !== 'dashboard'}
       <header class="screen-header app-top-bar">
-        <button type="button" onclick={back} aria-label="Back" data-tooltip="Back">
+        <button
+          type="button"
+          class="back-button"
+          onclick={back}
+          aria-label={t('Back')}
+          data-tooltip={t('Back')}
+        >
           <Icon name="back" size={16} strokeWidth={2.2} />
         </button>
         <h1 title={topBarTitle()}>{topBarTitle()}</h1>
@@ -912,8 +921,8 @@
             class="text-button"
             type="button"
             onclick={requestCustomizationReset}
-            aria-label="Reset all customization"
-            data-tooltip="Reset All Customization"
+            aria-label={t('Reset all customization')}
+            data-tooltip={t('Reset All Customization')}
             ><Icon name="reset" size={15} strokeWidth={2} /></button
           >
         {:else if screen.startsWith('provider:')}
@@ -922,8 +931,8 @@
             type="button"
             disabled={resettingProviderId !== null}
             onclick={() => resetProviderCustomization(screen.slice(9))}
-            aria-label={`Reset ${topBarTitle()}`}
-            data-tooltip={`Reset ${topBarTitle()}`}
+            aria-label={t('Reset {name}', { name: topBarTitle() })}
+            data-tooltip={t('Reset {name}', { name: topBarTitle() })}
             ><Icon name="reset" size={15} strokeWidth={2} /></button
           >
         {:else}
@@ -1076,10 +1085,10 @@
           type="button"
           onclick={refresh}
           disabled={anyRefreshing}
-          aria-label="Refresh all provider usage"
+          aria-label={t('Refresh all provider usage')}
         >
           <span>OpenQuota {appVersion}</span><small
-            >{anyRefreshing ? 'Updating…' : nextUpdateLabel(lastFullRefresh, now)}</small
+            >{anyRefreshing ? t('Updating…') : nextUpdateLabel(lastFullRefresh, now, t)}</small
           >
         </button>
         {#if screen === 'dashboard'}
@@ -1089,17 +1098,17 @@
                 class="window-mode-toggle"
                 class:window-mode-toggle--active={floatingWindow}
                 type="button"
-                aria-label={floatingWindow ? 'Return to Tray Popup' : 'Keep Window Open'}
+                aria-label={floatingWindow ? t('Return to Tray Popup') : t('Keep Window Open')}
                 aria-pressed={floatingWindow}
-                data-tooltip={floatingWindow ? 'Return to Tray Popup' : 'Keep Window Open'}
+                data-tooltip={floatingWindow ? t('Return to Tray Popup') : t('Keep Window Open')}
                 onclick={toggleFloatingWindow}
               >
                 <Icon name={floatingWindow ? 'pin-filled' : 'pin'} size={14} strokeWidth={1.9} />
               </button>
             {/if}
             <details class="options-menu" bind:this={optionsMenuElement}>
-              <summary aria-label="Open options" onkeydown={handleOptionsKey}
-                ><span>Options</span><Icon
+              <summary aria-label={t('Open options')} onkeydown={handleOptionsKey}
+                ><span>{t('Options')}</span><Icon
                   name="chevron-down"
                   size={11}
                   strokeWidth={2.2}
@@ -1108,7 +1117,7 @@
               <div
                 class="options-menu__panel"
                 role="menu"
-                aria-label="Options menu"
+                aria-label={t('Options menu')}
                 tabindex="-1"
                 onkeydown={handleOptionsKey}
                 onclick={(event) => {
@@ -1120,23 +1129,24 @@
                 <button
                   class="menu-item"
                   type="button"
-                  aria-label="Customize"
+                  aria-label={t('Customize')}
                   onclick={() => navigate('customize')}
-                  ><Icon name="sliders" /><span>Customize</span><kbd>↩</kbd></button
+                  ><Icon name="sliders" /><span>{t('Customize')}</span><kbd>↩</kbd></button
                 >
                 <button
                   class="menu-item"
                   type="button"
-                  aria-label="Accounts"
+                  aria-label={t('Accounts')}
                   onclick={() => navigate('accounts')}
-                  ><Icon name="accounts" /><span>Accounts</span></button
+                  ><Icon name="accounts" /><span>{t('Accounts')}</span></button
                 >
                 <button
                   class="menu-item"
                   type="button"
-                  aria-label="Settings"
+                  aria-label={t('Settings')}
                   onclick={() => navigate('settings')}
-                  ><Icon name="gear" /><span>Settings</span><kbd>{shortcuts.settings}</kbd></button
+                  ><Icon name="gear" /><span>{t('Settings')}</span><kbd>{shortcuts.settings}</kbd
+                  ></button
                 >
                 <hr />
                 {#if shareableProviders.length}
@@ -1148,7 +1158,7 @@
                     <summary
                       ><span class="share-menu__direction"
                         ><Icon name="chevron-left" size={12} /></span
-                      ><span>Share Screenshot</span></summary
+                      ><span>{t('Share Screenshot')}</span></summary
                     >
                     <div>
                       {#if shareMenuOpen}
@@ -1165,18 +1175,18 @@
                   </details>
                 {/if}
                 <button class="menu-item" type="button" onclick={() => void checkForUpdates(true)}
-                  ><Icon name="refresh" /><span>Check for Updates…</span></button
+                  ><Icon name="refresh" /><span>{t('Check for Updates…')}</span></button
                 >
                 <hr />
                 <button class="menu-item" type="button" onclick={openAbout}
-                  ><Icon name="about" /><span>About OpenQuota</span></button
+                  ><Icon name="about" /><span>{t('About OpenQuota')}</span></button
                 >
                 <button
                   class="menu-item menu-item--danger"
                   type="button"
-                  aria-label="Quit OpenQuota"
+                  aria-label={t('Quit OpenQuota')}
                   onclick={quitApp}
-                  ><Icon name="power" /><span>Quit OpenQuota</span><kbd>{shortcuts.quit}</kbd
+                  ><Icon name="power" /><span>{t('Quit OpenQuota')}</span><kbd>{shortcuts.quit}</kbd
                   ></button
                 >
               </div>
@@ -1212,9 +1222,11 @@
     {/if}
     {#if resetConfirmationOpen}
       <ConfirmationSheet
-        title="Reset All Customization?"
-        message="This turns installed providers back on and restores every provider's metric visibility and order."
-        confirmLabel="Reset All"
+        title={t('Reset All Customization?')}
+        message={t(
+          "This turns installed providers back on and restores every provider's metric visibility and order.",
+        )}
+        confirmLabel={t('Reset All')}
         pending={resettingCustomization}
         onConfirm={() => void confirmCustomizationReset()}
         onCancel={() => (resetConfirmationOpen = false)}
@@ -1223,9 +1235,11 @@
 
     {#if settingsResetConfirmationOpen}
       <ConfirmationSheet
-        title="Reset All Settings?"
-        message="This restores appearance, notifications, shortcuts, updates, panel sizing, provider names, and layout. Provider sign-ins, API keys, and usage history stay in place. This cannot be undone."
-        confirmLabel="Reset All"
+        title={t('Reset All Settings?')}
+        message={t(
+          'This restores appearance, notifications, shortcuts, updates, panel sizing, provider names, and layout. Provider sign-ins, API keys, and usage history stay in place. This cannot be undone.',
+        )}
+        confirmLabel={t('Reset All')}
         pending={resettingAllSettings}
         onConfirm={() => void confirmAllSettingsReset()}
         onCancel={() => (settingsResetConfirmationOpen = false)}
@@ -1252,20 +1266,20 @@
           role="dialog"
           tabindex="-1"
           aria-modal="true"
-          aria-label="About OpenQuota"
+          aria-label={t('About OpenQuota')}
         >
           <button
             bind:this={aboutCloseButton}
             class="about-card__close"
             type="button"
-            aria-label="Close About"
+            aria-label={t('Close About')}
             onclick={() => void closeAbout()}
             ><Icon name="close" size={11} strokeWidth={2.3} /></button
           >
           <OpenQuotaMark size={44} />
           <h1>OpenQuota</h1>
-          <p>Version {appVersion}</p>
-          <small>Private, local usage monitoring for your AI coding tools.</small>
+          <p>{t('Version {version}', { version: appVersion })}</p>
+          <small>{t('Private, local usage monitoring for your AI coding tools.')}</small>
         </div>
       </div>
     {/if}
@@ -1282,7 +1296,7 @@
     <div
       class="panel-resize-dragger panel-resize-dragger--bottom"
       role="separator"
-      aria-label="Resize panel height"
+      aria-label={t('Resize panel height')}
       aria-orientation="horizontal"
       onpointerdown={handlePanelResizePointerDown}
     ></div>

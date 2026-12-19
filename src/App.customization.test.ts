@@ -70,6 +70,53 @@ describe('OpenQuota customization persistence and reorder', () => {
   });
   afterEach(cleanup);
 
+  it('changes navigation and settings in place and keeps keyboard focus independent of labels', async () => {
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const language = await screen.findByRole('combobox', { name: 'Language' });
+    expect(language).toHaveTextContent('English');
+    await fireEvent.click(language);
+    await fireEvent.click(screen.getByRole('option', { name: 'Türkçe' }));
+    await waitFor(() => expect(document.documentElement.lang).toBe('tr'));
+    expect(screen.getByRole('heading', { name: 'Ayarlar' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Güncelleme kanalı' })).toHaveTextContent(
+      'Kararlı',
+    );
+    expect(screen.getByRole('combobox', { name: 'Dil' })).toHaveFocus();
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        'save_app_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            language: 'tr',
+            providers: settingsState.settings.providers,
+          }),
+        }),
+      ),
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Geri' }));
+    await fireEvent.contextMenu(screen.getByRole('group', { name: 'Codex provider' }), {
+      clientX: 120,
+      clientY: 180,
+    });
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Customize…' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Geri' })).toHaveFocus());
+    await fireEvent.click(screen.getByRole('button', { name: 'Geri' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Geri' }));
+    await fireEvent.click(screen.getByLabelText('Seçenekleri aç'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Ayarlar' }));
+    await fireEvent.click(screen.getByRole('combobox', { name: 'Dil' }));
+    await fireEvent.click(screen.getByRole('option', { name: '简体中文' }));
+    await waitFor(() => expect(document.documentElement.lang).toBe('zh-CN'));
+    expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '语言' })).toHaveTextContent('简体中文');
+    await fireEvent.click(screen.getByRole('combobox', { name: '语言' }));
+    await fireEvent.click(screen.getByRole('option', { name: 'English' }));
+    await waitFor(() => expect(document.documentElement.lang).toBe('en'));
+    expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument();
+  });
+
   it('uses an in-app confirmation sheet before resetting all customization', async () => {
     const browserConfirm = vi.spyOn(window, 'confirm');
     render(App);
