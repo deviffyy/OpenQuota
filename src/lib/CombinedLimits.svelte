@@ -67,7 +67,6 @@
       <ValueMetric
         label={title}
         metric={row.data}
-        allowResetClaim={false}
         {now}
         resetDisplay={settings.resetDisplay}
         timeFormat={settings.timeFormat}

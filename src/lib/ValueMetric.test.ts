@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ValueMetric from './ValueMetric.svelte';
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+const resetTarget = { providerId: 'codex', refreshedAt: '2026-02-20T15:59:00Z', name: 'Personal' };
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 
 describe('ValueMetric', () => {
@@ -59,6 +60,7 @@ describe('ValueMetric', () => {
   it('opens a sorted reset-expiry timeline and distinguishes count-only fallback', async () => {
     const { rerender } = render(ValueMetric, {
       label: 'Rate Limit Resets',
+      resetTarget,
       metric: {
         id: 'rateLimitResets',
         label: 'Rate Limit Resets',
@@ -79,6 +81,7 @@ describe('ValueMetric', () => {
 
     rerender({
       label: 'Rate Limit Resets',
+      resetTarget,
       metric: {
         id: 'rateLimitResets',
         label: 'Rate Limit Resets',
@@ -93,10 +96,9 @@ describe('ValueMetric', () => {
     expect(screen.getByText('Expiry times unavailable')).toBeInTheDocument();
   });
 
-  it('shows expiry times without a reset action for a connected profile', () => {
+  it('shows expiry times without a reset action when there is no eligible target', () => {
     render(ValueMetric, {
       label: 'Rate Limit Resets',
-      allowResetClaim: false,
       metric: {
         id: 'rateLimitResets',
         label: 'Rate Limit Resets',
@@ -114,10 +116,37 @@ describe('ValueMetric', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
+  it.each([
+    { ...resetTarget, name: 'Work' },
+    { ...resetTarget, refreshedAt: '2026-02-20T16:01:00Z' },
+    { ...resetTarget, providerId: 'codex@1234abcd' },
+  ])('discards a pending confirmation when the target changes to %o', async (next) => {
+    const { rerender } = render(ValueMetric, {
+      label: 'Rate Limit Resets',
+      resetTarget,
+      metric: {
+        id: 'rateLimitResets',
+        label: 'Rate Limit Resets',
+        values: [{ number: 1, kind: 'count', label: 'available', estimated: false }],
+        expiriesAt: ['2026-02-20T19:00:00Z'],
+      },
+      now: Date.parse('2026-02-20T16:00:00Z'),
+      resetDisplay: 'countdown',
+      timeFormat: 'twentyFourHour',
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' }));
+    await fireEvent.click(screen.getByRole('button', { name: /Use reset expiring/ }));
+    expect(screen.getByRole('button', { name: 'Use reset' })).toBeVisible();
+    await rerender({ resetTarget: next });
+    expect(screen.queryByRole('button', { name: 'Use reset' })).not.toBeInTheDocument();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
   it('requires confirmation and claims one explicitly selected reset credit', async () => {
     mocks.invoke.mockResolvedValue('success');
     render(ValueMetric, {
       label: 'Rate Limit Resets',
+      resetTarget,
       metric: {
         id: 'rateLimitResets',
         label: 'Rate Limit Resets',
@@ -133,18 +162,20 @@ describe('ValueMetric', () => {
     await fireEvent.click(screen.getByRole('button', { name: /Use reset expiring/ }));
     expect(mocks.invoke).not.toHaveBeenCalled();
     expect(screen.getByRole('group', { name: 'Use this reset?' })).toHaveAccessibleDescription(
-      "Immediately reset your usage limits. This can't be undone.",
+      "Reset usage limits for Personal now. This can't be undone.",
     );
-    expect(
-      screen.getByText("Immediately reset your usage limits. This can't be undone."),
-    ).toBeInTheDocument();
+    expect(screen.getByText('Personal')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus());
     await fireEvent.click(screen.getByRole('button', { name: 'Use reset' }));
 
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith('claim_codex_reset_credit', {
-        expiresAt: '2026-02-20T19:00:00Z',
-        redeemRequestId: expect.any(String),
+        request: {
+          providerId: resetTarget.providerId,
+          refreshedAt: resetTarget.refreshedAt,
+          expiresAt: '2026-02-20T19:00:00Z',
+          redeemRequestId: expect.any(String),
+        },
       }),
     );
     expect(await screen.findByText('Reset applied.')).toBeInTheDocument();
@@ -155,6 +186,7 @@ describe('ValueMetric', () => {
     try {
       render(ValueMetric, {
         label: 'Rate Limit Resets',
+        resetTarget,
         metric: {
           id: 'rateLimitResets',
           label: 'Rate Limit Resets',
@@ -189,6 +221,7 @@ describe('ValueMetric', () => {
     try {
       render(ValueMetric, {
         label: 'Rate Limit Resets',
+        resetTarget,
         metric: {
           id: 'rateLimitResets',
           label: 'Rate Limit Resets',

@@ -255,6 +255,7 @@ describe('OpenQuota dashboard', () => {
       const saved = structuredClone(settingsState);
       const layout = structuredClone(saved.settings.providers.find((p) => p.id === 'codex')!);
       layout.id = id;
+      layout.expanded = true;
       for (const metric of layout.metrics) metric.id = metric.id.replace('codex.', `${id}.`);
       saved.settings.providers.push(layout);
       if (source === 'folder') saved.settings.providerNames[id] = 'Work';
@@ -267,6 +268,7 @@ describe('OpenQuota dashboard', () => {
       let finishLogin!: () => void;
       const login = new Promise<void>((resolve) => (finishLogin = resolve));
       mockInvoke((command, args) => {
+        if (command === 'claim_codex_reset_credit') return Promise.resolve('nothingToReset');
         if (command === (source === 'browser' ? 'sign_in_codex' : 'add_codex_profile'))
           return login.then(() => ({
             settings: saved,
@@ -345,6 +347,22 @@ describe('OpenQuota dashboard', () => {
       expect(
         screen.getByRole('heading', { name: source === 'browser' ? email : label }),
       ).toBeVisible();
+      const resets = screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' });
+      await fireEvent.click(resets);
+      await fireEvent.click(screen.getAllByRole('button', { name: /Use reset expiring/ })[0]);
+      const confirm = screen.getByRole('group', { name: 'Use this reset?' });
+      expect(within(confirm).getByText(source === 'browser' ? email : label)).toBeVisible();
+      expect(mocks.invoke).not.toHaveBeenCalledWith('claim_codex_reset_credit', expect.anything());
+      await fireEvent.click(within(confirm).getByRole('button', { name: 'Use reset' }));
+      expect(mocks.invoke).toHaveBeenCalledWith('claim_codex_reset_credit', {
+        request: {
+          providerId: id,
+          refreshedAt: state.snapshot!.refreshedAt,
+          expiresAt: state.snapshot!.valueMetrics[0].expiriesAt[0],
+          redeemRequestId: expect.any(String),
+        },
+      });
+      await fireEvent.click(resets);
       const spend = within(screen.getByRole('region', { name: 'Total Spend' }));
       expect(spend.getByText('Codex')).toBeVisible();
       expect(spend.queryByText(/Shared history|@example/)).not.toBeInTheDocument();

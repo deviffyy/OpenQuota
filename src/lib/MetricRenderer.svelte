@@ -5,17 +5,18 @@
   import UsageMetric from './UsageMetric.svelte';
   import UsageTrend from './UsageTrend.svelte';
   import ValueMetric from './ValueMetric.svelte';
-  import type { AppSettings, MetricLayout, ProviderSnapshot } from './types';
+  import type { AppSettings, MetricLayout, ProviderSnapshot, ResetTarget } from './types';
 
   interface Props {
     layout: MetricLayout;
     snapshot: ProviderSnapshot;
+    resetTarget?: ResetTarget;
     settings: AppSettings;
     now: number;
     catalog: ProviderCatalogIndex;
     onSettingsChange: (settings: AppSettings) => void;
   }
-  let { layout, snapshot, settings, now, catalog, onSettingsChange }: Props = $props();
+  let { layout, snapshot, resetTarget, settings, now, catalog, onSettingsChange }: Props = $props();
   const definition = $derived(catalog.metric(layout.id));
   const quota = $derived.by(() => {
     const source = definition?.source;
@@ -67,7 +68,7 @@
   />
 {:else if definition?.source.kind === 'quotaOrValue' && valueMetric}
   <ValueMetric
-    allowResetClaim={!catalog.isConnectedProfile(snapshot.providerId)}
+    {resetTarget}
     label={definition.label}
     metric={valueMetric}
     {now}
@@ -97,7 +98,7 @@
   <UsageMetric label={definition.label} {period} />
 {:else if definition?.source.kind === 'value'}
   <ValueMetric
-    allowResetClaim={!catalog.isConnectedProfile(snapshot.providerId)}
+    {resetTarget}
     label={definition.label}
     metric={valueMetric}
     {now}

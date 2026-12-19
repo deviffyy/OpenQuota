@@ -34,6 +34,11 @@ export interface StatusMetric {
   subtitle?: string | null;
 }
 
+export interface ResetTarget {
+  providerId: string;
+  refreshedAt: string;
+  name: string;
+}
 export type ResetClaimOutcome = 'success' | 'nothingToReset' | 'noCredit' | 'failed';
 
 export interface ProviderNotice {
