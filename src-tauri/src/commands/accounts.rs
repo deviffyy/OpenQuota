@@ -7,6 +7,7 @@ use crate::{
     providers::{
         api_key::ApiKeyStore,
         codex::{browser, profiles::CodexProfiles},
+        copilot::{accounts::Profile as CopilotProfile, CopilotProvider},
         is_account_provider_id,
         key_profiles::KeyProfile,
         opencode::{login, workspaces::Workspace},
@@ -17,6 +18,71 @@ use crate::{
     storage::Storage,
     tray_presentation,
 };
+
+#[tauri::command]
+pub async fn add_copilot_account(
+    app: AppHandle,
+    storage: State<'_, Arc<Storage>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    login: String,
+) -> Result<BootstrapState, String> {
+    let db = storage.inner().clone();
+    let (profile, reading) = tauri::async_runtime::spawn_blocking(move || {
+        CopilotProfile::connect(
+            &db,
+            &login,
+            CopilotProvider::new().map_err(|e| e.to_string())?,
+        )
+    })
+    .await
+    .map_err(|_| "Could not verify the GitHub login.")??;
+    let profile = Arc::new(profile);
+    {
+        let _guard = settings.lock_command_mutation().await;
+        service.change_profile(
+            &profile.id,
+            &profile.identity,
+            Some((
+                profile.clone(),
+                ProfileSource::GitHub(&profile.login),
+                reading,
+            )),
+        )?;
+    }
+    // A first connection makes the previously anonymous automatic reading ambiguous.
+    if settings
+        .enabled_provider_ids()
+        .iter()
+        .any(|id| id == "copilot")
+    {
+        service.refresh("copilot", true).await;
+    }
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(get_bootstrap_state(app, service, settings))
+}
+
+#[tauri::command]
+pub async fn remove_copilot_account(
+    app: AppHandle,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: String,
+) -> Result<BootstrapState, String> {
+    if provider_family(&provider_id) != "copilot" || !is_account_provider_id(&provider_id) {
+        return Err("Unknown Copilot account.".into());
+    }
+    {
+        let _guard = settings.lock_command_mutation().await;
+        let identity = settings
+            .active_account_identity(&provider_id)
+            .ok_or("Unknown account.")?;
+        service.change_profile(&provider_id, &identity, None)?;
+    }
+    refresh_covered_default(&service, &settings, "copilot").await;
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(get_bootstrap_state(app, service, settings))
+}
 
 #[tauri::command]
 pub async fn add_opencode_workspace(

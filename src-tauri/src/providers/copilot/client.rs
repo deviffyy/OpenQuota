@@ -79,7 +79,7 @@ impl CopilotClient {
         token: &str,
         timeout: Duration,
     ) -> Result<CopilotResponse, CopilotError> {
-        self.fetch_org_endpoint(&self.orgs_url, token, "organization list", timeout)
+        self.fetch_api_endpoint(&self.orgs_url, token, "organization list", timeout)
     }
 
     pub(super) fn fetch_org_usage(
@@ -102,10 +102,17 @@ impl CopilotClient {
                 .push("usage")
                 .push("summary");
         }
-        self.fetch_org_endpoint(url.as_str(), token, "organization billing", timeout)
+        self.fetch_api_endpoint(url.as_str(), token, "organization billing", timeout)
     }
 
-    fn fetch_org_endpoint(
+    pub(super) fn fetch_user(&self, token: &str) -> Result<CopilotResponse, CopilotError> {
+        let url = Url::parse(&self.api_base_url)
+            .and_then(|url| url.join("user"))
+            .map_err(|_| CopilotError::InvalidResponse)?;
+        self.fetch_api_endpoint(url.as_str(), token, "account", Duration::from_secs(10))
+    }
+
+    fn fetch_api_endpoint(
         &self,
         url: &str,
         token: &str,

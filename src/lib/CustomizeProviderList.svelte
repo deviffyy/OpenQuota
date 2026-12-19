@@ -39,7 +39,7 @@
         (!accounts ||
           ((accounts.includes(id) ||
             catalog.isConnectedProfile(id) ||
-            (detected && catalog.supportsApiKeyConfiguration(id))) &&
+            (detected && (catalog.usesGitHubCli(id) || catalog.supportsApiKeyConfiguration(id)))) &&
             !viewState.providers[id]?.covered)),
     ),
   );

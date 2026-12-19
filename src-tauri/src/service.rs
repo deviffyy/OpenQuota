@@ -305,6 +305,7 @@ impl ProviderService {
             .iter()
             .filter(|id| !catalog.catalog().key_profile_ids.contains(id))
             .map(|id| provider_family(id))
+            .filter(|family| !catalog.uses_github_cli(family))
             .filter(|family| {
                 selected.is_none_or(|ids| ids.iter().any(|id| provider_family(id) == *family))
             })
@@ -374,6 +375,12 @@ impl ProviderService {
         for profile in &catalog.catalog().profile_provider_ids {
             let family = provider_family(profile);
             if let Some(state) = providers.get_mut(family) {
+                // A pre-connection Copilot refresh could still be in flight. Its unscoped
+                // reading must not duplicate or be attributed to a named GitHub account.
+                if catalog.uses_github_cli(family) && state.snapshot_identity.is_none() {
+                    state.snapshot = None;
+                    state.account_label = None;
+                }
                 if let Some(snapshot) = state.snapshot.as_mut() {
                     let history = std::mem::take(&mut snapshot.usage);
                     // Key-only profiles have no local files. The default provider

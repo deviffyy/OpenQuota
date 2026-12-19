@@ -13,6 +13,7 @@ export class ProviderCatalogIndex {
   readonly providers: ProviderDefinition[];
   readonly combinableFamilies: readonly string[];
   readonly activityFamilies: readonly string[];
+  readonly githubCliFamilies: readonly string[];
   readonly #providersById: Map<string, ProviderDefinition>;
   readonly #profileIds: Set<string>;
   readonly #localIds: Set<string>;
@@ -29,6 +30,7 @@ export class ProviderCatalogIndex {
     this.hideAccountNames = hideAccountNames;
     this.combinableFamilies = catalog.combinableFamilies ?? [];
     this.activityFamilies = catalog.activityFamilies ?? [];
+    this.githubCliFamilies = catalog.githubCliFamilies ?? [];
     this.providers = hideAccountNames
       ? catalog.providers.map((provider) => {
           const alias = catalog.accountAliases?.[provider.id];
@@ -69,6 +71,10 @@ export class ProviderCatalogIndex {
 
   isConnectedProfile(id: string) {
     return this.#profileIds.has(id) || this.isLocalProfile(id);
+  }
+
+  usesGitHubCli(id: string) {
+    return this.githubCliFamilies.includes(this.groupId(id));
   }
 
   isLocalProfile(id: string) {
@@ -115,6 +121,7 @@ export class ProviderCatalogIndex {
     // A matching profile can hide the CLI card while its logs still contribute.
     return (
       this.sharedFamilies.has(family) &&
+      this.provider(family)?.metrics.some((metric) => this.isSharedMetric(metric.id)) === true &&
       settings.providers.some(
         (p) =>
           p.enabled &&
@@ -170,6 +177,7 @@ export class ProviderCatalogIndex {
     if (this.isLocalProfile(id)) return 'Claude Code status line';
     if (this.isKeyProfile(id)) return this.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
     if (this.isBrowserProfile(id)) return 'ChatGPT sign-in';
+    if (this.isConnectedProfile(id) && this.usesGitHubCli(id)) return 'GitHub CLI';
     return this.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
   }
 

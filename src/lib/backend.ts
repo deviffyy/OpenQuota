@@ -53,6 +53,14 @@ export function addCodexProfile() {
   return invoke<BootstrapState | null>('add_codex_profile');
 }
 
+export function addCopilotAccount(login: string) {
+  return invoke<BootstrapState>('add_copilot_account', { login });
+}
+
+export function removeCopilotAccount(providerId: string) {
+  return invoke<BootstrapState>('remove_copilot_account', { providerId });
+}
+
 export function claudeStatuslineSettings() {
   return invoke<string>('claude_statusline_settings');
 }

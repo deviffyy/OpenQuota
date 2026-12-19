@@ -680,6 +680,59 @@ describe('OpenQuota dashboard', () => {
     },
   );
 
+  it('connects and removes a named Copilot login without a key or a Codex sign-in', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const initial = structuredClone(providerCatalog);
+    const base = { ...initial.providers[0], id: 'copilot', displayName: 'Copilot', metrics: [] };
+    initial.providers.push(base);
+    initial.githubCliFamilies = ['copilot'];
+    const id = 'copilot@1234abcd';
+    const saved = structuredClone(settingsState);
+    saved.settings.providers.push({
+      id,
+      enabled: true,
+      detected: true,
+      expanded: false,
+      metrics: [],
+    });
+    saved.renamableProviderIds.push(id);
+    const linked = structuredClone(initial);
+    linked.providers.push({ ...base, id, displayName: 'Copilot Account' });
+    linked.profileProviderIds = [id];
+    mockInvoke((command, args) => {
+      if (command === 'add_copilot_account')
+        return Promise.resolve({
+          settings: saved,
+          catalog: linked,
+          usage: { providers: { [id]: { accountLabel: 'tester' } } },
+        });
+      if (command === 'remove_copilot_account')
+        return Promise.resolve({
+          settings: settingsState,
+          catalog: initial,
+          usage: liveState,
+        });
+      return fallback(command, args);
+    }, initial);
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Copilot' }));
+    const login = screen.getByRole('textbox', { name: 'GitHub username' });
+    await fireEvent.input(login, { target: { value: ' tester ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('add_copilot_account', { login: 'tester' });
+    expect(await screen.findByText('GitHub CLI')).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove account…' }));
+    expect(screen.getByText(/GitHub CLI and your editor/)).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith('remove_copilot_account', { providerId: id }),
+    );
+    expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
+  });
+
   it('connects, verifies, replaces and removes an additional key without editing the default', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const initial = structuredClone(providerCatalog);

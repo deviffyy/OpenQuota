@@ -123,6 +123,11 @@ impl ProviderRegistry {
         Ok(Self(RwLock::new(Arc::new(RegistrySnapshot {
             runtimes,
             catalog: ProviderCatalog {
+                github_cli_families: definitions
+                    .iter()
+                    .filter(|d| d.id == "copilot")
+                    .map(|d| d.id.clone())
+                    .collect(),
                 activity_families: definitions
                     .iter()
                     .filter(|d| d.id == "codex")
@@ -213,7 +218,18 @@ impl RegistrySnapshot {
             .and_then(|index| self.catalog.providers.get(*index))
     }
 
+    pub(crate) fn uses_github_cli(&self, family: &str) -> bool {
+        self.catalog
+            .github_cli_families
+            .iter()
+            .any(|id| id == family)
+    }
+
     pub fn cache_identity(&self, id: &str) -> CacheIdentity<'_> {
+        if self.uses_github_cli(id) && super::copilot::accounts::has_profiles(self) {
+            // Only GitHub can identify the current editor or CLI session.
+            return CacheIdentity::Unavailable;
+        }
         self.runtimes
             .get(id)
             .map(|runtime| runtime.cache_identity())

@@ -1,6 +1,13 @@
 <script module lang="ts">
   export type AccountMethod =
-    'browser' | 'device' | 'folder' | 'localProfile' | 'workspace' | 'apiKey' | 'console';
+    | 'browser'
+    | 'device'
+    | 'folder'
+    | 'localProfile'
+    | 'workspace'
+    | 'apiKey'
+    | 'console'
+    | 'github';
 </script>
 
 <script lang="ts">
@@ -32,6 +39,11 @@
     { id: 'codex', name: 'Codex', hint: 'ChatGPT, device code or folder' },
     { id: 'claude', name: 'Claude Code', hint: 'Local status line' },
     { id: 'opencode', name: 'OpenCode Go', hint: 'Console or workspace API key' },
+    ...catalog.githubCliFamilies.map((id) => ({
+      id,
+      name: catalog.displayName(id),
+      hint: 'GitHub CLI',
+    })),
     ...catalog.providers
       .filter((p) => catalog.supportsApiKeyConfiguration(p.id))
       .map((p) => ({ id: p.id, name: p.displayName, hint: 'API key' })),
@@ -85,6 +97,30 @@
       </div>
     {:else if selected.id === 'claude'}
       <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile')} />
+    {:else if catalog.usesGitHubCli(selected.id)}
+      <p>Enter a username already signed in with GitHub CLI. Your active login stays the same.</p>
+      <form
+        onsubmit={(event) => {
+          event.preventDefault();
+          const login = String(new FormData(event.currentTarget).get('login') ?? '').trim();
+          if (login && !pending) onConnect('github', login);
+        }}
+      >
+        <input
+          name="login"
+          placeholder="GitHub username"
+          aria-label="GitHub username"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          maxlength="100"
+          required
+          disabled={pending}
+        />
+        <button class="action primary" type="submit" disabled={pending}
+          >{pending ? 'Checking…' : 'Connect'}</button
+        >
+      </form>
     {:else if selected.id === 'opencode'}
       <p>Choose one workspace per connection.</p>
       <button
@@ -117,6 +153,15 @@
     gap: 9px;
     font-size: 15px;
     margin: 8px 6px 10px;
+  }
+  form input {
+    width: 100%;
+    padding: 9px 12px;
+    border: 1px solid var(--separator);
+    border-radius: 9px;
+    color: var(--text);
+    background: var(--card);
+    margin-bottom: 8px;
   }
   .choice,
   .action {

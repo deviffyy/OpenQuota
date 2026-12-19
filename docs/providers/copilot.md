@@ -23,7 +23,21 @@ authentication. Signing in to Copilot in a supported editor is usually enough. Y
 `gh auth login`.
 
 Organization billing metrics require a GitHub token with access to the relevant organization's
-billing information. These values describe the organization, not an individual seat.
+billing information. These values describe the whole organization.
+
+## Additional accounts
+
+In **Options → Accounts → + → Copilot**, enter a GitHub.com username already signed in
+to GitHub CLI. Use a version that supports [selecting a user](https://cli.github.com/manual/gh_auth_token).
+OpenQuota keeps your active CLI and editor logins in place.
+
+OpenQuota stores the username and GitHub user ID locally. It asks GitHub CLI for that
+user's credentials at refresh time and verifies the account with GitHub. When the editor
+or default CLI login matches a connected account, its quota appears once. Two users in
+the same organization may see the same organization totals.
+
+Removing a connection leaves GitHub CLI signed in. If your username changes, remove the
+connection and add the new username after signing in to GitHub CLI.
 
 ## Troubleshooting
 
