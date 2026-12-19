@@ -10,3 +10,18 @@ between manual refreshes. Launching the app or enabling the provider does not po
 
 OpenQuota checks the official CLI install directory and your PATH on Windows, macOS and Linux.
 If a refresh fails, run the command above to see the CLI's own sign-in or version message.
+
+## Track another account
+
+Use Antigravity CLI 1.6.1 or later. Open **Options → Accounts → + → Antigravity** and choose
+**Sign in with Google**. Finish sign-in in your browser. OpenQuota checks the account's quota
+before saving it. Use **Sign in again** on the card to reconnect the same Google account.
+
+Each linked account uses a separate system keyring entry. The CLI works in a temporary folder
+for each sign-in and refresh. OpenQuota removes that folder when the operation ends. Removing
+a card clears its saved session and leaves the terminal's login in place.
+
+Refreshes are manual for every Antigravity card. When you have linked accounts, OpenQuota
+checks the terminal's login with `agy login --status` when you refresh the default card.
+If it matches a linked account, only the linked card shows its quota. If you switch accounts
+during a refresh, refresh again to read the new account.

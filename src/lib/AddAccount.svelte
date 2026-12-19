@@ -1,5 +1,6 @@
 <script module lang="ts">
   export type AccountMethod =
+    | 'google'
     | 'browser'
     | 'device'
     | 'folder'
@@ -42,6 +43,11 @@
     { id: 'codex', name: 'Codex', hint: 'ChatGPT, device code or folder' },
     { id: 'claude', name: 'Claude Code', hint: 'Local status line' },
     { id: 'opencode', name: 'OpenCode Go', hint: 'Console or workspace API key' },
+    ...catalog.googleSignInFamilies.map((id) => ({
+      id,
+      name: catalog.displayName(id),
+      hint: 'Google sign-in',
+    })),
     ...catalog.profileFolderFamilies.map((id) => ({
       id,
       name: catalog.displayName(id),
@@ -109,6 +115,17 @@
           >Use existing folder <Icon name="chevron-right" size={13} /></button
         >
       </div>
+    {:else if catalog.usesGoogleSignIn(selected.id)}
+      <p>
+        Use Antigravity CLI 1.6.1 or later to sign in separately. Refresh this account manually to
+        check its limits.
+      </p>
+      <button
+        type="button"
+        class="action primary"
+        disabled={pending}
+        onclick={() => onConnect('google')}>Sign in with Google</button
+      >
     {:else if selected.id === 'claude'}
       <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile', 'claude')} />
     {:else if catalog.usesProfileFolder(selected.id)}

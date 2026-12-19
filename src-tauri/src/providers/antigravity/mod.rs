@@ -1,4 +1,6 @@
+pub(crate) mod accounts;
 mod mapper;
+pub(crate) mod session;
 
 use std::{
     env, fs, io,
@@ -147,38 +149,68 @@ impl UsageProvider for AntigravityProvider {
                 "Install Antigravity CLI 1.5.22 or later, then refresh.",
             )
         })?;
-        let mut command = background_command(executable.as_os_str());
-        command
-            .args(["usage", "--json"])
-            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-        let output = output_with_timeout(&mut command, Duration::from_secs(30)).map_err(|_| {
-            ProviderError::new(
-                ProviderErrorKind::LocalData,
-                "Antigravity CLI could not complete the quota check. Try again.",
-            )
-        })?;
-        if !output.status.success() {
+        usage(&mut background_command(executable.as_os_str()), false)
+    }
+
+    fn refresh_for_catalog(
+        &self,
+        catalog: &super::RegistrySnapshot,
+    ) -> Result<super::ProviderRefresh, ProviderError> {
+        if !catalog.has_profiles("antigravity") {
+            return self.refresh_for_service();
+        }
+        accounts::refresh_default(catalog, || self.refresh())
+    }
+}
+
+fn usage(
+    command: &mut std::process::Command,
+    linked: bool,
+) -> Result<ProviderSnapshot, ProviderError> {
+    command
+        .args(["usage", "--json"])
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    let output = output_with_timeout(command, Duration::from_secs(30)).map_err(|_| {
+        ProviderError::new(
+            ProviderErrorKind::LocalData,
+            "Antigravity CLI could not complete the quota check. Try again.",
+        )
+    })?;
+    if !output.status.success() {
+        if linked {
+            let message = String::from_utf8_lossy(&output.stderr);
+            if message.contains("Please sign in") || message.contains("expired or revoked") {
+                return Err(session::invalid());
+            }
             return Err(ProviderError::new(
                 ProviderErrorKind::LocalData,
-                "Run agy usage --json in a terminal to check your CLI version and sign-in.",
+                "Antigravity CLI could not read this account. Refresh or sign in again.",
             ));
         }
-        let quotas = mapper::quotas(&output.stdout).ok_or_else(|| {
-            ProviderError::new(
-                ProviderErrorKind::InvalidResponse,
-                "Antigravity CLI returned no readable quota windows.",
-            )
-        })?;
-        Ok(ProviderSnapshot {
-            provider_id: "antigravity".into(),
-            plan: None,
-            quotas,
-            value_metrics: Vec::new(),
-            status_metrics: Vec::new(),
-            notices: Vec::new(),
-            usage: UsageHistory::default(),
-            warnings: Vec::new(),
-            refreshed_at: Utc::now(),
-        })
+        return Err(ProviderError::new(
+            ProviderErrorKind::LocalData,
+            "Run agy usage --json in a terminal to check your CLI version and sign-in.",
+        ));
     }
+    snapshot(&output.stdout)
+}
+
+fn snapshot(bytes: &[u8]) -> Result<ProviderSnapshot, ProviderError> {
+    let quotas = mapper::quotas(bytes).ok_or_else(|| {
+        ProviderError::new(
+            ProviderErrorKind::InvalidResponse,
+            "Antigravity CLI returned no readable quota windows.",
+        )
+    })?;
+    Ok(ProviderSnapshot {
+        provider_id: "antigravity".into(),
+        plan: None,
+        quotas,
+        value_metrics: Vec::new(),
+        status_metrics: Vec::new(),
+        notices: Vec::new(),
+        usage: UsageHistory::default(),
+        warnings: Vec::new(),
+        refreshed_at: Utc::now(),
+    })
 }

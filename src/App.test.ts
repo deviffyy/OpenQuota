@@ -725,6 +725,69 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByText('Share Screenshot')).not.toBeInTheDocument();
   });
 
+  it('keeps Antigravity sign-in, reconnect and removal on the selected account', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const id = 'antigravity@1234abcd';
+    const extra = structuredClone(providerCatalog.providers.find((p) => p.id === 'antigravity')!);
+    extra.id = id;
+    extra.displayName = 'Antigravity Account';
+    const settings = structuredClone(settingsState);
+    settings.settings.providers.push({
+      id,
+      enabled: true,
+      detected: true,
+      expanded: true,
+      metrics: extra.metrics.map((metric) => {
+        metric.id = metric.id.replace('antigravity.', id + '.');
+        return { id: metric.id, section: 'alwaysVisible', enabled: true, pinned: false };
+      }),
+    });
+    settings.settingsRevision++;
+    settings.accountRevision++;
+    const account = { ...structuredClone(antigravityState), accountLabel: 'team@example.invalid' };
+    account.snapshot!.providerId = id;
+    mockInvoke((command, args) => {
+      if (command === 'sign_in_antigravity')
+        return Promise.resolve({
+          settings,
+          usage: { providers: { ...liveState.providers, [id]: account } },
+          catalog: {
+            ...providerCatalog,
+            providers: [...providerCatalog.providers, extra],
+            profileProviderIds: [id],
+            browserProfileIds: [id],
+          },
+        });
+      if (command === 'remove_linked_account')
+        return Promise.resolve({
+          settings: settingsState,
+          usage: liveState,
+          catalog: providerCatalog,
+        });
+      return fallback(command, args);
+    });
+    render(App);
+    const click = async (name: string | RegExp) =>
+      fireEvent.click(await screen.findByRole('button', { name }));
+    await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
+    await click('Accounts');
+    await click('Add account');
+    await click('Antigravity');
+    await click('Sign in with Google');
+    expect(mocks.invoke).toHaveBeenCalledWith('sign_in_antigravity', { providerId: null });
+    expect(
+      await screen.findByRole('heading', { name: 'Antigravity · team@example.invalid' }),
+    ).toBeVisible();
+    expect(screen.queryByText('Use device code')).not.toBeInTheDocument();
+    await click('Sign in again');
+    expect(mocks.invoke).toHaveBeenCalledWith('sign_in_antigravity', { providerId: id });
+    await click('Remove account…');
+    expect(screen.getByText(/saved Antigravity session/)).toBeVisible();
+    await click('Remove');
+    expect(mocks.invoke).toHaveBeenCalledWith('remove_linked_account', { providerId: id });
+    expect(mocks.invoke).not.toHaveBeenCalledWith('sign_in_codex', expect.anything());
+  });
+
   it.each(['browser', 'folder'])(
     'adds and removes a Codex card via %s without restarting the panel',
     async (source) => {

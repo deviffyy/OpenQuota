@@ -28,6 +28,10 @@ export function getBootstrapState() {
   return invoke<BootstrapState>('get_bootstrap_state');
 }
 
+export function signInAntigravity(providerId?: string) {
+  return invoke<BootstrapState | null>('sign_in_antigravity', { providerId: providerId ?? null });
+}
+
 export function signInCodex(providerId?: string) {
   return invoke<BootstrapState | null>('sign_in_codex', { providerId: providerId ?? null });
 }

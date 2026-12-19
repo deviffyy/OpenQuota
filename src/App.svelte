@@ -15,6 +15,7 @@
     saveOpenCodeWorkspace,
     saveKeyProfile,
     signInOpenCode,
+    signInAntigravity,
     removeKeyProfile,
     cancelAccountSignIn,
     signInCodex,
@@ -84,7 +85,10 @@
   let accountPending = $state<AccountAction | null>(null);
   let connectionError = $state<string | null>(null);
   const signingIn = $derived(
-    accountPending === 'browser' || accountPending === 'device' || accountPending === 'console',
+    accountPending === 'google' ||
+      accountPending === 'browser' ||
+      accountPending === 'device' ||
+      accountPending === 'console',
   );
   let deviceCode = $state<string | null>(null);
   let removeAccountId = $state<string | null>(null);
@@ -254,6 +258,27 @@
     else if (screen !== 'dashboard') navigate('dashboard');
     else closeMainWindow();
   }
+  function accountRemovalMessage(id: string) {
+    if (catalog.usesGoogleSignIn(id))
+      return 'OpenQuota will remove this saved Antigravity session from this device. Your usual CLI login will stay signed in.';
+    if (catalog.usesGitHubCli(id))
+      return 'OpenQuota will stop tracking this account separately. GitHub CLI and your editor will stay signed in.';
+    if (catalog.usesCredentialFile(id))
+      return 'OpenQuota will stop tracking this account. Your credentials file and CLI login will stay in place.';
+    if (catalog.usesProfileFolder(id))
+      return 'OpenQuota will stop tracking this folder. Your login and files will stay in place.';
+    if (catalog.isLocalProfile(id))
+      return 'OpenQuota will stop tracking this profile. Claude Code will stay signed in and your files will stay in place.';
+    if (catalog.isApiKeyProfile(id))
+      return 'OpenQuota will delete this saved API key from this device. Your default key will stay in place.';
+    if (catalog.isKeyProfile(id))
+      return catalog.isBrowserProfile(id)
+        ? 'OpenQuota will remove the saved OpenCode session from this device. Your usual CLI login will stay signed in.'
+        : 'OpenQuota will remove this workspace and delete its saved Go key from this device.';
+    return catalog.isBrowserProfile(id)
+      ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
+      : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.';
+  }
   function cancelSignIn() {
     deviceCode = null;
     void cancelAccountSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
@@ -268,7 +293,11 @@
       let state;
       if (action === 'remove' && id) {
         if (catalog.isLocalProfile(id)) state = await removeLocalProfile(id);
-        else if (catalog.usesGitHubCli(id) || catalog.usesCredentialFile(id))
+        else if (
+          catalog.usesGoogleSignIn(id) ||
+          catalog.usesGitHubCli(id) ||
+          catalog.usesCredentialFile(id)
+        )
           state = await removeLinkedAccount(id);
         else if (catalog.isKeyProfile(id)) state = await removeKeyProfile(id);
         else state = await removeCodexProfile(id);
@@ -280,6 +309,7 @@
         const family = catalog.groupId(id);
         state = await saveKeyProfile(family, key, family === id ? null : id, name);
       } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id, name);
+      else if (action === 'google') state = await signInAntigravity(id);
       else if (action === 'console') state = await signInOpenCode(id);
       else if (action === 'folder') state = await addCodexProfile();
       else if (action === 'localProfile') {
@@ -1123,10 +1153,15 @@
                     : undefined}
                 onReconnect={catalog.isBrowserProfile(screen.slice(9)) &&
                 !catalog.isKeyProfile(screen.slice(9))
-                  ? () => void changeAccount('browser', screen.slice(9))
+                  ? () =>
+                      void changeAccount(
+                        catalog.usesGoogleSignIn(screen.slice(9)) ? 'google' : 'browser',
+                        screen.slice(9),
+                      )
                   : undefined}
                 onDevice={catalog.isBrowserProfile(screen.slice(9)) &&
-                !catalog.isKeyProfile(screen.slice(9))
+                !catalog.isKeyProfile(screen.slice(9)) &&
+                !catalog.usesGoogleSignIn(screen.slice(9))
                   ? () => void changeAccount('device', screen.slice(9))
                   : undefined}
                 cancelSignIn={signingIn ? cancelSignIn : undefined}
@@ -1275,23 +1310,7 @@
     {#if removeAccountId}
       <ConfirmationSheet
         title={`Remove ${providerDisplayName(removeAccountId)}?`}
-        message={catalog.usesGitHubCli(removeAccountId)
-          ? 'OpenQuota will stop tracking this account separately. GitHub CLI and your editor will stay signed in.'
-          : catalog.usesCredentialFile(removeAccountId)
-            ? 'OpenQuota will stop tracking this account. Your credentials file and CLI login will stay in place.'
-            : catalog.usesProfileFolder(removeAccountId)
-              ? 'OpenQuota will stop tracking this folder. Your login and files will stay in place.'
-              : catalog.isLocalProfile(removeAccountId)
-                ? 'OpenQuota will stop tracking this profile. Claude Code will stay signed in and your files will stay in place.'
-                : catalog.isApiKeyProfile(removeAccountId)
-                  ? 'OpenQuota will delete this saved API key from this device. Your default key will stay in place.'
-                  : catalog.isKeyProfile(removeAccountId)
-                    ? catalog.isBrowserProfile(removeAccountId)
-                      ? 'OpenQuota will remove the saved OpenCode session from this device. Your usual CLI login will stay signed in.'
-                      : 'OpenQuota will remove this workspace and delete its saved Go key from this device.'
-                    : catalog.isBrowserProfile(removeAccountId)
-                      ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
-                      : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.'}
+        message={accountRemovalMessage(removeAccountId)}
         confirmLabel="Remove"
         pending={accountPending !== null}
         onConfirm={() => removeAccountId && void changeAccount('remove', removeAccountId)}

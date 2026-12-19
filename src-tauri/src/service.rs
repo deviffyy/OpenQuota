@@ -193,7 +193,8 @@ impl ProviderService {
                             && runtime.is_key_profile()
                             && previous.account_identity() == Some(expected)
                     }
-                    crate::settings::ProfileSource::Browser(_) => {
+                    crate::settings::ProfileSource::Browser(_)
+                    | crate::settings::ProfileSource::Antigravity => {
                         previous.is_browser_profile()
                             && runtime.is_browser_profile()
                             && previous.account_identity() == Some(identity)
@@ -276,6 +277,19 @@ impl ProviderService {
             }
         } else {
             states.remove(id);
+            // A manual-only provider must become visible without issuing a
+            // surprise request when its matching linked account is removed.
+            let family = provider_family(id);
+            if catalog
+                .runtime(family)
+                .is_some_and(|p| p.manual_refresh_only())
+            {
+                if let Some(default) = states.get_mut(family) {
+                    if default.covered_identity.as_deref() == Some(identity) {
+                        *default = ProviderViewState::default();
+                    }
+                }
+            }
         }
         self.last_live_refresh
             .lock()

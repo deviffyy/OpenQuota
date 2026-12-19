@@ -5,6 +5,7 @@ use tauri_plugin_opener::OpenerExt;
 use crate::{
     commands::bootstrap::{get_bootstrap_state, BootstrapState},
     providers::{
+        antigravity::{accounts::Profile as AntigravityProfile, session as antigravity_session},
         api_key::ApiKeyStore,
         codex::{browser, profiles::CodexProfiles},
         copilot::{accounts::Profile as CopilotProfile, CopilotProvider},
@@ -133,6 +134,75 @@ pub async fn link_devin_profile(
 }
 
 #[tauri::command]
+pub async fn sign_in_antigravity(
+    app: AppHandle,
+    popup: State<'_, crate::popup::PopupDismissGuard>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: Option<String>,
+) -> Result<Option<BootstrapState>, String> {
+    let previous = provider_id
+        .as_deref()
+        .map(|id| {
+            settings
+                .registry()
+                .runtime(id)
+                .filter(|p| provider_family(id) == "antigravity" && p.is_browser_profile())
+                .ok_or("Unknown Antigravity account.")
+        })
+        .transpose()?;
+    let expected = previous
+        .as_ref()
+        .and_then(|p| p.account_identity())
+        .map(str::to_owned);
+    let _dialog = popup.native_dialog();
+    let mut cancel = app.state::<crate::providers::AccountSignIn>().begin()?;
+    let Some(home) = antigravity_session::login(&mut cancel).await? else {
+        return Ok(None);
+    };
+    let db = app.state::<Arc<Storage>>().inner().clone();
+    let check = tauri::async_runtime::spawn_blocking(move || {
+        AntigravityProfile::prepare(&db, home.path(), expected.as_deref())
+    });
+    let (profile, reading, session) = tokio::select! {
+        biased;
+        _ = &mut cancel => return Ok(None),
+        result = check => result.map_err(|_| "Could not check Antigravity usage.")??,
+    };
+    {
+        let _guard = settings.lock_command_mutation().await;
+        if cancel.try_recv().is_ok() {
+            return Ok(None);
+        }
+        let id = reading.snapshot.provider_id.clone();
+        match (previous, settings.registry().runtime(&id)) {
+            (None, None) => {}
+            (None, Some(_)) => return Err("This Antigravity account is already connected.".into()),
+            (Some(old), Some(current)) if Arc::ptr_eq(&old, &current) => {}
+            _ => return Err("Account changed. Try again.".into()),
+        }
+        let service = service.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let identity = reading
+                .cache_identity
+                .clone()
+                .ok_or("Unknown Antigravity account.")?;
+            AntigravityProfile::change(&id, Some(&session), || {
+                service.change_profile(
+                    &id,
+                    &identity,
+                    Some((Arc::new(profile), ProfileSource::Antigravity, reading)),
+                )
+            })
+        })
+        .await
+        .map_err(|_| "Could not save the Antigravity session.")??;
+    }
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(Some(get_bootstrap_state(app, service, settings)))
+}
+
+#[tauri::command]
 pub async fn remove_linked_account(
     app: AppHandle,
     service: State<'_, Arc<ProviderService>>,
@@ -140,7 +210,9 @@ pub async fn remove_linked_account(
     provider_id: String,
 ) -> Result<BootstrapState, String> {
     let family = provider_family(&provider_id);
-    if !matches!(family, "copilot" | "devin") || !is_account_provider_id(&provider_id) {
+    if !matches!(family, "copilot" | "devin" | "antigravity")
+        || !is_account_provider_id(&provider_id)
+    {
         return Err("Unknown linked account.".into());
     }
     {
@@ -148,9 +220,23 @@ pub async fn remove_linked_account(
         let identity = settings
             .active_account_identity(&provider_id)
             .ok_or("Unknown account.")?;
-        service.change_profile(&provider_id, &identity, None)?;
+        if family == "antigravity" {
+            let service = service.inner().clone();
+            let id = provider_id.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                AntigravityProfile::change(&id, None, || {
+                    service.change_profile(&id, &identity, None)
+                })
+            })
+            .await
+            .map_err(|_| "Could not remove the Antigravity session.")??;
+        } else {
+            service.change_profile(&provider_id, &identity, None)?;
+        }
     }
-    refresh_covered_default(&service, &settings, family).await;
+    if family != "antigravity" {
+        refresh_covered_default(&service, &settings, family).await;
+    }
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(get_bootstrap_state(app, service, settings))
 }

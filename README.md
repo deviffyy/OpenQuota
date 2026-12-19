@@ -94,6 +94,7 @@ OpenQuota runs locally and has no account, cloud backend, analytics, or usage te
 
 Open **Options → Accounts** to manage [Codex profiles](docs/providers/codex.md),
 [Claude Code accounts](docs/providers/claude.md), [Cursor profiles](docs/providers/cursor.md#track-another-account),
+[Antigravity accounts](docs/providers/antigravity.md#track-another-account),
 [OpenCode workspaces](docs/providers/opencode.md),
 [Copilot logins](docs/providers/copilot.md), [Devin CLI accounts](docs/providers/devin.md)
 and [Grok profiles](docs/providers/grok.md#track-another-account).

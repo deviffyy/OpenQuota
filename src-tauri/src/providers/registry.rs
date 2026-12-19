@@ -126,6 +126,11 @@ impl ProviderRegistry {
         Ok(Self(RwLock::new(Arc::new(RegistrySnapshot {
             runtimes,
             catalog: ProviderCatalog {
+                google_sign_in_families: definitions
+                    .iter()
+                    .filter(|d| d.id == "antigravity")
+                    .map(|d| d.id.clone())
+                    .collect(),
                 profile_folder_families: definitions
                     .iter()
                     .filter(|d| matches!(d.id.as_str(), "cursor" | "grok"))
@@ -241,6 +246,7 @@ impl RegistrySnapshot {
             .iter()
             .chain(&self.catalog.credential_file_families)
             .chain(&self.catalog.profile_folder_families)
+            .chain(&self.catalog.google_sign_in_families)
             .any(|id| id == family)
     }
 

@@ -16,6 +16,7 @@ export class ProviderCatalogIndex {
   readonly githubCliFamilies: readonly string[];
   readonly credentialFileFamilies: readonly string[];
   readonly profileFolderFamilies: readonly string[];
+  readonly googleSignInFamilies: readonly string[];
   readonly #providersById: Map<string, ProviderDefinition>;
   readonly #profileIds: Set<string>;
   readonly #localIds: Set<string>;
@@ -35,6 +36,7 @@ export class ProviderCatalogIndex {
     this.githubCliFamilies = catalog.githubCliFamilies ?? [];
     this.credentialFileFamilies = catalog.credentialFileFamilies ?? [];
     this.profileFolderFamilies = catalog.profileFolderFamilies ?? [];
+    this.googleSignInFamilies = catalog.googleSignInFamilies ?? [];
     this.providers = hideAccountNames
       ? catalog.providers.map((provider) => {
           const alias = catalog.accountAliases?.[provider.id];
@@ -83,6 +85,10 @@ export class ProviderCatalogIndex {
 
   usesCredentialFile(id: string) {
     return this.credentialFileFamilies.includes(this.groupId(id));
+  }
+
+  usesGoogleSignIn(id: string) {
+    return this.googleSignInFamilies.includes(this.groupId(id));
   }
 
   usesProfileFolder(id: string) {
@@ -189,7 +195,8 @@ export class ProviderCatalogIndex {
     if (this.isLocalProfile(id))
       return this.usesProfileFolder(id) ? 'Profile folder' : 'Claude Code status line';
     if (this.isKeyProfile(id)) return this.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
-    if (this.isBrowserProfile(id)) return 'ChatGPT sign-in';
+    if (this.isBrowserProfile(id))
+      return this.usesGoogleSignIn(id) ? 'Google sign-in' : 'ChatGPT sign-in';
     if (this.isConnectedProfile(id) && this.usesGitHubCli(id)) return 'GitHub CLI';
     if (this.isConnectedProfile(id) && this.usesCredentialFile(id)) return 'CLI credentials file';
     return this.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
@@ -204,7 +211,12 @@ export class ProviderCatalogIndex {
     const base = this.displayName(family);
     const name = this.displayName(id, names);
     if (!this.hideAccountNames && names?.[id]?.trim()) return { name, plan };
-    if (!email || (!this.sharedFamilies.has(family) && !this.usesProfileFolder(id))) {
+    if (
+      !email ||
+      (!this.usesGoogleSignIn(id) &&
+        !this.sharedFamilies.has(family) &&
+        !this.usesProfileFolder(id))
+    ) {
       if (!grouped) return { name, plan };
       if (id === family) return { name: 'Default', plan };
       return { name: name.replace(`${base} — `, '').replace(`${base} `, ''), plan };

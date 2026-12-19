@@ -40,7 +40,8 @@
           ((accounts.includes(id) ||
             catalog.isConnectedProfile(id) ||
             (detected &&
-              (catalog.usesGitHubCli(id) ||
+              (catalog.usesGoogleSignIn(id) ||
+                catalog.usesGitHubCli(id) ||
                 catalog.usesCredentialFile(id) ||
                 catalog.usesProfileFolder(id) ||
                 catalog.supportsApiKeyConfiguration(id)))) &&
