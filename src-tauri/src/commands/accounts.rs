@@ -551,9 +551,10 @@ pub async fn link_local_profile(
     family: String,
     provider_id: Option<String>,
 ) -> Result<Option<BootstrapState>, String> {
-    use crate::providers::{claude, grok};
+    use crate::providers::{claude, cursor, grok};
     let (family, title) = match family.as_str() {
         "claude" => ("claude", "Select a Claude Code configuration folder"),
+        "cursor" => ("cursor", "Select a Cursor user data folder"),
         "grok" => ("grok", "Select a Grok home containing auth.json"),
         _ => return Err("Unknown profile type.".into()),
     };
@@ -590,10 +591,10 @@ pub async fn link_local_profile(
             .path()
             .canonicalize()
             .map_err(|_| "Cannot read that folder.")?;
-        let runtime = if family == "grok" {
-            grok::profiles::prepare(storage, pricing, &home)?
-        } else {
-            claude::prepare_local_profile(storage, pricing, home.clone())?
+        let runtime = match family {
+            "cursor" => cursor::profiles::prepare(&storage, pricing, &home)?,
+            "grok" => grok::profiles::prepare(storage, pricing, &home)?,
+            _ => claude::prepare_local_profile(storage, pricing, home.clone())?,
         };
         if expected.is_some() && expected.as_deref() != runtime.account_identity() {
             return Err("Select the same account to reconnect.".into());
@@ -627,7 +628,7 @@ pub async fn link_local_profile(
             Some((runtime, ProfileSource::Folder(path), reading)),
         )?;
     }
-    if family == "grok"
+    if matches!(family, "cursor" | "grok")
         && settings
             .enabled_provider_ids()
             .iter()
@@ -652,7 +653,8 @@ pub async fn remove_local_profile(
             .registry()
             .runtime(&provider_id)
             .filter(|p| {
-                p.is_local_profile() && matches!(provider_family(&provider_id), "claude" | "grok")
+                p.is_local_profile()
+                    && matches!(provider_family(&provider_id), "claude" | "cursor" | "grok")
             })
             .ok_or("Unknown local profile.")?;
         service.change_profile(

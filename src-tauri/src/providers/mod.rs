@@ -8,6 +8,7 @@ pub mod cursor;
 mod daily_usage;
 mod detection;
 pub mod devin;
+mod folder_profile;
 pub mod grok;
 pub(crate) mod key_profiles;
 pub mod kimi;
@@ -65,7 +66,7 @@ pub fn is_account_provider_id(provider_id: &str) -> bool {
     provider_id.split_once('@').is_some_and(|(family, suffix)| {
         (matches!(
             family,
-            "claude" | "codex" | "copilot" | "devin" | "grok" | "opencode"
+            "claude" | "codex" | "copilot" | "cursor" | "devin" | "grok" | "opencode"
         ) || key_profiles::resolver(family).is_some())
             && suffix.len() == 8
             && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())

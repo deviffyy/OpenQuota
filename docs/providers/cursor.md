@@ -24,6 +24,19 @@ the agent has a current sign-in for the same account, OpenQuota uses the agent s
 Recent history comes from Cursor's usage export. Exported data can arrive later than live account
 usage, so spend and token totals may briefly lag behind the quota meters.
 
+## Track another account
+
+If you use a separate Cursor user data folder, open **Options → Accounts → Add account → Cursor**.
+Choose the folder you passed to `cursor --user-data-dir`. It should contain
+`User/globalStorage/state.vscdb` and have its own signed-in Cursor account.
+
+OpenQuota reads that folder's desktop login and checks the account before saving the connection.
+Both the quota and usage export use that login. If it expires, open Cursor with the same folder
+and sign in again. The linked card never falls back to the default agent login.
+
+Use **Relink folder…** if you move the profile. **Remove account…** leaves Cursor signed in and
+keeps the folder intact.
+
 ## Troubleshooting
 
 - **Not logged in** — open Cursor and sign in, or run `agent login`.

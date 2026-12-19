@@ -209,7 +209,7 @@ export interface ProviderCatalog {
   activityFamilies?: string[];
   githubCliFamilies?: string[];
   credentialFileFamilies?: string[];
-  cliHomeFamilies?: string[];
+  profileFolderFamilies?: string[];
   accountAliases?: Record<string, string>;
   apiKeyProviderIds?: string[];
   profileProviderIds?: string[];

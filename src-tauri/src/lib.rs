@@ -410,6 +410,7 @@ pub fn run() {
             ]);
             providers.extend(providers::opencode::workspaces::saved(&storage)?);
             providers.extend(providers::copilot::accounts::Profile::saved(&storage)?);
+            providers.extend(providers::cursor::profiles::saved(&storage, &pricing)?);
             providers.extend(providers::devin::accounts::Profile::saved(&storage)?);
             providers.extend(providers::grok::profiles::saved(&storage, &pricing)?);
             app.manage(storage.clone());

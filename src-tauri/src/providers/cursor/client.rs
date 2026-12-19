@@ -67,7 +67,12 @@ impl CursorClient {
     }
 
     pub(super) fn with_endpoints(endpoints: Endpoints) -> Result<Self, CursorError> {
-        let client = Client::builder()
+        let builder = Client::builder();
+        #[cfg(test)]
+        let builder = builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
+        let client = builder
             .connect_timeout(Duration::from_secs(8))
             .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -201,6 +206,21 @@ impl CursorClient {
         label: &str,
         request: reqwest::blocking::RequestBuilder,
     ) -> Result<CursorResponse, CursorError> {
+        #[cfg(test)]
+        {
+            let e = &self.endpoints;
+            assert!([
+                &e.usage,
+                &e.plan,
+                &e.credits,
+                &e.rest_usage,
+                &e.usage_summary,
+                &e.stripe,
+                &e.csv
+            ]
+            .iter()
+            .all(|url| url.starts_with("http://127.0.0.1:")));
+        }
         let started = std::time::Instant::now();
         let response = request.send().map_err(|_| {
             crate::app_warn!("http", "cursor {label} request failed (transport)");
@@ -221,16 +241,21 @@ impl CursorClient {
     }
 }
 
-pub fn session(access_token: &str) -> Option<CursorSession> {
+pub(super) fn user_id(access_token: &str) -> Option<String> {
     let subject = token_subject(Some(access_token))?;
     let parts = subject.split('|').collect::<Vec<_>>();
     let user_id = parts.get(1).copied().unwrap_or(parts[0]).trim();
     if user_id.is_empty() {
         return None;
     }
+    Some(user_id.to_owned())
+}
+
+pub fn session(access_token: &str) -> Option<CursorSession> {
+    let user_id = user_id(access_token)?;
     Some(CursorSession {
-        user_id: user_id.into(),
         session_token: format!("{user_id}%3A%3A{access_token}"),
+        user_id,
     })
 }
 

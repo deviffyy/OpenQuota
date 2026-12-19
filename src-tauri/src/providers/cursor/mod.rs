@@ -2,6 +2,12 @@ pub mod auth;
 pub mod client;
 pub mod csv;
 pub mod mapper;
+pub(crate) mod profiles;
+
+use super::{
+    folder_profile::FolderProfile, CacheIdentity, ProviderError, ProviderRefresh, RegistrySnapshot,
+    UsageProvider,
+};
 
 use std::sync::Arc;
 
@@ -148,6 +154,7 @@ pub enum CursorError {
 pub struct CursorProvider {
     pricing: Arc<PricingStore>,
     client: CursorClient,
+    profile: Option<(FolderProfile, std::path::PathBuf)>,
 }
 
 impl CursorProvider {
@@ -155,18 +162,13 @@ impl CursorProvider {
         Ok(Self {
             pricing,
             client: CursorClient::new()?,
+            profile: None,
         })
-    }
-
-    pub fn refresh(&self) -> Result<ProviderSnapshot, CursorError> {
-        let now = Utc::now();
-        let auth = CursorAuthState::load().ok_or(CursorError::NotLoggedIn)?;
-        self.refresh_with_auth(auth, now)
     }
 
     fn refresh_with_auth(
         &self,
-        auth: CursorAuthState,
+        auth: &CursorAuthState,
         now: chrono::DateTime<Utc>,
     ) -> Result<ProviderSnapshot, CursorError> {
         let current_token = &auth.access_token;
@@ -378,31 +380,80 @@ fn json_object(response: &CursorResponse) -> Result<Value, CursorError> {
         .ok_or(CursorError::InvalidResponse)
 }
 
-impl crate::providers::UsageProvider for CursorProvider {
+impl UsageProvider for CursorProvider {
     fn definition(&self) -> ProviderDefinition {
-        definition()
+        self.profile
+            .as_ref()
+            .map_or_else(definition, |(profile, _)| profile.definition(definition()))
+    }
+
+    fn is_local_profile(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    fn supports_account_names(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    fn account_identity(&self) -> Option<&str> {
+        self.profile
+            .as_ref()
+            .map(|(profile, _)| profile.identity.as_str())
+    }
+
+    fn cache_identity(&self) -> CacheIdentity<'_> {
+        self.account_identity()
+            .map_or(CacheIdentity::Unscoped, CacheIdentity::Resolved)
     }
 
     fn has_local_credentials(&self) -> bool {
-        CursorAuthState::has_local_credentials()
+        self.profile.is_some() || CursorAuthState::has_local_credentials()
     }
 
-    fn refresh(&self) -> Result<ProviderSnapshot, crate::providers::ProviderError> {
-        CursorProvider::refresh(self).map_err(|error| {
-            use crate::models::ProviderErrorKind as Kind;
-            let kind = match error {
-                CursorError::NotLoggedIn | CursorError::TokenExpired => Kind::Authentication,
+    fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
+        self.refresh_for_service().map(|reading| reading.snapshot)
+    }
 
-                CursorError::RequestFailed(429) => Kind::RateLimited,
-                CursorError::ConnectionFailed
-                | CursorError::RequestFailed(_)
-                | CursorError::RequestBasedUnavailable(_) => Kind::Network,
-                CursorError::InvalidResponse
-                | CursorError::TotalUsageLimitMissing
-                | CursorError::NoActiveSubscription => Kind::InvalidResponse,
-            };
-            crate::providers::ProviderError::from_display(kind, error)
+    fn refresh_for_catalog(
+        &self,
+        catalog: &RegistrySnapshot,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        if self.profile.is_none() && catalog.has_profiles("cursor") {
+            return self.read_account(CursorAuthState::load, Utc::now());
+        }
+        self.refresh_for_service()
+    }
+
+    fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
+        if let Some((_, home)) = &self.profile {
+            return self.read_account(|| CursorAuthState::from_folder(home), Utc::now());
+        }
+        let auth = CursorAuthState::load().ok_or(CursorError::NotLoggedIn)?;
+        Ok(ProviderRefresh {
+            snapshot: self.refresh_with_auth(&auth, Utc::now())?,
+            source: crate::models::SnapshotSource::Live,
+            cache_identity: None,
+            account_label: None,
+            account: None,
         })
+    }
+}
+
+impl From<CursorError> for ProviderError {
+    fn from(error: CursorError) -> Self {
+        use crate::models::ProviderErrorKind as Kind;
+        let kind = match error {
+            CursorError::NotLoggedIn | CursorError::TokenExpired => Kind::Authentication,
+
+            CursorError::RequestFailed(429) => Kind::RateLimited,
+            CursorError::ConnectionFailed
+            | CursorError::RequestFailed(_)
+            | CursorError::RequestBasedUnavailable(_) => Kind::Network,
+            CursorError::InvalidResponse
+            | CursorError::TotalUsageLimitMissing
+            | CursorError::NoActiveSubscription => Kind::InvalidResponse,
+        };
+        ProviderError::from_display(kind, error)
     }
 }
 
@@ -432,7 +483,10 @@ mod tests {
         format!("a.{payload}.c")
     }
 
-    fn routing_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    fn routing_server(
+        tokens: u64,
+        inspect: impl Fn(&str) + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -445,6 +499,7 @@ mod tests {
                 let mut buffer = [0_u8; 8192];
                 let read = stream.read(&mut buffer).unwrap_or_default();
                 let request = String::from_utf8_lossy(&buffer[..read]);
+                inspect(&request);
                 let path = request
                     .lines()
                     .next()
@@ -477,7 +532,7 @@ mod tests {
                     (
                         200,
                         "text/csv",
-                        "Date,Model,Input (w/o Cache Write),Output Tokens\n2026-07-15T12:00:00Z,composer-1,100,0".to_owned(),
+                        format!("Date,Model,Input (w/o Cache Write),Output Tokens\n2026-07-15T12:00:00Z,composer-1,{tokens},0"),
                     )
                 };
                 let response = format!(
@@ -575,11 +630,8 @@ mod tests {
         assert!(!definition.metrics[5].default_enabled);
     }
 
-    #[test]
-    fn provider_keeps_optional_csv_spend_additive() {
-        let directory = tempdir().unwrap();
-        let (base, requests) = routing_server();
-        let endpoints = Endpoints {
+    fn local_endpoints(base: &str) -> Endpoints {
+        Endpoints {
             usage: format!("{base}/usage"),
             plan: format!("{base}/plan"),
             credits: format!("{base}/credits"),
@@ -587,18 +639,117 @@ mod tests {
             usage_summary: format!("{base}/summary"),
             stripe: format!("{base}/stripe"),
             csv: format!("{base}/csv"),
+        }
+    }
+
+    fn write_desktop_login(home: &std::path::Path, token: &str) {
+        let root = home.join("User/globalStorage");
+        std::fs::create_dir_all(&root).unwrap();
+        let database = rusqlite::Connection::open(root.join("state.vscdb")).unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value TEXT);",
+            )
+            .unwrap();
+        database
+            .execute(
+                "INSERT OR REPLACE INTO ItemTable VALUES ('cursorAuth/accessToken', ?1)",
+                [token],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn each_desktop_folder_uses_its_own_login_for_quota_and_csv() {
+        use crate::{providers::UsageProvider, storage::Storage};
+        let dir = tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("cache.db")).unwrap();
+        let pricing = Arc::new(
+            PricingStore::new_without_refresh_for_test(dir.path().join("pricing")).unwrap(),
+        );
+        let now = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
+        let mut ids = std::collections::HashSet::new();
+        for (user, tokens) in [("work", 113), ("personal", 257)] {
+            let home = dir.path().join(user);
+            let token = jwt(&format!("oidc|{user}"));
+            write_desktop_login(&home, &token);
+            let expected = token.clone();
+            let (base, requests) = routing_server(tokens, move |request| {
+                assert!(request.contains(&expected));
+                if request.starts_with("GET /csv") {
+                    assert!(request.contains(&format!("WorkosCursorSessionToken={user}%3A%3A")));
+                }
+            });
+            let mut provider = CursorProvider {
+                pricing: pricing.clone(),
+                client: CursorClient::with_endpoints(local_endpoints(&base)).unwrap(),
+                profile: None,
+            };
+            provider.bind(&storage, &home).unwrap();
+            let reading = provider
+                .read_account(|| CursorAuthState::from_folder(&home), now)
+                .unwrap();
+            let id = provider.definition().id;
+            assert!(id.starts_with("cursor@") && ids.insert(id.clone()));
+            assert_eq!(reading.snapshot.provider_id, id);
+            assert_eq!(
+                reading.cache_identity.as_deref(),
+                provider.account_identity()
+            );
+            assert_eq!(reading.snapshot.usage.today.unwrap().tokens, tokens);
+            assert_eq!(requests.lock().unwrap().len(), 5);
+            assert_eq!(
+                CursorAuthState::from_folder(&home).unwrap().access_token,
+                token
+            );
+
+            write_desktop_login(&home, &jwt("oidc|replacement"));
+            assert!(provider.refresh().unwrap_err().discards_snapshot());
+            std::fs::remove_file(home.join("User/globalStorage/state.vscdb")).unwrap();
+            assert!(provider.refresh().unwrap_err().discards_snapshot());
+        }
+    }
+
+    #[test]
+    fn switching_cursor_login_during_export_discards_the_whole_reading() {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("profile");
+        write_desktop_login(&home, &jwt("oidc|first"));
+        let path = home.clone();
+        let (base, requests) = routing_server(100, move |request| {
+            if request.starts_with("GET /csv") {
+                write_desktop_login(&path, &jwt("oidc|other"));
+            }
+        });
+        let provider = CursorProvider {
+            pricing: Arc::new(
+                PricingStore::new_without_refresh_for_test(dir.path().join("pricing")).unwrap(),
+            ),
+            client: CursorClient::with_endpoints(local_endpoints(&base)).unwrap(),
+            profile: None,
         };
+        let result = provider.read_account(|| CursorAuthState::from_folder(&home), Utc::now());
+        assert!(result.err().unwrap().discards_snapshot());
+        assert_eq!(requests.lock().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn provider_keeps_optional_csv_spend_additive() {
+        let directory = tempdir().unwrap();
+        let (base, requests) = routing_server(100, |_| {});
+        let endpoints = local_endpoints(&base);
         let pricing = Arc::new(PricingStore::new(directory.path().join("pricing")).unwrap());
         let provider = CursorProvider {
             pricing,
             client: CursorClient::with_endpoints(endpoints).unwrap(),
+            profile: None,
         };
         let auth = CursorAuthState {
             access_token: jwt("google-oauth2|user_abc123"),
         };
         let now = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
 
-        let snapshot = provider.refresh_with_auth(auth, now).unwrap();
+        let snapshot = provider.refresh_with_auth(&auth, now).unwrap();
 
         assert_eq!(snapshot.plan.as_deref(), Some("Pro Plan"));
         assert_eq!(snapshot.quotas.len(), 3);
@@ -620,26 +771,19 @@ mod tests {
     fn enterprise_fallback_combines_summary_requests_and_csv_history() {
         let directory = tempdir().unwrap();
         let (base, requests) = enterprise_server();
-        let endpoints = Endpoints {
-            usage: format!("{base}/usage"),
-            plan: format!("{base}/plan"),
-            credits: format!("{base}/credits"),
-            rest_usage: format!("{base}/rest"),
-            usage_summary: format!("{base}/summary"),
-            stripe: format!("{base}/stripe"),
-            csv: format!("{base}/csv"),
-        };
+        let endpoints = local_endpoints(&base);
         let pricing = Arc::new(PricingStore::new(directory.path().join("pricing")).unwrap());
         let provider = CursorProvider {
             pricing,
             client: CursorClient::with_endpoints(endpoints).unwrap(),
+            profile: None,
         };
         let auth = CursorAuthState {
             access_token: jwt("google-oauth2|enterprise-user"),
         };
         let now = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
 
-        let snapshot = provider.refresh_with_auth(auth, now).unwrap();
+        let snapshot = provider.refresh_with_auth(&auth, now).unwrap();
 
         assert_eq!(snapshot.plan.as_deref(), Some("Enterprise"));
         assert_eq!(

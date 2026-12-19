@@ -15,7 +15,7 @@ export class ProviderCatalogIndex {
   readonly activityFamilies: readonly string[];
   readonly githubCliFamilies: readonly string[];
   readonly credentialFileFamilies: readonly string[];
-  readonly cliHomeFamilies: readonly string[];
+  readonly profileFolderFamilies: readonly string[];
   readonly #providersById: Map<string, ProviderDefinition>;
   readonly #profileIds: Set<string>;
   readonly #localIds: Set<string>;
@@ -34,7 +34,7 @@ export class ProviderCatalogIndex {
     this.activityFamilies = catalog.activityFamilies ?? [];
     this.githubCliFamilies = catalog.githubCliFamilies ?? [];
     this.credentialFileFamilies = catalog.credentialFileFamilies ?? [];
-    this.cliHomeFamilies = catalog.cliHomeFamilies ?? [];
+    this.profileFolderFamilies = catalog.profileFolderFamilies ?? [];
     this.providers = hideAccountNames
       ? catalog.providers.map((provider) => {
           const alias = catalog.accountAliases?.[provider.id];
@@ -85,8 +85,8 @@ export class ProviderCatalogIndex {
     return this.credentialFileFamilies.includes(this.groupId(id));
   }
 
-  usesCliHome(id: string) {
-    return this.cliHomeFamilies.includes(this.groupId(id));
+  usesProfileFolder(id: string) {
+    return this.profileFolderFamilies.includes(this.groupId(id));
   }
 
   isLocalProfile(id: string) {
@@ -187,7 +187,7 @@ export class ProviderCatalogIndex {
     if (state?.error) return 'Needs attention';
     if (usesKey) return this.isApiKeyProfile(id) ? 'Saved API key' : 'Default API key';
     if (this.isLocalProfile(id))
-      return this.usesCliHome(id) ? 'CLI folder' : 'Claude Code status line';
+      return this.usesProfileFolder(id) ? 'Profile folder' : 'Claude Code status line';
     if (this.isKeyProfile(id)) return this.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
     if (this.isBrowserProfile(id)) return 'ChatGPT sign-in';
     if (this.isConnectedProfile(id) && this.usesGitHubCli(id)) return 'GitHub CLI';
@@ -204,7 +204,7 @@ export class ProviderCatalogIndex {
     const base = this.displayName(family);
     const name = this.displayName(id, names);
     if (!this.hideAccountNames && names?.[id]?.trim()) return { name, plan };
-    if (!email || (!this.sharedFamilies.has(family) && !this.usesCliHome(id))) {
+    if (!email || (!this.sharedFamilies.has(family) && !this.usesProfileFolder(id))) {
       if (!grouped) return { name, plan };
       if (id === family) return { name: 'Default', plan };
       return { name: name.replace(`${base} — `, '').replace(`${base} `, ''), plan };

@@ -1279,8 +1279,8 @@
           ? 'OpenQuota will stop tracking this account separately. GitHub CLI and your editor will stay signed in.'
           : catalog.usesCredentialFile(removeAccountId)
             ? 'OpenQuota will stop tracking this account. Your credentials file and CLI login will stay in place.'
-            : catalog.usesCliHome(removeAccountId)
-              ? 'OpenQuota will stop tracking this folder. Your CLI login and files will stay in place.'
+            : catalog.usesProfileFolder(removeAccountId)
+              ? 'OpenQuota will stop tracking this folder. Your login and files will stay in place.'
               : catalog.isLocalProfile(removeAccountId)
                 ? 'OpenQuota will stop tracking this profile. Claude Code will stay signed in and your files will stay in place.'
                 : catalog.isApiKeyProfile(removeAccountId)

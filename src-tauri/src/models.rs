@@ -609,7 +609,7 @@ pub struct ProviderCatalog {
     #[serde(default)]
     pub credential_file_families: Vec<String>,
     #[serde(default)]
-    pub cli_home_families: Vec<String>,
+    pub profile_folder_families: Vec<String>,
     #[serde(default)]
     pub account_aliases: BTreeMap<String, String>,
     #[serde(default)]

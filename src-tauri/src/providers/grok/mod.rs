@@ -30,6 +30,7 @@ use self::{
     mapper::{map_credits, plan_name},
 };
 
+use super::folder_profile::{verified_reading, FolderProfile};
 use super::{CacheIdentity, ProviderError, ProviderRefresh, RegistrySnapshot, UsageProvider};
 
 pub(crate) fn definition() -> ProviderDefinition {
@@ -129,7 +130,7 @@ pub struct GrokProvider {
     pricing: Arc<PricingStore>,
     auth: GrokAuthStore,
     cache_scope: Option<String>,
-    profile: Option<profiles::Profile>,
+    profile: Option<FolderProfile>,
     client: GrokClient,
     log_usage: GrokLogUsageScanner,
     now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
@@ -231,30 +232,23 @@ impl GrokProvider {
                 .map_err(|_| GrokError::LoginChanged)?;
             match result {
                 Ok(snapshot) => {
-                    let (cache_identity, account_label) = if multiple {
+                    if multiple {
                         let (identity, label) =
                             auth::login(&state).ok_or(GrokError::MissingIdentity)?;
-                        (Some(identity), label)
-                    } else {
-                        (self.cache_scope.clone(), None)
-                    };
-                    let account = if multiple && self.profile.is_none() {
-                        cache_identity
-                            .as_ref()
-                            .map(|identity| super::AccountRefresh {
-                                family: "grok",
-                                provider_id: "grok",
-                                identity: identity.clone(),
-                            })
-                    } else {
-                        None
-                    };
+                        return Ok(verified_reading(
+                            "grok",
+                            self.profile.as_ref(),
+                            snapshot,
+                            identity,
+                            label,
+                        ));
+                    }
                     return Ok(ProviderRefresh {
                         snapshot,
-                        cache_identity,
-                        account_label,
+                        cache_identity: self.cache_scope.clone(),
+                        account_label: None,
                         source: crate::models::SnapshotSource::Live,
-                        account,
+                        account: None,
                     });
                 }
                 Err(error @ (GrokError::Expired | GrokError::InvalidAuth)) => {
@@ -374,15 +368,9 @@ impl GrokProvider {
 
 impl UsageProvider for GrokProvider {
     fn definition(&self) -> ProviderDefinition {
-        let mut definition = definition();
-        if let Some(profile) = &self.profile {
-            for metric in &mut definition.metrics {
-                metric.id = metric.id.replacen("grok", &profile.id, 1);
-            }
-            definition.id.clone_from(&profile.id);
-            definition.display_name.push_str(" Account");
-        }
-        definition
+        self.profile
+            .as_ref()
+            .map_or_else(definition, |profile| profile.definition(definition()))
     }
 
     fn is_local_profile(&self) -> bool {

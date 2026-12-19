@@ -42,10 +42,10 @@
     { id: 'codex', name: 'Codex', hint: 'ChatGPT, device code or folder' },
     { id: 'claude', name: 'Claude Code', hint: 'Local status line' },
     { id: 'opencode', name: 'OpenCode Go', hint: 'Console or workspace API key' },
-    ...catalog.cliHomeFamilies.map((id) => ({
+    ...catalog.profileFolderFamilies.map((id) => ({
       id,
       name: catalog.displayName(id),
-      hint: 'CLI folder',
+      hint: 'Profile folder',
     })),
     ...catalog.githubCliFamilies.map((id) => ({
       id,
@@ -111,9 +111,14 @@
       </div>
     {:else if selected.id === 'claude'}
       <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile', 'claude')} />
-    {:else if catalog.usesCliHome(selected.id)}
+    {:else if catalog.usesProfileFolder(selected.id)}
       <p>
-        Choose a separate GROK_HOME folder where you’ve signed in with <code>grok login</code>.
+        {#if selected.id === 'cursor'}
+          Choose the user data folder you opened with <code>cursor --user-data-dir</code> and signed in
+          to separately.
+        {:else}
+          Choose a separate GROK_HOME folder where you’ve signed in with <code>grok login</code>.
+        {/if}
         OpenQuota reads its quota and usage history without changing the login.
       </p>
       <button
@@ -121,7 +126,7 @@
         type="button"
         disabled={pending}
         onclick={() => onConnect('localProfile', selected?.id)}
-        >{pending ? 'Checking…' : 'Choose Grok folder…'}</button
+        >{pending ? 'Checking…' : `Choose ${selected.name} folder…`}</button
       >
     {:else if catalog.usesCredentialFile(selected.id)}
       <p>

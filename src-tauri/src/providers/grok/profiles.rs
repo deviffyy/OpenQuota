@@ -3,45 +3,20 @@ use std::{path::Path, sync::Arc};
 use super::{auth, GrokClient, GrokError, GrokProvider};
 use crate::{
     pricing::PricingStore,
-    providers::{is_account_provider_id, provider_family, UsageProvider},
-    settings::allocate_account_provider_id,
+    providers::{folder_profile::FolderProfile, UsageProvider},
     storage::Storage,
 };
-
-pub(super) struct Profile {
-    pub id: String,
-    pub identity: String,
-}
-
-fn valid_id(id: &str) -> bool {
-    provider_family(id) == "grok" && is_account_provider_id(id)
-}
 
 pub(crate) fn saved(
     storage: &Arc<Storage>,
     pricing: &Arc<PricingStore>,
 ) -> Result<Vec<Arc<dyn UsageProvider>>, Box<dyn std::error::Error>> {
     let mut saved = Vec::new();
-    for (identity, id, payload) in storage.load_provider_account_records("grok")? {
-        let Ok(data) = serde_json::from_str::<serde_json::Value>(&payload) else {
-            continue;
-        };
-        let Some(path) = data["profileHome"]
-            .as_str()
-            .filter(|p| Path::new(p).is_absolute())
-        else {
-            continue;
-        };
-        if valid_id(&id) {
-            let mut provider = GrokProvider::at_root(
-                storage.clone(),
-                pricing.clone(),
-                GrokClient::new()?,
-                Path::new(path),
-            );
-            provider.profile = Some(Profile { id, identity });
-            saved.push(Arc::new(provider) as Arc<dyn UsageProvider>);
-        }
+    for (profile, path) in FolderProfile::saved(storage, "grok")? {
+        let mut provider =
+            GrokProvider::at_root(storage.clone(), pricing.clone(), GrokClient::new()?, &path);
+        provider.profile = Some(profile);
+        saved.push(Arc::new(provider) as Arc<dyn UsageProvider>);
     }
     Ok(saved)
 }
@@ -77,16 +52,7 @@ impl GrokProvider {
         };
         let (identity, _) =
             auth::login(state).ok_or_else(|| GrokError::MissingIdentity.to_string())?;
-        let records = self
-            .storage
-            .load_provider_account_records("grok")
-            .map_err(|_| "Could not read Grok profiles.")?;
-        let id = records
-            .iter()
-            .find(|(key, id, _)| key == &identity && valid_id(id))
-            .map(|(_, id, _)| id.clone())
-            .unwrap_or_else(|| allocate_account_provider_id(&records, "grok", &identity));
-        self.profile = Some(Profile { id, identity });
+        self.profile = Some(FolderProfile::resolve(&self.storage, "grok", identity)?);
         Ok(())
     }
 }

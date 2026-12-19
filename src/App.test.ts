@@ -901,20 +901,20 @@ describe('OpenQuota dashboard', () => {
     },
   );
 
-  it.each(['Devin', 'Grok'])(
+  it.each(['Devin', 'Grok', 'Cursor'])(
     'links %s, keeps the account on failed relink and removes only its link',
     async (name) => {
-      const folder = name === 'Grok';
+      const folder = name !== 'Devin';
       const family = name.toLowerCase();
       const connect = folder ? 'link_local_profile' : 'link_devin_profile';
       const remove = folder ? 'remove_local_profile' : 'remove_linked_account';
-      const choose = folder ? 'Choose Grok folder…' : 'Choose credentials file…';
+      const choose = folder ? `Choose ${name} folder…` : 'Choose credentials file…';
       const params = folder ? { family } : {};
       const fallback = mocks.invoke.getMockImplementation()!;
       const initial = structuredClone(providerCatalog);
       const base = { ...initial.providers[0], id: family, displayName: name, metrics: [] };
       initial.providers.push(base);
-      if (folder) initial.cliHomeFamilies = [family];
+      if (folder) initial.profileFolderFamilies = [family];
       else initial.credentialFileFamilies = [family];
       const id = family + '@1234abcd';
       const saved = structuredClone(settingsState);
@@ -952,14 +952,17 @@ describe('OpenQuota dashboard', () => {
       await click('Accounts');
       await click('Add account');
       await click(name);
-      if (folder) expect(screen.getByText(/GROK_HOME/)).toBeVisible();
+      if (name === 'Grok') expect(screen.getByText(/GROK_HOME/)).toBeVisible();
+      if (name === 'Cursor') expect(screen.getByText(/--user-data-dir/)).toBeVisible();
       expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
       await click(choose);
       expect(mocks.invoke).toHaveBeenCalledWith(connect, { ...params, providerId: null });
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       cancelled = false;
       await click(choose);
-      expect(await screen.findByText(folder ? 'CLI folder' : 'CLI credentials file')).toBeVisible();
+      expect(
+        await screen.findByText(folder ? 'Profile folder' : 'CLI credentials file'),
+      ).toBeVisible();
       await click(folder ? 'Relink folder…' : 'Relink file…');
       expect(mocks.invoke).toHaveBeenCalledWith(connect, { ...params, providerId: id });
       expect(await screen.findByRole('alert')).toHaveTextContent('same account and team');
@@ -969,7 +972,7 @@ describe('OpenQuota dashboard', () => {
       await click('Remove account…');
       expect(await screen.findByRole('alertdialog')).toHaveTextContent(
         folder
-          ? 'CLI login and files will stay in place'
+          ? 'login and files will stay in place'
           : 'credentials file and CLI login will stay in place',
       );
       await click('Remove');
