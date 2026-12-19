@@ -25,6 +25,14 @@ use super::{ProviderError, UsageProvider};
 const ENVIRONMENT_NAMES: &[&str] = &["OPENROUTER_API_KEY", "OPENROUTER_KEY"];
 const CONFIG_PATHS: &[&str] = &["~/.config/openrouter/key.json"];
 
+pub(super) fn current_identity() -> Option<String> {
+    ApiKeyStore::new_with_sources("openrouter", ENVIRONMENT_NAMES, CONFIG_PATHS)
+        .load()
+        .ok()
+        .flatten()
+        .map(|key| key.fingerprint())
+}
+
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
         id: "openrouter".into(),
@@ -113,6 +121,8 @@ enum OpenRouterError {
     InvalidResponse,
     #[error("OpenRouter request failed (HTTP {0}).")]
     RequestFailed(u16),
+    #[error(transparent)]
+    RateLimited(#[from] super::rate_limit::RateLimited),
     #[error("The OpenRouter API key could not be read or updated.")]
     CredentialStorage,
 }
@@ -124,7 +134,9 @@ impl From<OpenRouterError> for ProviderError {
                 ProviderErrorKind::Authentication
             }
             OpenRouterError::ConnectionFailed => ProviderErrorKind::Network,
-            OpenRouterError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            OpenRouterError::RequestFailed(429) | OpenRouterError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             OpenRouterError::RequestFailed(401 | 403) => ProviderErrorKind::Authentication,
             OpenRouterError::RequestFailed(_) | OpenRouterError::InvalidResponse => {
                 ProviderErrorKind::InvalidResponse
@@ -155,8 +167,16 @@ impl OpenRouterProvider {
             client: Arc::new(client),
         }
     }
+}
+impl super::api_key::KeySource for OpenRouterProvider {
+    fn load_key(&self) -> Result<super::api_key::SecretString, ProviderError> {
+        self.auth
+            .load()
+            .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage))?
+            .ok_or_else(|| OpenRouterError::MissingKey.into())
+    }
 
-    fn refresh_snapshot(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
+    fn fetch_usage(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
         let (credits, key) = std::thread::scope(|scope| {
             let credits = scope.spawn(|| self.client.fetch_credits(api_key));
             let key = scope.spawn(|| self.client.fetch_key(api_key));
@@ -200,11 +220,11 @@ impl OpenRouterProvider {
         if credits.is_auth_failure() && key.is_auth_failure() {
             return Err(OpenRouterError::InvalidKey.into());
         }
-        Err(credits
-            .error()
-            .or_else(|| key.error())
-            .unwrap_or(OpenRouterError::InvalidResponse)
-            .into())
+        let error = match (credits.error(), key.error()) {
+            (_, Some(wait @ OpenRouterError::RateLimited(_))) => wait,
+            (first, second) => first.or(second).unwrap_or(OpenRouterError::InvalidResponse),
+        };
+        Err(error.into())
     }
 }
 
@@ -218,12 +238,15 @@ impl UsageProvider for OpenRouterProvider {
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        let api_key = self
-            .auth
-            .load()
-            .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage))?
-            .ok_or_else(|| ProviderError::from(OpenRouterError::MissingKey))?;
-        self.refresh_snapshot(api_key.as_str())
+        self.refresh_for_service().map(|reading| reading.snapshot)
+    }
+
+    fn cache_identity(&self) -> super::CacheIdentity<'_> {
+        super::CacheIdentity::Unavailable
+    }
+
+    fn key_source(&self) -> Option<&dyn super::api_key::KeySource> {
+        Some(self)
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {
@@ -232,10 +255,6 @@ impl UsageProvider for OpenRouterProvider {
                 .status()
                 .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage)),
         )
-    }
-
-    fn supports_api_key_configuration(&self) -> bool {
-        true
     }
 
     fn save_api_key(&self, value: &str) -> Result<(), ProviderError> {
@@ -263,18 +282,10 @@ impl EndpointOutcome {
         matches!(self, Self::AuthFailure)
     }
 
-    fn error(&self) -> Option<OpenRouterError> {
+    fn error(self) -> Option<OpenRouterError> {
         match self {
-            Self::Failed(OpenRouterError::ConnectionFailed) => {
-                Some(OpenRouterError::ConnectionFailed)
-            }
-            Self::Failed(OpenRouterError::InvalidResponse) => {
-                Some(OpenRouterError::InvalidResponse)
-            }
-            Self::Failed(OpenRouterError::RequestFailed(status)) => {
-                Some(OpenRouterError::RequestFailed(*status))
-            }
-            Self::Success(_) | Self::AuthFailure | Self::Failed(_) => None,
+            Self::Failed(error) => Some(error),
+            Self::Success(_) | Self::AuthFailure => None,
         }
     }
 }
@@ -403,6 +414,38 @@ mod tests {
                 .values[0]
                 .number,
             0.0
+        );
+    }
+
+    #[test]
+    fn throttled_credits_do_not_block_key_metrics_or_retry_immediately() {
+        let credits = test_http::serve_once(429, &[("Retry-After", "90")], "{}");
+        let keys = test_http::serve_once(200, &[], include_str!("fixtures/key.json"));
+        let client = OpenRouterClient::for_test(&credits, &keys, Duration::from_secs(1));
+        let first = client.fetch_credits("test").unwrap_err();
+        assert!(client.fetch_key("test").unwrap().status.is_success());
+        assert_eq!(
+            client.fetch_credits("test").unwrap_err().to_string(),
+            first.to_string()
+        );
+
+        let partial = provider(
+            Some("test"),
+            429,
+            "{}",
+            200,
+            include_str!("fixtures/key.json"),
+        );
+        assert!(partial
+            .refresh()
+            .unwrap()
+            .value_metrics
+            .iter()
+            .any(|m| m.id == "today"));
+        let failed = provider(Some("test"), 500, "{}", 429, "{}");
+        assert_eq!(
+            failed.refresh().unwrap_err().kind(),
+            ProviderErrorKind::RateLimited
         );
     }
 

@@ -2,10 +2,12 @@
   let {
     pending,
     replace = false,
+    provider,
     onSave,
   }: {
     pending: boolean;
     replace?: boolean;
+    provider?: string;
     onSave: (key: string) => void;
   } = $props();
 </script>
@@ -27,17 +29,27 @@
     autocomplete="off"
     required
     maxlength="4096"
-    aria-label="OpenCode Go API key"
-    placeholder={replace ? 'New Go API key' : 'Go API key'}
+    aria-label={`${provider ?? 'OpenCode Go'} API key`}
+    placeholder={provider
+      ? replace
+        ? 'New API key'
+        : 'API key'
+      : replace
+        ? 'New Go API key'
+        : 'Go API key'}
     disabled={pending}
   />
   <button type="submit" disabled={pending}
     >{pending ? 'Checking…' : replace ? 'Replace' : 'Connect'}</button
   >
   <small
-    >{replace
-      ? 'Use a new key for this workspace. Your current key stays active until the new one is verified.'
-      : 'Use one key per workspace. Saved in your system keyring.'}</small
+    >{provider
+      ? replace
+        ? 'The current key stays active until the new one is verified.'
+        : 'Saved in your system keyring. Keys on the same plan may share a balance.'
+      : replace
+        ? 'Use a new key for this workspace. Your current key stays active until the new one is verified.'
+        : 'Use one key per workspace. Saved in your system keyring.'}</small
   >
 </form>
 

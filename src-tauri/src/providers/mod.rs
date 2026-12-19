@@ -9,6 +9,7 @@ mod daily_usage;
 mod detection;
 pub mod devin;
 pub mod grok;
+pub(crate) mod key_profiles;
 pub mod kimi;
 mod log_usage;
 pub mod minimax;
@@ -62,7 +63,8 @@ pub fn provider_family(provider_id: &str) -> &str {
 
 pub fn is_account_provider_id(provider_id: &str) -> bool {
     provider_id.split_once('@').is_some_and(|(family, suffix)| {
-        matches!(family, "claude" | "codex" | "opencode")
+        (matches!(family, "claude" | "codex" | "opencode")
+            || key_profiles::resolver(family).is_some())
             && suffix.len() == 8
             && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
@@ -188,12 +190,31 @@ pub trait UsageProvider: Send + Sync {
 
     fn refresh_for_catalog(
         &self,
-        _catalog: &registry::RegistrySnapshot,
+        catalog: &registry::RegistrySnapshot,
     ) -> Result<ProviderRefresh, ProviderError> {
+        if let Some(source) = self.key_source() {
+            let family = self.definition().id;
+            return api_key::refresh(
+                || source.load_key(),
+                |key| {
+                    if catalog.has_profile(&family, &key.fingerprint()) {
+                        return Err(ProviderError::new(
+                            ProviderErrorKind::Authentication,
+                            "Already tracked by a saved key.",
+                        )
+                        .covered_by_another_account());
+                    }
+                    source.fetch_usage(key.as_str())
+                },
+            );
+        }
         self.refresh_for_service()
     }
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
+        if let Some(source) = self.key_source() {
+            return api_key::refresh(|| source.load_key(), |key| source.fetch_usage(key.as_str()));
+        }
         let snapshot = self.refresh()?;
         Ok(ProviderRefresh {
             snapshot,
@@ -233,8 +254,12 @@ pub trait UsageProvider: Send + Sync {
         None
     }
 
+    fn key_source(&self) -> Option<&dyn api_key::KeySource> {
+        None
+    }
+
     fn supports_api_key_configuration(&self) -> bool {
-        false
+        self.key_source().is_some()
     }
 
     fn account_identity(&self) -> Option<&str> {
@@ -268,6 +293,19 @@ mod tests {
     };
     use crate::models::ProviderErrorKind;
     use tempfile::tempdir;
+
+    #[test]
+    fn saved_keys_use_the_same_strict_account_id_format_as_other_profiles() {
+        for family in ["kimi", "minimax", "openrouter", "zai"] {
+            assert!(super::is_account_provider_id(&format!("{family}@1234abcd")));
+            for suffix in ["", "123", "87654321x", "nothex00", "1234@abc"] {
+                assert!(!super::is_account_provider_id(&format!(
+                    "{family}@{suffix}"
+                )));
+            }
+        }
+        assert!(!super::is_account_provider_id("unknown@1234abcd"));
+    }
 
     #[test]
     fn remembered_default_account_is_stable_across_identity_changes() {

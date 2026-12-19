@@ -79,8 +79,12 @@ export function signInOpenCode(providerId?: string) {
   });
 }
 
-export function removeOpenCodeWorkspace(providerId: string) {
-  return invoke<BootstrapState>('remove_opencode_workspace', { providerId });
+export function saveKeyProfile(family: string, key: string, providerId: string | null) {
+  return invoke<BootstrapState>('save_key_profile', { family, providerId, key });
+}
+
+export function removeKeyProfile(providerId: string) {
+  return invoke<BootstrapState>('remove_key_profile', { providerId });
 }
 
 export function removeCodexProfile(providerId: string) {

@@ -260,6 +260,13 @@ impl ProviderService {
         if source.is_some() {
             flights.insert(id.to_owned(), Arc::new(RefreshFlight::new()));
             states.insert(id.to_owned(), ProviderViewState::default());
+            // The default key can change externally between refreshes.
+            // Hide its last reading when that key gets its own card.
+            if let Some(automatic) = states.get_mut(provider_family(id)) {
+                if automatic.snapshot_identity.as_deref() == Some(identity) {
+                    automatic.covered = true;
+                }
+            }
         } else {
             states.remove(id);
         }
@@ -580,7 +587,12 @@ impl ProviderService {
                 }
             };
             let refresh_result = refresh_result.and_then(|refresh| {
-                validate_snapshot(&self.registry, &provider_id, refresh.snapshot.clone())?;
+                validate_snapshot(&self.registry, &provider_id, refresh.snapshot.clone()).map_err(
+                    |mut error| {
+                        error.attempted_identity.clone_from(&refresh.cache_identity);
+                        error
+                    },
+                )?;
                 Ok(refresh)
             });
             match &refresh_result {
@@ -782,20 +794,30 @@ impl ProviderService {
         result: Result<ProviderRefresh, ProviderError>,
     ) -> ProviderViewState {
         // A profile may have been attached while the automatic request was in flight.
-        let result = result.and_then(|refresh| {
-            if refresh.account.as_ref().is_some_and(|account| {
-                self.registry
-                    .snapshot()
-                    .has_profile(account.provider_id, &account.identity)
-            }) {
-                return Err(ProviderError::new(
-                    ProviderErrorKind::Authentication,
-                    "Already tracked by a connected profile.",
-                )
-                .covered_by_another_account());
-            }
-            Ok(refresh)
-        });
+        let result = result
+            .map_err(|error| {
+                if error.attempted_identity.as_deref().is_some_and(|identity| {
+                    self.registry.snapshot().has_profile(provider_id, identity)
+                }) {
+                    error.covered_by_another_account()
+                } else {
+                    error
+                }
+            })
+            .and_then(|refresh| {
+                if refresh.account.as_ref().is_some_and(|account| {
+                    self.registry
+                        .snapshot()
+                        .has_profile(account.provider_id, &account.identity)
+                }) {
+                    return Err(ProviderError::new(
+                        ProviderErrorKind::Authentication,
+                        "Already tracked by a connected profile.",
+                    )
+                    .covered_by_another_account());
+                }
+                Ok(refresh)
+            });
         // A saved key owns the quota. Keep only the automatic source's device
         // history in memory and never cache it as the account's quota reading.
         let covered_key = result.as_ref().is_ok_and(|refresh| {
@@ -850,7 +872,37 @@ impl ProviderService {
         } else {
             result
         };
+        // Keyring discovery runs off the startup thread. Only now can a failed
+        // first refresh prove which cached reading is safe to show offline.
+        let fallback = result.as_ref().err().and_then(|error| {
+            let identity = error.attempted_identity.as_deref()?;
+            if error.discards_snapshot()
+                || !self
+                    .registry
+                    .runtime(provider_id)?
+                    .supports_api_key_configuration()
+                || self
+                    .provider_state(provider_id)
+                    .snapshot_identity
+                    .as_deref()
+                    == Some(identity)
+            {
+                return None;
+            }
+            let snapshot = self
+                .storage
+                .load_snapshot_for_identity(
+                    provider_id,
+                    crate::providers::CacheIdentity::Resolved(identity),
+                )
+                .ok()??;
+            Some(ProviderViewState::from_cache(snapshot, Some(identity)))
+        });
         self.update_state(provider_id, |state| {
+            if let Some(mut cached) = fallback {
+                cached.last_attempt_at = state.last_attempt_at;
+                *state = cached;
+            }
             merge_refresh_result(state, result);
             state.covered |= covered_key;
             if cache_error {
@@ -1222,6 +1274,14 @@ mod tests {
     }
 
     impl UsageProvider for CredentialProvider {
+        fn supports_api_key_configuration(&self) -> bool {
+            true
+        }
+
+        fn cache_identity(&self) -> crate::providers::CacheIdentity<'_> {
+            crate::providers::CacheIdentity::Unavailable
+        }
+
         fn definition(&self) -> ProviderDefinition {
             test_definition(self.id)
         }
@@ -1379,6 +1439,38 @@ mod tests {
             ),
         );
         assert!(state.account_label.is_none());
+    }
+
+    #[test]
+    fn deferred_key_cache_recovers_only_after_an_exact_offline_match() {
+        let directory = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
+        let provider = Arc::new(CredentialProvider {
+            id: "keyed",
+            credential: Arc::new(Mutex::new(None)),
+            calls: Arc::new(AtomicUsize::new(0)),
+            active: Arc::new(AtomicUsize::new(0)),
+            maximum: Arc::new(AtomicUsize::new(0)),
+            delay: Duration::ZERO,
+        });
+        let registry = Arc::new(ProviderRegistry::new(vec![provider]).unwrap());
+        storage
+            .save_snapshot_for_identity(&test_snapshot("keyed"), Some("first"))
+            .unwrap();
+        let service = ProviderService::new(registry, storage.clone());
+        assert!(service.provider_state("keyed").snapshot.is_none());
+        let fail = |identity: &str| {
+            let mut error = ProviderError::new(ProviderErrorKind::RateLimited, "Try later");
+            error.attempted_identity = Some(identity.to_owned());
+            service.apply_refresh_result("keyed", Err(error))
+        };
+        assert!(fail("other").snapshot.is_none());
+        let recovered = fail("first");
+        assert_eq!(recovered.source, SnapshotSource::Cache);
+        assert_eq!(recovered.error_kind, Some(ProviderErrorKind::RateLimited));
+        assert!(fail("other").snapshot.is_none());
+        storage.save_snapshot(&test_snapshot("keyed")).unwrap();
+        assert!(fail("first").snapshot.is_none());
     }
 
     #[test]

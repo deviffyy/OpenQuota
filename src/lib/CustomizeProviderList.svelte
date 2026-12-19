@@ -4,7 +4,7 @@
   import type { ProviderCatalogIndex } from './metrics';
   import Icon from './Icon.svelte';
   import ProviderIcon from './ProviderIcon.svelte';
-  import WorkspaceKeyForm from './WorkspaceKeyForm.svelte';
+  import AccountKeyForm from './AccountKeyForm.svelte';
   import ClaudeProfileSetup from './ClaudeProfileSetup.svelte';
   import { reorderFlip } from './motion';
   import { pointerReorder } from './pointerReorder';
@@ -26,6 +26,7 @@
       folder: () => void;
       localProfile: () => void;
       workspace: (key: string) => void;
+      apiKey: (family: string, key: string) => void;
       consoleLogin: () => void;
       waitingForConsole: boolean;
       cancel: () => void;
@@ -46,19 +47,27 @@
     accounts,
   }: Props = $props();
   let adding = $state(false);
-  let workspace = $state(false);
-  let localProfile = $state(false);
+  let option = $state<'local' | 'workspace' | 'apiKey' | null>(null);
+  let keyFamily = $state('');
+  const keyProviders = $derived(
+    catalog.providers.filter((p) => catalog.supportsApiKeyConfiguration(p.id)),
+  );
   const visible = $derived(
     settings.providers.filter(
-      ({ id }) =>
+      ({ id, detected }) =>
         catalog.provider(id) &&
-        (!accounts || (accounts.ids.includes(id) && !viewState.providers[id]?.covered)),
+        (!accounts ||
+          ((accounts.ids.includes(id) || (detected && catalog.supportsApiKeyConfiguration(id))) &&
+            !viewState.providers[id]?.covered)),
     ),
   );
   function connectionLabel(id: string) {
     const provider = viewState.providers[id];
-    if (provider?.errorKind === 'authentication') return 'Sign-in required';
+    const usesKey = catalog.isApiKeyProfile(id) || catalog.supportsApiKeyConfiguration(id);
+    if (provider?.errorKind === 'authentication')
+      return usesKey ? 'Check API key' : 'Sign-in required';
     if (provider?.error) return 'Needs attention';
+    if (usesKey) return catalog.isApiKeyProfile(id) ? 'Saved API key' : 'Default API key';
     if (catalog.isLocalProfile(id)) return 'Claude Code status line';
     if (catalog.isKeyProfile(id))
       return catalog.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
@@ -99,7 +108,8 @@
       disabled={accounts.pending}
       onclick={() => {
         adding = !adding;
-        workspace = false;
+        option = null;
+        keyFamily = '';
       }}
     >
       <Icon name="add" size={18} />
@@ -146,39 +156,75 @@
           type="button"
           class="screen-cross-link account-option"
           disabled={accounts.pending}
-          aria-expanded={localProfile}
-          onclick={() => {
-            localProfile = !localProfile;
-            workspace = false;
-          }}
+          aria-expanded={option === 'local'}
+          onclick={() => (option = option === 'local' ? null : 'local')}
         >
-          <Icon name={localProfile ? 'chevron-down' : 'chevron-right'} size={13} />
+          <Icon name={option === 'local' ? 'chevron-down' : 'chevron-right'} size={13} />
           <span><b>Claude Code</b><small>Link a local status line</small></span>
         </button>
-        {#if localProfile}
+        {#if option === 'local'}
           <ClaudeProfileSetup pending={accounts.pending} onChoose={accounts.localProfile} />
         {/if}
         <button
           type="button"
           class="screen-cross-link account-option"
           disabled={accounts.pending}
-          aria-expanded={workspace}
-          onclick={() => {
-            workspace = !workspace;
-            localProfile = false;
-          }}
+          aria-expanded={option === 'workspace'}
+          onclick={() => (option = option === 'workspace' ? null : 'workspace')}
         >
-          <Icon name={workspace ? 'chevron-down' : 'chevron-right'} size={13} />
+          <Icon name={option === 'workspace' ? 'chevron-down' : 'chevron-right'} size={13} />
           <span><b>OpenCode Go</b><small>Sign in or use a workspace API key</small></span>
         </button>
-        {#if workspace}
+        {#if option === 'workspace'}
           <button
             type="button"
             class="profile-action"
             disabled={accounts.pending}
             onclick={accounts.consoleLogin}>Sign in with OpenCode CLI</button
           >
-          <WorkspaceKeyForm pending={accounts.pending} onSave={accounts.workspace} />
+          <AccountKeyForm pending={accounts.pending} onSave={accounts.workspace} />
+        {/if}
+        {#if keyProviders.length}
+          <button
+            type="button"
+            class="screen-cross-link account-option"
+            aria-expanded={option === 'apiKey'}
+            disabled={accounts.pending}
+            onclick={() => {
+              option = option === 'apiKey' ? null : 'apiKey';
+              keyFamily = '';
+            }}
+          >
+            <Icon name={option === 'apiKey' ? 'chevron-down' : 'chevron-right'} size={13} />
+            <span
+              ><b>API key</b><small>{keyProviders.map((p) => p.displayName).join(', ')}</small
+              ></span
+            >
+          </button>
+          {#if option === 'apiKey'}
+            <div class="key-providers" role="group" aria-label="API key provider">
+              {#each keyProviders as provider (provider.id)}
+                <button
+                  type="button"
+                  disabled={accounts.pending}
+                  aria-pressed={keyFamily === provider.id}
+                  onclick={() => (keyFamily = provider.id)}
+                >
+                  <ProviderIcon providerId={provider.id} size={14} />
+                  {provider.displayName}
+                </button>
+              {/each}
+            </div>
+            {#if keyFamily}
+              {#key keyFamily}
+                <AccountKeyForm
+                  provider={catalog.displayName(keyFamily)}
+                  pending={accounts.pending}
+                  onSave={(value) => accounts?.apiKey(keyFamily, value)}
+                />
+              {/key}
+            {/if}
+          {/if}
         {/if}
       {/if}
     {/if}
@@ -285,6 +331,27 @@
   }
   .account-option {
     margin: 0 0 6px;
+  }
+  .key-providers {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    margin: 0 6px 10px;
+  }
+  .key-providers button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--separator);
+    border-radius: 6px;
+    background: var(--card);
+    color: var(--text);
+    padding: 7px;
+    font-size: 12px;
+  }
+  .key-providers button:hover,
+  .key-providers button[aria-pressed='true'] {
+    border-color: var(--meter-fill);
   }
   .profile-action {
     display: block;

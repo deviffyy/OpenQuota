@@ -99,6 +99,10 @@ export class ProviderCatalogIndex {
     return this.#keyIds.has(id);
   }
 
+  isApiKeyProfile(id: string) {
+    return this.isKeyProfile(id) && this.supportsApiKeyConfiguration(this.groupId(id));
+  }
+
   metric(id: string) {
     return this.#metricsById.get(id);
   }

@@ -1,9 +1,10 @@
 use std::{fs, path::PathBuf, sync::Arc};
 
-use crate::models::ApiKeyStatus;
+use crate::models::{ApiKeyStatus, ProviderErrorKind, ProviderSnapshot, SnapshotSource};
 use zeroize::Zeroizing;
 
 use super::credential_store::{delete_owned_password, read_owned_password, write_owned_password};
+use super::{ProviderError, ProviderRefresh};
 
 const SERVICE: &str = "io.github.deviffyy.openquota.api-key";
 
@@ -30,9 +31,55 @@ impl SecretString {
         self.0.as_str()
     }
 
+    pub(super) fn fingerprint(&self) -> String {
+        crate::hashing::sha256_hex(self.as_str().as_bytes())
+    }
+
     fn len(&self) -> usize {
         self.0.len()
     }
+}
+
+pub trait KeySource {
+    fn load_key(&self) -> Result<SecretString, ProviderError>;
+    fn fetch_usage(&self, key: &str) -> Result<ProviderSnapshot, ProviderError>;
+}
+
+/// Read the effective key again after I/O. A config file or keyring change
+/// can race a refresh even when no settings command is running.
+pub(super) fn refresh(
+    load: impl Fn() -> Result<SecretString, ProviderError>,
+    fetch: impl FnOnce(&SecretString) -> Result<ProviderSnapshot, ProviderError>,
+) -> Result<ProviderRefresh, ProviderError> {
+    let key = load().map_err(ProviderError::without_snapshot)?;
+    let result = fetch(&key);
+    let current = load().map_err(ProviderError::without_snapshot)?;
+    if current.as_str() != key.as_str() {
+        return Err(ProviderError::new(
+            ProviderErrorKind::Authentication,
+            "The API key changed. Refresh to read usage for the new key.",
+        )
+        .without_snapshot());
+    }
+    let identity = key.fingerprint();
+    let snapshot = result.map_err(|mut error| {
+        error.attempted_identity = Some(identity.clone());
+        if matches!(
+            error.kind(),
+            ProviderErrorKind::Authentication | ProviderErrorKind::Permission
+        ) {
+            error.without_snapshot()
+        } else {
+            error
+        }
+    })?;
+    Ok(ProviderRefresh {
+        snapshot,
+        cache_identity: Some(identity),
+        source: SnapshotSource::Live,
+        account_label: None,
+        account: None,
+    })
 }
 
 pub trait SecretBackend: Send + Sync {
@@ -166,7 +213,7 @@ impl ApiKeyStore {
             Ok(None) => Ok(self.external_key().map(|(value, _)| value)),
             Err(error) => match self.external_key() {
                 Some((value, _)) => {
-                    report_external_fallback(&self.provider_id, &error);
+                    report_external_fallback(&self.provider_id);
                     Ok(Some(value))
                 }
                 None => Err(error),
@@ -178,8 +225,8 @@ impl ApiKeyStore {
         let external = self.external_key().map(|(_, status)| status);
         let saved = match self.saved_key() {
             Ok(value) => value.is_some(),
-            Err(error) if external.is_some() => {
-                report_external_fallback(&self.provider_id, &error);
+            Err(_) if external.is_some() => {
+                report_external_fallback(&self.provider_id);
                 return Ok(external.expect("external source checked above"));
             }
             Err(error) => return Err(error),
@@ -263,10 +310,10 @@ impl ApiKeyStore {
     }
 }
 
-fn report_external_fallback(provider_id: &str, error: &str) {
+fn report_external_fallback(provider_id: &str) {
     crate::app_warn!(
         &format!("auth:{provider_id}"),
-        "system credential store unavailable; using external API key source ({error})"
+        "system credential store unavailable, using external API key source"
     );
 }
 
@@ -322,6 +369,47 @@ mod tests {
 
     #[derive(Default)]
     struct MemorySecrets(Mutex<HashMap<String, Vec<u8>>>);
+
+    #[test]
+    fn switching_or_removing_the_key_during_a_request_discards_its_result() {
+        use crate::{models::ProviderErrorKind, providers::ProviderError};
+        let store = ApiKeyStore::in_memory();
+        for remove in [false, true] {
+            store.save("before").unwrap();
+            let error = super::refresh(
+                || {
+                    store.load().unwrap().ok_or_else(|| {
+                        ProviderError::new(ProviderErrorKind::Authentication, "Missing")
+                    })
+                },
+                |key| {
+                    assert_eq!(key.as_str(), "before");
+                    if remove {
+                        store.delete().unwrap();
+                    } else {
+                        store.save("after").unwrap();
+                        return Ok(crate::models::ProviderSnapshot {
+                            provider_id: "keyed".into(),
+                            plan: Some("Previous".into()),
+                            quotas: Vec::new(),
+                            value_metrics: Vec::new(),
+                            status_metrics: Vec::new(),
+                            notices: Vec::new(),
+                            usage: Default::default(),
+                            warnings: Vec::new(),
+                            refreshed_at: chrono::Utc::now(),
+                        });
+                    }
+                    Err(ProviderError::new(ProviderErrorKind::RateLimited, "Wait"))
+                },
+            )
+            .err()
+            .unwrap();
+            assert!(error.discards_snapshot());
+            assert_eq!(error.kind(), ProviderErrorKind::Authentication);
+            assert!(error.attempted_identity.is_none());
+        }
+    }
 
     impl ApiKeyStore {
         pub(crate) fn in_memory() -> Self {
