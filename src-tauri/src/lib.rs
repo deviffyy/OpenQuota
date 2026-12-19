@@ -398,6 +398,10 @@ pub fn run() {
                 Arc::new(GrokProvider::new(storage.clone(), pricing.clone())?)
                     as Arc<dyn UsageProvider>,
                 Arc::new(OpenCodeProvider::new(pricing.clone())) as Arc<dyn UsageProvider>,
+            ]);
+            providers.extend(providers::opencode::workspaces::saved(&storage)?);
+            app.manage(storage.clone());
+            providers.extend(vec![
                 Arc::new(OpenRouterProvider::new()?) as Arc<dyn UsageProvider>,
                 Arc::new(ZaiProvider::new()) as Arc<dyn UsageProvider>,
                 Arc::new(KimiProvider::new()?) as Arc<dyn UsageProvider>,
@@ -503,6 +507,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap::get_bootstrap_state,
             commands::accounts::add_codex_profile,
+            commands::accounts::add_opencode_workspace,
+            commands::accounts::remove_opencode_workspace,
             commands::accounts::sign_in_codex,
             commands::accounts::cancel_codex_sign_in,
             commands::accounts::remove_codex_profile,

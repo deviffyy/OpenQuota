@@ -15,6 +15,7 @@ pub mod minimax;
 pub mod opencode;
 pub mod openrouter;
 mod pi_usage;
+mod rate_limit;
 mod registry;
 #[cfg(test)]
 pub mod test_http;
@@ -34,7 +35,7 @@ pub fn provider_family(provider_id: &str) -> &str {
 
 pub fn is_account_provider_id(provider_id: &str) -> bool {
     provider_id.split_once('@').is_some_and(|(family, suffix)| {
-        matches!(family, "claude" | "codex")
+        matches!(family, "claude" | "codex" | "opencode")
             && suffix.len() == 8
             && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
@@ -100,6 +101,7 @@ pub struct ProviderError {
     message: String,
     discard_snapshot: bool,
     pub(crate) covered: bool,
+    pub(crate) attempted_identity: Option<String>,
 }
 
 impl ProviderError {
@@ -109,6 +111,7 @@ impl ProviderError {
             message: message.into(),
             discard_snapshot: false,
             covered: false,
+            attempted_identity: None,
         }
     }
 
@@ -176,6 +179,10 @@ pub trait UsageProvider: Send + Sync {
     }
 
     fn is_browser_profile(&self) -> bool {
+        false
+    }
+
+    fn is_key_profile(&self) -> bool {
         false
     }
 

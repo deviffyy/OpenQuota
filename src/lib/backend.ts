@@ -29,12 +29,34 @@ export function signInCodex(providerId?: string) {
   return invoke<BootstrapState | null>('sign_in_codex', { providerId: providerId ?? null });
 }
 
+export function onCodexDeviceCode(handler: PayloadHandler<string>) {
+  return listen<string>('codex-device-code', (event) => handler(event.payload), { target: 'main' });
+}
+
+export function signInCodexWithDevice(providerId?: string) {
+  return invoke<BootstrapState | null>('sign_in_codex', {
+    providerId: providerId ?? null,
+    deviceCode: true,
+  });
+}
+
 export function cancelCodexSignIn() {
   return invoke<void>('cancel_codex_sign_in');
 }
 
 export function addCodexProfile() {
   return invoke<BootstrapState | null>('add_codex_profile');
+}
+
+export function saveOpenCodeWorkspace(key: string, providerId?: string) {
+  return invoke<BootstrapState>(
+    'add_opencode_workspace',
+    providerId ? { key, providerId } : { key },
+  );
+}
+
+export function removeOpenCodeWorkspace(providerId: string) {
+  return invoke<BootstrapState>('remove_opencode_workspace', { providerId });
 }
 
 export function removeCodexProfile(providerId: string) {

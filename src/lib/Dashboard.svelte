@@ -153,13 +153,7 @@
     catalog.groupAccounts(dashboardProviders).map(([id, accounts]) => ({
       id,
       accounts,
-      // The automatic CLI card can be hidden by a matching connected profile,
-      // while its local logs still contribute to the provider total.
-      hasLocalSource:
-        catalog.sharedFamilies.has(id) &&
-        settings.providers.some(
-          (p) => p.enabled && catalog.groupId(p.id) === id && !catalog.isBrowserProfile(p.id),
-        ),
+      hasLocalSource: catalog.hasLocalSource(id, settings),
     })),
   );
   const providerUsage = $derived([
@@ -170,7 +164,7 @@
         usage: viewState.providers[provider.id]?.snapshot?.usage ?? emptyUsage,
       })),
     ...Object.entries(viewState.sharedUsage ?? {})
-      .filter(([family]) => catalog.sharedFamilies.has(family))
+      .filter(([family]) => groups.some((group) => group.id === family && group.hasLocalSource))
       .map(([family, usage]) => ({ id: `${family}@shared`, usage })),
   ]);
 
@@ -181,7 +175,7 @@
     };
     (customization ? onCustomizationChange : onSettingsChange)(changed);
   }
-  function toggleDemandMetrics(provider: ProviderLayout) {
+  function beginDemandMorph() {
     window.clearTimeout(demandMorphTimer);
     demandMorphing = !reducedMotion;
     if (demandMorphing) {
@@ -191,6 +185,9 @@
       );
     }
     onContentMorph();
+  }
+  function toggleDemandMetrics(provider: ProviderLayout) {
+    beginDemandMorph();
     updateProvider({ ...provider, expanded: !provider.expanded }, false);
   }
   onDestroy(() => window.clearTimeout(demandMorphTimer));
@@ -499,7 +496,14 @@
         {@render accountCard(account, grouped, id)}
       {/each}
       {#if hasLocalSource}
-        <LocalHistory {id} {catalog} {settings} history={viewState.sharedUsage?.[id]} />
+        <LocalHistory
+          {id}
+          {catalog}
+          {settings}
+          {reducedMotion}
+          history={viewState.sharedUsage?.[id]}
+          onToggle={beginDemandMorph}
+        />
       {/if}
     </div>
   </div>

@@ -1,75 +1,100 @@
 <script lang="ts">
+  import { slide } from 'svelte/transition';
   import Icon from './Icon.svelte';
   import UsageMetric from './UsageMetric.svelte';
   import UsageTrend from './UsageTrend.svelte';
   import type { ProviderCatalogIndex } from './metrics';
-  import type { AppSettings, UsageHistory } from './types';
+  import { springMotion } from './motion';
+  import type { AppSettings, MetricLayout, UsageHistory } from './types';
 
   interface Props {
     id: string;
     catalog: ProviderCatalogIndex;
     settings: AppSettings;
     history?: UsageHistory;
+    reducedMotion: boolean;
+    onToggle: () => void;
   }
-  let { id, catalog, settings, history }: Props = $props();
+  let { id, catalog, settings, history, reducedMotion, onToggle }: Props = $props();
   let open = $state(false);
   const metrics = $derived(
     settings.providers
       .find((p) => p.id === id)
       ?.metrics.filter((m) => m.enabled && catalog.isSharedMetric(m.id)) ?? [],
   );
+  const visible = $derived(metrics.filter((m) => m.section === 'alwaysVisible'));
+  const details = $derived(metrics.filter((m) => m.section === 'onDemand'));
+  const note = 'Local logs may include activity from multiple accounts.';
 </script>
 
+{#snippet reading(layout: MetricLayout)}
+  {@const metric = catalog.metric(layout.id)}
+  {#if metric?.source.kind === 'trend'}
+    <UsageTrend daily={history?.daily ?? []} sourceNote={catalog.localUsageSourceNote(id)} />
+  {:else if metric?.source.kind === 'usage'}
+    <UsageMetric label={metric.label} period={history?.[metric.source.period] ?? null} />
+  {/if}
+{/snippet}
+
 {#if metrics.length}
-  <section class="local-history" aria-label={`${catalog.displayName(id)} local usage`}>
-    {#if history}
+  <section
+    class="provider-card history-rows"
+    aria-label={`${catalog.displayName(id)} usage history`}
+  >
+    <div class="summary-row">
+      {#if visible.length}
+        <div class="reading">{@render reading(visible[0])}</div>
+      {:else}
+        <strong>Usage</strong>
+      {/if}
+      <span class="history-info" role="img" data-tooltip={note} aria-label={note}>
+        <Icon name="about" size={13} strokeWidth={1.9} />
+      </span>
+    </div>
+    {#each visible.slice(1) as metric (metric.id)}
+      {@render reading(metric)}
+    {/each}
+    {#if details.length}
       <button
-        class="history-toggle"
+        class="demand-divider"
         type="button"
+        aria-label={`${open ? 'Hide' : 'Show'} ${catalog.displayName(id)} usage details`}
         aria-expanded={open}
-        onclick={() => (open = !open)}
+        onclick={() => {
+          onToggle();
+          open = !open;
+        }}
       >
-        Local usage
-        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={11} />
+        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={10} strokeWidth={2.2} />
       </button>
       {#if open}
-        <p>Estimates from this device. Activity can span multiple accounts.</p>
-        {#each metrics as layout (layout.id)}
-          {@const metric = catalog.metric(layout.id)}
-          {#if metric?.source.kind === 'trend'}
-            <UsageTrend daily={history.daily} sourceNote={catalog.localUsageSourceNote(id)} />
-          {:else if metric?.source.kind === 'usage'}
-            <UsageMetric label={metric.label} period={history[metric.source.period]} />
-          {/if}
-        {/each}
+        <div transition:slide={springMotion(reducedMotion)}>
+          {#each details as metric (metric.id)}
+            {@render reading(metric)}
+          {/each}
+        </div>
       {/if}
-    {:else}
-      <p role="status">Local usage unavailable</p>
     {/if}
   </section>
 {/if}
 
 <style>
-  .local-history {
-    background: var(--card);
-    border-radius: 0 0 12px 12px;
-    padding: 0 10px 3px;
-    color: var(--secondary);
-    font-size: 11px;
+  .history-rows.provider-card {
     border-top: 1px solid var(--separator);
+    border-radius: 0 0 12px 12px;
   }
-  .history-toggle {
-    width: 100%;
+  .summary-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 8px 4px 5px;
-    font-size: 12px;
-    font-weight: 550;
+    padding-right: 14px;
   }
-  p {
-    margin: 0;
-    padding: 4px 4px 8px;
-    line-height: 1.4;
+  .reading {
+    flex: 1;
+    min-width: 0;
+  }
+  strong {
+    flex: 1;
+    padding: 6px 14px;
+    font-size: 12px;
   }
 </style>

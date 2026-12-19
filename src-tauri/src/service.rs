@@ -20,6 +20,8 @@ use crate::{
 // Cursor can make several bounded requests in sequence; allow its full healthy network budget
 // before quarantining the synchronous provider worker.
 const PROVIDER_REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
+// Each connected profile may start a separate CLI process or network request.
+const MAX_CONCURRENT_PROFILE_REFRESHES: usize = 4;
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +46,7 @@ pub struct ProviderService {
     shared_usage: RwLock<BTreeMap<String, UsageHistory>>,
     pub(crate) history_scan: tokio::sync::Mutex<()>,
     refresh_flights: Mutex<HashMap<String, Arc<RefreshFlight>>>,
+    profile_slots: Arc<tokio::sync::Semaphore>,
     last_live_refresh: Mutex<HashMap<String, Instant>>,
     last_failed_refresh: Mutex<HashMap<String, Instant>>,
     last_full_refresh_at: RwLock<Option<chrono::DateTime<Utc>>>,
@@ -91,33 +94,33 @@ impl ProviderService {
         let catalog = registry.snapshot();
         for definition in &catalog.catalog().providers {
             let id = definition.id.clone();
-            let mut state =
-                match storage.load_snapshot_for_identity(&id, catalog.cache_identity(&id)) {
-                    Ok(Some(snapshot)) => {
-                        crate::app_debug!("cache", "loaded cached snapshot for {id}");
-                        let recent_read = (Utc::now() - snapshot.refreshed_at)
-                            .to_std()
-                            .ok()
-                            .filter(|age| *age < REFRESH_INTERVAL)
-                            .and_then(|age| Instant::now().checked_sub(age));
-                        if let Some(last_read) = recent_read.filter(|_| {
-                            registry.runtime(&id).is_some_and(|provider| {
-                                provider.can_reuse_saved_snapshot(&snapshot)
-                            })
-                        }) {
-                            last_live_refresh.insert(id.clone(), last_read);
-                        }
-                        ProviderViewState::from_cache(snapshot)
+            let identity = catalog.cache_identity(&id);
+            let mut state = match storage.load_snapshot_for_identity(&id, identity) {
+                Ok(Some(snapshot)) => {
+                    crate::app_debug!("cache", "loaded cached snapshot for {id}");
+                    let recent_read = (Utc::now() - snapshot.refreshed_at)
+                        .to_std()
+                        .ok()
+                        .filter(|age| *age < REFRESH_INTERVAL)
+                        .and_then(|age| Instant::now().checked_sub(age));
+                    if let Some(last_read) = recent_read.filter(|_| {
+                        registry
+                            .runtime(&id)
+                            .is_some_and(|provider| provider.can_reuse_saved_snapshot(&snapshot))
+                    }) {
+                        last_live_refresh.insert(id.clone(), last_read);
                     }
-                    Ok(None) => ProviderViewState::default(),
-                    Err(error) => {
-                        crate::app_warn!(
-                            "cache",
-                            "cached snapshot for {id} could not be loaded: {error}"
-                        );
-                        ProviderViewState::default()
-                    }
-                };
+                    ProviderViewState::from_cache(snapshot, identity.resolved_value())
+                }
+                Ok(None) => ProviderViewState::default(),
+                Err(error) => {
+                    crate::app_warn!(
+                        "cache",
+                        "cached snapshot for {id} could not be loaded: {error}"
+                    );
+                    ProviderViewState::default()
+                }
+            };
             if catalog.covered_at_launch(&id) {
                 state = ProviderViewState {
                     covered: true,
@@ -135,6 +138,9 @@ impl ProviderService {
             shared_usage: RwLock::new(BTreeMap::new()),
             history_scan: tokio::sync::Mutex::new(()),
             refresh_flights: Mutex::new(refresh_flights),
+            profile_slots: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_PROFILE_REFRESHES,
+            )),
             last_live_refresh: Mutex::new(last_live_refresh),
             last_failed_refresh: Mutex::new(HashMap::new()),
             last_full_refresh_at: RwLock::new(None),
@@ -151,7 +157,7 @@ impl ProviderService {
         identity: &str,
         connection: Option<(
             Arc<dyn crate::providers::UsageProvider>,
-            &str,
+            crate::settings::ProfileSource<'_>,
             ProviderRefresh,
         )>,
     ) -> Result<(), String> {
@@ -163,7 +169,7 @@ impl ProviderService {
         let catalog = self.registry.snapshot();
         let mut providers = catalog.runtimes();
         let mut initial = None;
-        let home = if let Some((runtime, path, reading)) = connection {
+        let source = if let Some((runtime, source, reading)) = connection {
             let family = provider_family(id);
             if settings.active_account_identity(family).as_deref() == Some(identity)
                 && !self.provider_state(family).covered
@@ -180,10 +186,20 @@ impl ProviderService {
                 return Err("This account is already connected.".into());
             }
             if let Some(previous) = catalog.runtime(id) {
-                if !previous.is_browser_profile()
-                    || !runtime.is_browser_profile()
-                    || previous.account_identity() != Some(identity)
-                {
+                let replace = match source {
+                    crate::settings::ProfileSource::ReplaceKey(expected) => {
+                        previous.is_key_profile()
+                            && runtime.is_key_profile()
+                            && previous.account_identity() == Some(expected)
+                    }
+                    crate::settings::ProfileSource::Browser(_) => {
+                        previous.is_browser_profile()
+                            && runtime.is_browser_profile()
+                            && previous.account_identity() == Some(identity)
+                    }
+                    _ => false,
+                };
+                if !replace {
                     return Err("This account is already connected.".into());
                 }
                 let slot = providers
@@ -192,6 +208,9 @@ impl ProviderService {
                     .ok_or("Unknown account.")?;
                 *slot = runtime;
             } else {
+                if matches!(source, crate::settings::ProfileSource::ReplaceKey(_)) {
+                    return Err("Workspace changed. Try again.".into());
+                }
                 let index = catalog
                     .catalog()
                     .providers
@@ -201,7 +220,7 @@ impl ProviderService {
                 providers.insert(index + 1, runtime);
             }
             initial = Some(reading);
-            Some(path)
+            Some(source)
         } else {
             let runtime = catalog.runtime(id).ok_or("Unknown account.")?;
             if !runtime.is_connected_profile()
@@ -223,7 +242,7 @@ impl ProviderService {
             }
         }
         settings
-            .apply_profile_change(next, id, identity, home)
+            .apply_profile_change(next, id, identity, source)
             .map_err(|_| "Could not save this account.")?;
         self.shared_usage
             .write()
@@ -233,7 +252,7 @@ impl ProviderService {
         if let Some(flight) = flights.remove(id) {
             flight.completed_tx.send_replace(u64::MAX);
         }
-        if home.is_some() {
+        if source.is_some() {
             flights.insert(id.to_owned(), Arc::new(RefreshFlight::new()));
             states.insert(id.to_owned(), ProviderViewState::default());
         } else {
@@ -266,6 +285,7 @@ impl ProviderService {
             .catalog()
             .profile_provider_ids
             .iter()
+            .filter(|id| !catalog.catalog().key_profile_ids.contains(id))
             .map(|id| provider_family(id))
             .collect::<BTreeSet<_>>()
         {
@@ -325,12 +345,25 @@ impl ProviderService {
             update_staleness_from_snapshot_age(state);
         }
         let catalog = self.registry.snapshot();
+        let mut shared_usage = self
+            .shared_usage
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for profile in &catalog.catalog().profile_provider_ids {
-            if let Some(snapshot) = providers
-                .get_mut(provider_family(profile))
-                .and_then(|state| state.snapshot.as_mut())
-            {
-                snapshot.usage = UsageHistory::default();
+            let family = provider_family(profile);
+            if let Some(state) = providers.get_mut(family) {
+                if let Some(snapshot) = state.snapshot.as_mut() {
+                    let history = std::mem::take(&mut snapshot.usage);
+                    // Key-only profiles have no local files. The default provider
+                    // already read the device database during its normal refresh.
+                    if catalog.catalog().key_profile_ids.contains(profile)
+                        && !state.stale
+                        && state.error.is_none()
+                    {
+                        shared_usage.entry(family.to_owned()).or_insert(history);
+                    }
+                }
             }
         }
         let last_full_refresh_at = self
@@ -340,11 +373,7 @@ impl ProviderService {
             .and_then(|value| value.to_owned());
         UsageViewState {
             providers,
-            shared_usage: self
-                .shared_usage
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
+            shared_usage,
             last_full_refresh_at,
         }
     }
@@ -457,6 +486,24 @@ impl ProviderService {
                 .ok()
                 .and_then(|state| state.attempt_generation)
                 .unwrap_or_default();
+            // Wait outside the blocking pool, then recheck the flight in case the
+            // account was removed or reconnected while it was queued.
+            let slot = if provider.is_connected_profile() {
+                match tokio::time::timeout(
+                    self.refresh_timeout,
+                    self.profile_slots.clone().acquire_owned(),
+                )
+                .await
+                {
+                    Ok(Ok(permit)) => Ok(Some(permit)),
+                    _ => Err(ProviderError::new(
+                        ProviderErrorKind::Network,
+                        "Account refresh queue timed out.",
+                    )),
+                }
+            } else {
+                Ok(None)
+            };
             let started = Instant::now();
             let tag = format!("plugin:{provider_id}");
             crate::app_info!(&tag, "refresh start (force={force})");
@@ -480,8 +527,11 @@ impl ProviderService {
                 });
             }
             let worker_provider = provider.clone();
-            let mut worker =
-                tauri::async_runtime::spawn_blocking(move || worker_provider.refresh_for_service());
+            let mut worker = tauri::async_runtime::spawn_blocking(move || {
+                // A timed-out worker still occupies a slot until it actually exits.
+                let _slot = slot?;
+                worker_provider.refresh_for_service()
+            });
             let mut late_worker = None;
             let refresh_result = match tokio::time::timeout(self.refresh_timeout, &mut worker).await
             {
@@ -762,7 +812,8 @@ impl ProviderService {
             Err(ProviderError::new(
                 ProviderErrorKind::Storage,
                 "The refreshed account state could not be saved.",
-            ))
+            )
+            .without_snapshot())
         } else {
             result
         };
@@ -947,14 +998,19 @@ fn merge_refresh_result(
                 && (!refresh.snapshot.quotas.is_empty()
                     || !refresh.snapshot.value_metrics.is_empty());
             state.snapshot = Some(refresh.snapshot);
+            state.snapshot_identity = refresh.cache_identity;
             state.account_label = refresh.account_label;
             state.source = refresh.source;
             state.error = None;
             state.error_kind = None;
         }
         Err(error) => {
-            if error.discards_snapshot() {
+            // Only keep a last-good reading if the failed request was for the same login.
+            let switched = error.attempted_identity.is_some()
+                && error.attempted_identity != state.snapshot_identity;
+            if error.discards_snapshot() || switched {
                 state.snapshot = None;
+                state.snapshot_identity = None;
                 state.account_label = None;
                 state.source = SnapshotSource::None;
                 state.stale = false;
@@ -1321,6 +1377,15 @@ mod tests {
 
     #[test]
     fn removing_and_reconnecting_during_refresh_discards_the_old_result() {
+        check_reconnect_during_refresh(false);
+    }
+
+    #[test]
+    fn reconnecting_a_queued_profile_never_starts_the_old_worker() {
+        check_reconnect_during_refresh(true);
+    }
+
+    fn check_reconnect_during_refresh(queued: bool) {
         let directory = tempdir().unwrap();
         let storage = Arc::new(Storage::open(&directory.path().join("db")).unwrap());
         let main = Arc::new(AccountSwitchProvider {
@@ -1359,7 +1424,11 @@ mod tests {
                 .change_profile(
                     id,
                     "work",
-                    Some((runtime, directory.path().to_str().unwrap(), reading)),
+                    Some((
+                        runtime,
+                        crate::settings::ProfileSource::Folder(directory.path().to_str().unwrap()),
+                        reading,
+                    )),
                 )
                 .unwrap();
         };
@@ -1381,10 +1450,20 @@ mod tests {
         assert!(late_automatic.covered && late_automatic.snapshot.is_none());
         assert!(late_automatic.account_label.is_none());
         let previous = service.refresh_flights.lock().unwrap()[id].clone();
+        let slots = queued.then(|| {
+            service
+                .profile_slots
+                .try_acquire_many(super::MAX_CONCURRENT_PROFILE_REFRESHES as u32)
+                .unwrap()
+        });
         let worker = service.clone();
         let refresh = tauri::async_runtime::spawn(async move { worker.refresh(id, true).await });
         wait_until("refresh did not start", || {
-            calls.load(Ordering::SeqCst) == 1
+            if queued {
+                !refresh_runner_is_idle(&service, id)
+            } else {
+                calls.load(Ordering::SeqCst) == 1
+            }
         });
         service.change_profile(id, "work", None).unwrap();
         let settings = service.settings.as_ref().unwrap();
@@ -1397,10 +1476,16 @@ mod tests {
         );
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
+        if queued {
+            let primary = tauri::async_runtime::block_on(service.refresh("codex", true));
+            assert!(primary.snapshot.is_some());
+        }
+        drop(slots);
         tauri::async_runtime::block_on(refresh).unwrap();
         wait_until("old worker did not drain", || {
             Arc::strong_count(&previous) == 1
         });
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(!queued));
         let current = service.provider_state(id);
         assert_eq!(current.snapshot.unwrap().plan.as_deref(), Some("second"));
         assert!(!current.refreshing);
@@ -1409,6 +1494,26 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(cached.plan.as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn failed_cli_switch_drops_the_previous_reading_but_same_account_retries_keep_it() {
+        let mut state = ProviderViewState::from_cache(test_snapshot("codex"), Some("member-key"));
+        state.account_label = Some("personal@example.invalid".into());
+        assert!(!serde_json::to_string(&state)
+            .unwrap()
+            .contains("member-key"));
+        let fail = |identity: &str| {
+            let mut error = ProviderError::new(ProviderErrorKind::Network, "Offline");
+            error.attempted_identity = Some(identity.to_owned());
+            Err(error)
+        };
+        merge_refresh_result(&mut state, fail("member-key"));
+        assert!(state.snapshot.is_some() && state.account_label.is_some());
+        merge_refresh_result(&mut state, fail("other-member"));
+        assert!(state.snapshot.is_none() && state.account_label.is_none());
+        assert!(state.snapshot_identity.is_none());
+        assert_eq!(state.error_kind, Some(ProviderErrorKind::Network));
     }
 
     #[test]

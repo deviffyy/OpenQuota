@@ -118,6 +118,7 @@ impl CodexProfiles {
             },
         };
         Arc::new(CodexProvider {
+            limits: Default::default(),
             profile: Some(profile),
             account_identity: Some(identity),
             storage: self.storage.clone(),
@@ -438,6 +439,7 @@ mod tests {
         cli: &CodexAuthState,
     ) -> (ProviderService, Arc<SettingsService>) {
         let base = CodexProvider {
+            limits: Default::default(),
             profile: None,
             account_identity: cli.identity_key(),
             storage: profiles.storage.clone(),
@@ -497,7 +499,11 @@ mod tests {
                 .change_profile(
                     &id,
                     &identity,
-                    Some((runtime, name, data.into_refresh(&id))),
+                    Some((
+                        runtime,
+                        crate::settings::ProfileSource::Browser(name),
+                        data.into_refresh(&id),
+                    )),
                 )
                 .unwrap();
         };
@@ -615,7 +621,11 @@ mod tests {
             .change_profile(
                 &id,
                 &identity,
-                Some((runtime, home.to_str().unwrap(), reading)),
+                Some((
+                    runtime,
+                    crate::settings::ProfileSource::Folder(home.to_str().unwrap()),
+                    reading,
+                )),
             )
             .unwrap();
         assert!(settings.enabled_provider_ids().contains(&id));
@@ -690,6 +700,11 @@ mod tests {
         let state = tauri::async_runtime::block_on(service.refresh(&id, true));
         assert_eq!(state.error_kind, Some(ProviderErrorKind::RateLimited));
         assert!(state.snapshot.is_some());
+        // The one-shot HTTP server is gone. A second request would fail with a network error.
+        let retry = tauri::async_runtime::block_on(service.refresh(&id, true));
+        assert_eq!(retry.error_kind, Some(ProviderErrorKind::RateLimited));
+        assert_eq!(retry.error, state.error);
+        assert_eq!(retry.snapshot, state.snapshot);
         assert!(service.state().providers["codex"].error.is_none());
         assert!(service.change_profile(&id, "wrong-identity", None).is_err());
         service.change_profile(&id, &identity, None).unwrap();

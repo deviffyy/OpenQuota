@@ -626,6 +626,7 @@ mod tests {
         assert!(evaluator
             .evaluate(
                 &snapshot(SESSION_PERIOD_SECONDS, 10.0),
+                None,
                 &settings,
                 &registry,
                 now,
@@ -634,6 +635,7 @@ mod tests {
         assert!(evaluator
             .evaluate(
                 &snapshot(WEEKLY_PERIOD_SECONDS, 60.0),
+                None,
                 &settings,
                 &registry,
                 now,
@@ -641,6 +643,7 @@ mod tests {
             .is_empty());
         let alerts = evaluator.evaluate(
             &snapshot(SESSION_PERIOD_SECONDS, 60.0),
+            None,
             &settings,
             &registry,
             now,

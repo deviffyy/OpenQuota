@@ -4,6 +4,7 @@
   import type { ProviderCatalogIndex } from './metrics';
   import Icon from './Icon.svelte';
   import ProviderIcon from './ProviderIcon.svelte';
+  import WorkspaceKeyForm from './WorkspaceKeyForm.svelte';
   import { reorderFlip } from './motion';
   import { pointerReorder } from './pointerReorder';
 
@@ -20,7 +21,9 @@
     accounts?: {
       ids: string[];
       add: () => void;
+      device: () => void;
       folder: () => void;
+      workspace: (key: string) => void;
       cancel: () => void;
       signingIn: boolean;
       pending: boolean;
@@ -38,6 +41,8 @@
     reducedMotion,
     accounts,
   }: Props = $props();
+  let adding = $state(false);
+  let workspace = $state(false);
   const visible = $derived(
     settings.providers.filter(
       ({ id }) =>
@@ -50,6 +55,7 @@
     if (provider?.errorKind === 'authentication') return 'Sign-in required';
     if (provider?.error) return 'Needs attention';
     if (catalog.isBrowserProfile(id)) return 'ChatGPT sign-in';
+    if (catalog.isKeyProfile(id)) return 'Go API key';
     return catalog.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
   }
   function updateProvider(provider: ProviderLayout) {
@@ -78,30 +84,66 @@
     <button
       class="screen-cross-link add-account"
       type="button"
+      aria-expanded={adding}
       disabled={accounts.pending}
-      onclick={accounts.add}
+      onclick={() => {
+        adding = !adding;
+        workspace = false;
+      }}
     >
       <Icon name="add" size={18} />
-      <span
-        ><b>{accounts.signingIn ? 'Waiting for sign-in…' : 'Add Codex account'}</b>
-        <small>Sign in with ChatGPT in your browser</small></span
-      >
-      <Icon name="chevron-right" size={13} strokeWidth={2.2} />
+      <span><b>Add account</b></span>
+      <Icon name={adding ? 'chevron-up' : 'chevron-down'} size={13} />
     </button>
-    {#if accounts.signingIn}
-      <button class="profile-action" type="button" onclick={accounts.cancel}>Cancel sign-in</button>
-    {:else}
+    {#if adding || accounts.signingIn}
       <button
-        class="profile-action"
+        class="screen-cross-link account-option"
         type="button"
         disabled={accounts.pending}
-        onclick={accounts.folder}>Use an existing profile folder…</button
+        onclick={accounts.add}
       >
+        <Icon name="chevron-right" size={13} />
+        <span
+          ><b>{accounts.signingIn ? 'Waiting for sign-in…' : 'Add Codex account'}</b>
+          <small>Sign in with ChatGPT in your browser</small></span
+        >
+      </button>
+      {#if accounts.signingIn}
+        <button class="profile-action" type="button" onclick={accounts.cancel}
+          >Cancel sign-in</button
+        >
+      {:else}
+        <div class="sign-in-options">
+          <button
+            class="profile-action"
+            type="button"
+            disabled={accounts.pending}
+            onclick={accounts.device}>Use device code</button
+          >
+          <button
+            class="profile-action"
+            type="button"
+            disabled={accounts.pending}
+            onclick={accounts.folder}>Use existing folder</button
+          >
+        </div>
+        <button
+          type="button"
+          class="screen-cross-link account-option"
+          disabled={accounts.pending}
+          aria-expanded={workspace}
+          onclick={() => (workspace = !workspace)}
+        >
+          <Icon name={workspace ? 'chevron-down' : 'chevron-right'} size={13} />
+          <span><b>OpenCode Go</b><small>Connect a workspace with its API key</small></span>
+        </button>
+        {#if workspace}
+          <WorkspaceKeyForm pending={accounts.pending} onSave={accounts.workspace} />
+        {/if}
+      {/if}
     {/if}
     {#if !visible.length}
-      <p class="empty-accounts">
-        No accounts detected. Sign in with Claude Code or Codex, or add a Codex profile.
-      </p>
+      <p class="empty-accounts">No accounts detected. Add an account or sign in with your CLI.</p>
     {/if}
   {/if}
   <div class="customize-list" role="list">
@@ -109,9 +151,7 @@
       {@const name = catalog.accountTitle(provider.id, viewState, settings.providerNames).name}
       {@const controlName =
         accounts || catalog.isConnectedProfile(provider.id) ? name : provider.id}
-      {@const metricCount = provider.metrics.filter(
-        (metric) => !catalog.isSharedMetric(metric.id),
-      ).length}
+      {@const metricCount = catalog.customizableMetrics(provider, settings).length}
       <div
         role="listitem"
         class:inactive={!provider.enabled}
@@ -179,8 +219,11 @@
 
 <style>
   .add-account {
-    margin: 0;
+    margin: 0 0 8px;
     color: var(--meter-fill);
+  }
+  .account-option {
+    margin: 0 0 6px;
   }
   .profile-action {
     display: block;
@@ -191,6 +234,11 @@
     font-size: 12px;
     padding: 8px 0;
     margin: 0 auto 6px;
+  }
+  .sign-in-options {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
   }
   .profile-action:hover {
     text-decoration: underline;

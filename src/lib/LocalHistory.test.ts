@@ -1,0 +1,34 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { afterEach, expect, it, vi } from 'vitest';
+import { providerCatalog, settingsState } from '../test/appFixtures';
+import LocalHistory from './LocalHistory.svelte';
+import { ProviderCatalogIndex } from './metrics';
+
+afterEach(cleanup);
+
+it('keeps periods accessible without a trend and removes the rows when all are hidden', async () => {
+  const catalog = new ProviderCatalogIndex({
+    ...providerCatalog,
+    profileProviderIds: ['codex@1234abcd'],
+  });
+  const settings = structuredClone(settingsState.settings);
+  const metrics = settings.providers[0].metrics;
+  for (const metric of metrics) metric.enabled = metric.id === 'codex.today';
+  const { rerender } = render(LocalHistory, {
+    id: 'codex',
+    catalog,
+    settings,
+    reducedMotion: true,
+    onToggle: vi.fn(),
+  });
+  expect(screen.queryByText('Usage Trend')).not.toBeInTheDocument();
+  await fireEvent.click(screen.getByRole('button', { name: 'Show Codex usage details' }));
+  expect(screen.getByText('Today')).toBeVisible();
+  expect(screen.getByText('No data')).toBeVisible();
+  expect(screen.queryByText('Yesterday')).not.toBeInTheDocument();
+
+  const hidden = structuredClone(settings);
+  for (const metric of hidden.providers[0].metrics) metric.enabled = false;
+  await rerender({ settings: hidden });
+  expect(screen.queryByRole('region')).not.toBeInTheDocument();
+});

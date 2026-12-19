@@ -31,9 +31,13 @@ pub fn finish_refresh(
     let preferences = settings.get();
     tray_presentation::update(app, state, &preferences, settings.registry());
     notifications.prune(&preferences);
-    for snapshot in state.providers.values().filter_map(notification_snapshot) {
+    for provider in state.providers.values() {
+        let Some(snapshot) = notification_snapshot(provider) else {
+            continue;
+        };
         let alerts = notifications.evaluate(
             snapshot,
+            provider.snapshot_identity.as_deref(),
             &preferences,
             settings.registry(),
             chrono::Utc::now(),

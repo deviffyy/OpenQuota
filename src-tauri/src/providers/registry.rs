@@ -40,6 +40,7 @@ impl ProviderRegistry {
         let mut api_key_provider_ids = Vec::new();
         let mut profile_provider_ids = Vec::new();
         let mut browser_profile_ids = Vec::new();
+        let mut key_profile_ids = Vec::new();
 
         for provider in providers {
             let mut definition = provider.definition();
@@ -69,6 +70,9 @@ impl ProviderRegistry {
             }
             if provider.is_browser_profile() {
                 browser_profile_ids.push(definition.id.clone());
+            }
+            if provider.is_key_profile() {
+                key_profile_ids.push(definition.id.clone());
             }
             runtimes.insert(definition.id.clone(), provider);
             definitions.push(definition);
@@ -115,6 +119,7 @@ impl ProviderRegistry {
                 api_key_provider_ids,
                 profile_provider_ids,
                 browser_profile_ids,
+                key_profile_ids,
             },
             definition_indices,
             metric_indices,

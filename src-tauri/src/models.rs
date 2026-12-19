@@ -230,6 +230,9 @@ pub enum ProviderErrorKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderViewState {
+    // Internal ownership of the current reading, independent of the visible account name.
+    #[serde(skip)]
+    pub(crate) snapshot_identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_label: Option<String>,
     #[serde(default)]
@@ -246,6 +249,7 @@ pub struct ProviderViewState {
 impl Default for ProviderViewState {
     fn default() -> Self {
         Self {
+            snapshot_identity: None,
             account_label: None,
             covered: false,
             snapshot: None,
@@ -260,8 +264,9 @@ impl Default for ProviderViewState {
 }
 
 impl ProviderViewState {
-    pub fn from_cache(snapshot: ProviderSnapshot) -> Self {
+    pub fn from_cache(snapshot: ProviderSnapshot, identity: Option<&str>) -> Self {
         Self {
+            snapshot_identity: identity.map(str::to_owned),
             snapshot: Some(snapshot),
             source: SnapshotSource::Cache,
             ..Self::default()
@@ -579,6 +584,8 @@ pub struct ProviderCatalog {
     pub profile_provider_ids: Vec<String>,
     #[serde(default)]
     pub browser_profile_ids: Vec<String>,
+    #[serde(default)]
+    pub key_profile_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
