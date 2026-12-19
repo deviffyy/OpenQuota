@@ -181,6 +181,7 @@ export interface ProviderDefinition {
 
 export interface ProviderCatalog {
   providers: ProviderDefinition[];
+  combinableFamilies?: string[];
   accountAliases?: Record<string, string>;
   apiKeyProviderIds?: string[];
   profileProviderIds?: string[];
@@ -215,6 +216,7 @@ export interface AppSettings {
   knownProviderIds: string[];
   providerNames: Record<string, string>;
   hideAccountNames: boolean;
+  combinedAccounts?: string[];
   showTotalSpend: boolean;
   theme: 'system' | 'light' | 'dark';
   density: 'default' | 'compact';

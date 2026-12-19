@@ -5,11 +5,14 @@ use crate::tray_icon;
 use crate::{
     models::{
         AppSettings, MetricDefinition, MetricSource, MetricValue, MetricValueKind,
-        ProviderSnapshot, QuotaFormat, UsageDisplay, UsagePeriod, UsagePeriodSelection,
+        ProviderSnapshot, QuotaFormat, QuotaWindow, UsageDisplay, UsagePeriod,
+        UsagePeriodSelection, ValueMetric,
     },
-    providers::ProviderRegistry,
+    providers::{provider_family, ProviderRegistry},
     service::UsageViewState,
 };
+
+mod combined;
 
 const TRAY_ID: &str = "openquota-tray";
 
@@ -22,7 +25,6 @@ struct TrayMetric {
 
 #[derive(Debug, Clone, PartialEq)]
 struct TrayGroup {
-    #[cfg(any(target_os = "macos", test))]
     provider_id: String,
     metrics: Vec<TrayMetric>,
 }
@@ -187,16 +189,16 @@ fn primary_gauge(groups: &[TrayGroup]) -> Option<TrayGauge> {
 fn text_groups(groups: &[TrayGroup]) -> Vec<crate::menu_bar::TextGroup> {
     groups
         .iter()
-        .map(|group| crate::menu_bar::TextGroup {
-            provider_id: group.provider_id.clone(),
-            values: group
+        .flat_map(|group| {
+            // A combined row can have distinct pins from several accounts.
+            group
                 .metrics
-                .iter()
-                .take(crate::settings::MAX_PINS_PER_PROVIDER)
-                .map(|metric| metric.value.clone())
-                .collect(),
+                .chunks(crate::settings::MAX_PINS_PER_PROVIDER)
+                .map(|chunk| crate::menu_bar::TextGroup {
+                    provider_id: group.provider_id.clone(),
+                    values: chunk.iter().map(|metric| metric.value.clone()).collect(),
+                })
         })
-        .filter(|group| !group.values.is_empty())
         .collect()
 }
 
@@ -206,39 +208,69 @@ fn resolved_groups(
     registry: &ProviderRegistry,
 ) -> Vec<TrayGroup> {
     let registry = registry.snapshot();
-    settings
-        .providers
-        .iter()
-        .filter(|provider| provider.enabled)
-        .filter_map(|provider| {
-            let definition = registry.definition(&provider.id)?;
-            let snapshot = state
-                .providers
-                .get(&provider.id)
-                .and_then(|state| state.snapshot.as_ref())?;
-            let metrics = provider
-                .metrics
-                .iter()
-                .filter(|metric| metric.pinned)
-                .filter_map(|metric| {
-                    let metric_definition = registry.metric(&metric.id)?;
-                    let mut resolved =
-                        tray_metric(metric_definition, snapshot, settings.usage_display)?;
-                    resolved.detail = format!(
-                        "{} {}",
-                        settings.provider_display_name(definition, registry.catalog()),
-                        resolved.detail
-                    );
-                    Some(resolved)
-                })
-                .collect::<Vec<_>>();
-            (!metrics.is_empty()).then_some(TrayGroup {
-                #[cfg(any(target_os = "macos", test))]
-                provider_id: definition.id.clone(),
-                metrics,
+    let visible = settings.providers.iter().filter(|p| {
+        p.enabled
+            && registry.definition(&p.id).is_some()
+            && !state.providers.get(&p.id).is_some_and(|s| s.covered)
+    });
+    let mut families = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for provider in visible.clone() {
+        let family = provider_family(&provider.id);
+        if settings.combined_accounts.iter().any(|id| id == family) {
+            families.entry(family).or_default().push(provider);
+        }
+    }
+    families.retain(|_, accounts| accounts.len() > 1);
+
+    let mut groups = Vec::new();
+    for provider in visible {
+        let family = provider_family(&provider.id);
+        let combined = families.get(family);
+        if let Some(accounts) = combined {
+            if accounts[0].id == provider.id {
+                let metrics =
+                    combined::pinned(family, accounts, state, &registry, settings.usage_display);
+                if !metrics.is_empty() {
+                    groups.push(TrayGroup {
+                        provider_id: family.to_owned(),
+                        metrics,
+                    });
+                }
+            }
+        }
+
+        // Local histories and statuses always keep their account labels.
+        let Some(snapshot) = state
+            .providers
+            .get(&provider.id)
+            .and_then(|s| s.snapshot.as_ref())
+        else {
+            continue;
+        };
+        let Some(definition) = registry.definition(&provider.id) else {
+            continue;
+        };
+        let name = settings.provider_display_name(definition, registry.catalog());
+        let metrics = provider
+            .metrics
+            .iter()
+            .filter(|m| m.pinned)
+            .filter_map(|pin| registry.metric(&pin.id))
+            .filter(|metric| combined.is_none() || !combined::supports(&metric.source))
+            .filter_map(|metric| {
+                let mut result = tray_metric(metric, snapshot, settings.usage_display)?;
+                result.detail = format!("{name} {}", result.detail);
+                Some(result)
             })
-        })
-        .collect()
+            .collect::<Vec<_>>();
+        if !metrics.is_empty() {
+            groups.push(TrayGroup {
+                provider_id: provider.id.clone(),
+                metrics,
+            });
+        }
+    }
+    groups
 }
 
 fn tray_metric(
@@ -252,53 +284,7 @@ fn tray_metric(
             .quotas
             .iter()
             .find(|quota| quota.id == id)
-            .map(|quota| {
-                if quota.format == QuotaFormat::Count {
-                    if let (Some(used), Some(limit)) = (quota.used_value, quota.limit_value) {
-                        let used_fraction = (limit > 0.0).then(|| (used / limit).clamp(0.0, 1.0));
-                        let value = match display {
-                            UsageDisplay::Used => used,
-                            UsageDisplay::Left => (limit - used).max(0.0),
-                        };
-                        let word = match display {
-                            UsageDisplay::Used => "used",
-                            UsageDisplay::Left => "left",
-                        };
-                        let unit = quota.unit.as_deref().unwrap_or("requests");
-                        return TrayMetric {
-                            value: format!("{value:.0}"),
-                            detail: format!("{} {value:.0} {unit} {word}", quota.label),
-                            gauge: used_fraction.map(|used_fraction| TrayGauge {
-                                display_fraction: match display {
-                                    UsageDisplay::Used => used_fraction,
-                                    UsageDisplay::Left => 1.0 - used_fraction,
-                                },
-                                #[cfg(any(not(target_os = "macos"), test))]
-                                remaining_fraction: 1.0 - used_fraction,
-                            }),
-                        };
-                    }
-                }
-                let used_fraction = (quota.used_percent / 100.0).clamp(0.0, 1.0);
-                let display_fraction = match display {
-                    UsageDisplay::Used => used_fraction,
-                    UsageDisplay::Left => 1.0 - used_fraction,
-                };
-                let percent = display_fraction * 100.0;
-                let word = match display {
-                    UsageDisplay::Used => "used",
-                    UsageDisplay::Left => "left",
-                };
-                TrayMetric {
-                    value: format!("{percent:.0}%"),
-                    detail: format!("{} {percent:.0}% {word}", quota.label),
-                    gauge: Some(TrayGauge {
-                        display_fraction,
-                        #[cfg(any(not(target_os = "macos"), test))]
-                        remaining_fraction: 1.0 - used_fraction,
-                    }),
-                }
-            })
+            .map(|quota| quota_metric(quota, display, false))
     };
     match &definition.source {
         MetricSource::Quota { source_id, .. } => quota(source_id),
@@ -313,6 +299,70 @@ fn tray_metric(
             usage_metric(&definition.label, usage_period(snapshot, *period))
         }
         MetricSource::Trend => None,
+    }
+}
+
+fn quota_metric(quota: &QuotaWindow, display: UsageDisplay, combined: bool) -> TrayMetric {
+    if quota.format == QuotaFormat::Count {
+        if let (Some(used), Some(limit)) = (quota.used_value, quota.limit_value) {
+            let used_fraction = (limit > 0.0).then(|| {
+                if combined {
+                    quota.used_percent / 100.0
+                } else {
+                    (used / limit).clamp(0.0, 1.0)
+                }
+            });
+            let value = match display {
+                UsageDisplay::Used => used,
+                UsageDisplay::Left if combined => limit * (1.0 - quota.used_percent / 100.0),
+                UsageDisplay::Left => (limit - used).max(0.0),
+            };
+            let word = match display {
+                UsageDisplay::Used => "used",
+                UsageDisplay::Left => "left",
+            };
+            let unit = quota.unit.as_deref().unwrap_or("requests");
+            return TrayMetric {
+                value: format!("{value:.0}"),
+                detail: format!("{} {value:.0} {unit} {word}", quota.label),
+                gauge: used_fraction.map(|used_fraction| TrayGauge {
+                    display_fraction: match display {
+                        UsageDisplay::Used => used_fraction,
+                        UsageDisplay::Left => 1.0 - used_fraction,
+                    },
+                    #[cfg(any(not(target_os = "macos"), test))]
+                    remaining_fraction: 1.0 - used_fraction,
+                }),
+            };
+        }
+    }
+    let used_fraction = (quota.used_percent / 100.0).clamp(0.0, 1.0);
+    let display_fraction = match display {
+        UsageDisplay::Used => used_fraction,
+        UsageDisplay::Left => 1.0 - used_fraction,
+    };
+    let percent = display_fraction * 100.0;
+    let word = match display {
+        UsageDisplay::Used => "used",
+        UsageDisplay::Left => "left",
+    };
+    let value = if combined && percent > 0.0 && percent < 0.5 {
+        "<1%".to_owned()
+    } else if combined && (99.5..100.0).contains(&percent) {
+        ">99%".to_owned()
+    } else if combined {
+        format!("{}%", percent.round())
+    } else {
+        format!("{percent:.0}%")
+    };
+    TrayMetric {
+        detail: format!("{} {value} {word}", quota.label),
+        value,
+        gauge: Some(TrayGauge {
+            display_fraction,
+            #[cfg(any(not(target_os = "macos"), test))]
+            remaining_fraction: 1.0 - used_fraction,
+        }),
     }
 }
 
@@ -345,6 +395,10 @@ fn value_metric(
         .value_metrics
         .iter()
         .find(|metric| metric.id == source_id)?;
+    Some(render_value_metric(metric, tray_suffix))
+}
+
+fn render_value_metric(metric: &ValueMetric, tray_suffix: Option<&str>) -> TrayMetric {
     let value = metric
         .values
         .iter()
@@ -360,11 +414,11 @@ fn value_metric(
     let value = tray_suffix
         .map(|suffix| format!("{value} {suffix}"))
         .unwrap_or(value);
-    Some(TrayMetric {
+    TrayMetric {
         value,
         detail: format!("{} {detail}", metric.label),
         gauge: None,
-    })
+    }
 }
 
 fn format_tray_value(value: &MetricValue) -> String {
@@ -574,9 +628,8 @@ mod tests {
         assert_eq!(bar_fractions(&groups), vec![0.1, 0.2, 0.3, 0.4]);
     }
 
-    #[test]
-    fn pinned_quota_metrics_resolve_in_layout_order() {
-        let snapshot = ProviderSnapshot {
+    fn codex_snapshot() -> ProviderSnapshot {
+        ProviderSnapshot {
             provider_id: "codex".into(),
             plan: None,
             quotas: vec![
@@ -613,9 +666,13 @@ mod tests {
             usage: UsageHistory::default(),
             warnings: Vec::new(),
             refreshed_at: Utc::now(),
-        };
+        }
+    }
+
+    #[test]
+    fn pinned_quota_metrics_resolve_in_layout_order() {
         let provider_state = ProviderViewState {
-            snapshot: Some(snapshot),
+            snapshot: Some(codex_snapshot()),
             source: SnapshotSource::Live,
             ..ProviderViewState::default()
         };
@@ -667,6 +724,149 @@ mod tests {
         assert_eq!(used_groups[0].metrics[0].value, "25%");
         assert_eq!(bar_fractions(&groups), vec![0.75, 0.4]);
         assert_eq!(bar_fractions(&used_groups), vec![0.25, 0.6]);
+    }
+
+    const EXTRA: &str = "codex@1234abcd";
+
+    fn combined_fixture() -> (ProviderRegistry, crate::models::AppSettings, UsageViewState) {
+        let id = EXTRA;
+        let mut other = codex::definition();
+        other.id = id.into();
+        other.fallback_enabled = false;
+        for metric in &mut other.metrics {
+            metric.id = metric.id.replace("codex.", &format!("{id}."));
+        }
+        let catalog = ProviderRegistry::from_definitions(vec![codex::definition(), other]).unwrap();
+        let mut settings = default_settings(&catalog, &HashSet::from(["codex".into(), id.into()]));
+        settings.providers[1].metrics[1].pinned = false;
+        settings.provider_names.insert(id.into(), "Secret".into());
+        let mut state = UsageViewState::default();
+        for key in ["codex", id] {
+            let mut snapshot = codex_snapshot();
+            snapshot.provider_id = key.into();
+            if key == id {
+                snapshot.quotas[0].used_percent = 65.0;
+                snapshot.quotas[1].used_percent = 20.0;
+            }
+            state.providers.insert(
+                key.into(),
+                ProviderViewState {
+                    snapshot: Some(snapshot),
+                    source: SnapshotSource::Live,
+                    ..Default::default()
+                },
+            );
+        }
+        (catalog, settings, state)
+    }
+
+    #[test]
+    fn combined_tray_keeps_pins_and_uses_every_visible_account_once() {
+        let (catalog, mut settings, mut state) = combined_fixture();
+        let id = EXTRA;
+        let separate = resolved_groups(&state, &settings, &catalog);
+        assert_eq!(separate.len(), 2);
+        settings.combined_accounts.push("codex".into());
+        let combined = resolved_groups(&state, &settings, &catalog);
+        assert_eq!(combined.len(), 1);
+        assert_eq!(text_groups(&combined)[0].values, ["55%", "60%"]);
+        assert_eq!(combined[0].metrics[0].detail, "Codex Session 55% left");
+        assert_eq!(bar_fractions(&combined), [0.55, 0.6]);
+        settings.combined_accounts.clear();
+        assert_eq!(resolved_groups(&state, &settings, &catalog), separate);
+        settings.combined_accounts.push("codex".into());
+        state.providers.get_mut(id).unwrap().snapshot = None;
+        let partial = resolved_groups(&state, &settings, &catalog);
+        assert_eq!(text_groups(&partial)[0].values, ["75%", "40%"]);
+        assert!(partial[0].metrics[0].detail.contains("1/2"));
+        state.providers.get_mut(id).unwrap().covered = true;
+        assert_eq!(resolved_groups(&state, &settings, &catalog), separate[..1]);
+    }
+
+    #[test]
+    fn combined_tray_preserves_hidden_pins_and_wraps_extra_text_values() {
+        let (catalog, mut settings, mut state) = combined_fixture();
+        settings.combined_accounts.push("codex".into());
+        settings.providers[0].metrics[0].enabled = false;
+        settings.providers[1].metrics[1].enabled = false;
+        let credit = settings.providers[1]
+            .metrics
+            .iter_mut()
+            .find(|m| m.id == format!("{EXTRA}.credits"))
+            .unwrap();
+        credit.pinned = true;
+        for account in state.providers.values_mut() {
+            account
+                .snapshot
+                .as_mut()
+                .unwrap()
+                .value_metrics
+                .push(ValueMetric {
+                    id: "credits".into(),
+                    label: "Extra Usage".into(),
+                    values: vec![
+                        MetricValue {
+                            number: 20.0,
+                            kind: MetricValueKind::Dollars,
+                            label: None,
+                            estimated: false,
+                        },
+                        MetricValue {
+                            number: 10.0,
+                            kind: MetricValueKind::Count,
+                            label: Some("credits".into()),
+                            estimated: false,
+                        },
+                    ],
+                    expiries_at: Vec::new(),
+                });
+        }
+        let groups = resolved_groups(&state, &settings, &catalog);
+        let text = text_groups(&groups);
+        assert_eq!(text.len(), 2);
+        assert_eq!(text[0].values, ["55%", "40%"]);
+        assert_eq!(text[1].values, ["$40 · 20 credits"]);
+        assert_eq!(text[1].provider_id, "codex");
+        assert_eq!(bar_fractions(&groups), [0.55, 0.4]);
+    }
+
+    #[test]
+    fn combined_tray_excludes_expired_readings_and_avoids_rounding_to_exhaustion() {
+        let (catalog, mut settings, mut state) = combined_fixture();
+        settings.combined_accounts.push("codex".into());
+        for (id, account) in &mut state.providers {
+            let quotas = &mut account.snapshot.as_mut().unwrap().quotas;
+            quotas[0].used_percent = if id == EXTRA { 99.7 } else { 100.0 };
+            quotas[1].resets_at = Some(Utc::now() - chrono::Duration::seconds(1));
+        }
+        let groups = resolved_groups(&state, &settings, &catalog);
+        assert_eq!(text_groups(&groups)[0].values, ["<1%"]);
+        settings.usage_display = crate::models::UsageDisplay::Used;
+        assert_eq!(
+            text_groups(&resolved_groups(&state, &settings, &catalog))[0].values,
+            [">99%"]
+        );
+    }
+
+    #[test]
+    fn combined_tray_keeps_overage_and_unrelated_units_separate() {
+        let (catalog, mut settings, mut state) = combined_fixture();
+        settings.combined_accounts.push("codex".into());
+        for (id, account) in &mut state.providers {
+            let quotas = &mut account.snapshot.as_mut().unwrap().quotas;
+            quotas[0].format = crate::models::QuotaFormat::Count;
+            quotas[0].limit_value = Some(if id == EXTRA { 90.0 } else { 10.0 });
+            quotas[0].used_value = Some(if id == EXTRA { 15.0 } else { 13.0 });
+            quotas[1].period_seconds = if id == EXTRA { 18000 } else { 604800 };
+        }
+        let groups = resolved_groups(&state, &settings, &catalog);
+        assert_eq!(bar_fractions(&groups), [0.75, 0.4, 0.8]);
+        assert_eq!(groups[0].metrics[0].value, "75");
+        settings.usage_display = crate::models::UsageDisplay::Used;
+        assert_eq!(
+            resolved_groups(&state, &settings, &catalog)[0].metrics[0].value,
+            "28"
+        );
     }
 
     #[test]

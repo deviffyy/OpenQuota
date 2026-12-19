@@ -11,6 +11,7 @@ import type {
 
 export class ProviderCatalogIndex {
   readonly providers: ProviderDefinition[];
+  readonly combinableFamilies: readonly string[];
   readonly #providersById: Map<string, ProviderDefinition>;
   readonly #profileIds: Set<string>;
   readonly #browserIds: Set<string>;
@@ -24,6 +25,7 @@ export class ProviderCatalogIndex {
 
   constructor(catalog: ProviderCatalog, hideAccountNames = false) {
     this.hideAccountNames = hideAccountNames;
+    this.combinableFamilies = catalog.combinableFamilies ?? [];
     this.providers = hideAccountNames
       ? catalog.providers.map((provider) => {
           const alias = catalog.accountAliases?.[provider.id];

@@ -150,6 +150,79 @@ describe('OpenQuota dashboard', () => {
     );
   });
 
+  it('opts into a combined view while preserving account details and individual pins', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const id = 'codex@1234abcd';
+    const saved = structuredClone(settingsState);
+    const extra = structuredClone(providerCatalog.providers.find((p) => p.id === 'codex')!);
+    const layout = structuredClone(saved.settings.providers.find((p) => p.id === 'codex')!);
+    for (const item of [extra, layout]) {
+      item.id = id;
+      for (const metric of item.metrics) metric.id = metric.id.replace('codex.', id + '.');
+    }
+    for (const metric of layout.metrics) metric.pinned = false;
+    saved.settings.providers.push(layout);
+    saved.renamableProviderIds.push(id);
+    const original = structuredClone(saved.settings.providers);
+    const personal = structuredClone(codexState);
+    personal.snapshot!.quotas[0].usedPercent = 100;
+    const work = structuredClone(codexState);
+    work.accountLabel = 'work@example.invalid';
+    work.snapshot!.providerId = id;
+    work.snapshot!.plan = 'Business';
+    work.snapshot!.quotas = [{ ...work.snapshot!.quotas[0], usedPercent: 99.7 }];
+    mockInvoke(
+      (cmd, args) => {
+        if (cmd === 'get_usage_state')
+          return Promise.resolve({ providers: { codex: personal, [id]: work } });
+        if (cmd === 'get_app_settings') return Promise.resolve(saved);
+        if (cmd === 'save_app_settings')
+          return Promise.resolve({
+            ...saved,
+            settings: args!.settings,
+            settingsRevision: saved.settingsRevision + 1,
+          });
+        return fallback(cmd, args);
+      },
+      {
+        ...providerCatalog,
+        providers: [...providerCatalog.providers, extra],
+        profileProviderIds: [id],
+        browserProfileIds: [id],
+      },
+    );
+    render(App);
+    expect(await screen.findByRole('heading', { name: 'work@example.invalid' })).toBeVisible();
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    expect(
+      screen.queryByRole('checkbox', { name: 'Combine Claude accounts' }),
+    ).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Combine Codex accounts' }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        'save_app_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({ combinedAccounts: ['codex'], providers: original }),
+        }),
+      ),
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
+    expect(screen.getByText('Multiple plans')).toBeVisible();
+    expect(summary.getByText('<1% left')).toBeVisible();
+    expect(summary.getByText('Weekly · 1/2')).toBeVisible();
+    expect(summary.queryByText('Limit reached')).not.toBeInTheDocument();
+    expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
+    await fireEvent.click(summary.getByRole('button', { name: 'More Codex limits' }));
+    expect(summary.getByText('4 available')).toBeVisible();
+    expect(summary.queryByRole('button', { name: /reset.*credit|claim/i })).not.toBeInTheDocument();
+    await fireEvent.click(summary.getByRole('button', { name: 'Show Codex accounts' }));
+    expect(screen.getByRole('heading', { name: 'work@example.invalid' })).toBeVisible();
+    await fireEvent.click(summary.getByRole('button', { name: 'Hide Codex accounts' }));
+    expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
+  });
+
   it('omits the covered CLI card from the share menu', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     mockInvoke((command, args) => {
