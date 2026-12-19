@@ -232,6 +232,28 @@ describe('pointer reorder integrations', () => {
     ).toEqual(['claude', 'codex', 'antigravity']);
   });
 
+  it('reorders only the visible enabled rows in Accounts', async () => {
+    const onChange = vi.fn();
+    const [codex, paused, claude] = settings.providers;
+    const outside = { ...claude, id: 'openrouter', detected: false };
+    render(CustomizeProviderList, {
+      settings: { ...settings, providers: [codex, paused, outside, claude] },
+      accounts: ['codex', 'claude', 'antigravity'],
+      viewState: { providers: {} },
+      catalog: providerCatalogIndex,
+      onOpen: vi.fn(),
+      onChange,
+      onReorderStart: vi.fn(),
+      onReorderEnd: vi.fn(),
+      onSettings: vi.fn(),
+      reducedMotion: true,
+    });
+    const grip = screen.getByRole('button', { name: 'Move Codex' });
+    expect(screen.queryByRole('button', { name: 'Move OpenRouter' })).not.toBeInTheDocument();
+    await fireEvent.keyDown(grip, { key: 'ArrowDown', altKey: true });
+    expect(onChange.mock.calls[0][0].providers).toEqual([claude, paused, outside, codex]);
+  });
+
   it('offers the same provider reorder through Alt+Arrow keyboard controls', async () => {
     const onChange = vi.fn();
     const onReorderStart = vi.fn();

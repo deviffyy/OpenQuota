@@ -51,15 +51,21 @@
   }
   function reorder(draggedId: string, targetId: string) {
     if (draggedId === targetId) return;
-    const enabled = settings.providers.filter((provider) => provider.enabled);
+    const enabled = (accounts ? visible : settings.providers).filter(
+      (provider) => provider.enabled,
+    );
     const from = enabled.findIndex((provider) => provider.id === draggedId);
     const to = enabled.findIndex((provider) => provider.id === targetId);
     if (from < 0 || to < 0) return;
     const [provider] = enabled.splice(from, 1);
     enabled.splice(to, 0, provider);
+    // The Accounts list is filtered. Move only its active rows through their original slots.
+    let index = 0;
     onChange({
       ...settings,
-      providers: [...enabled, ...settings.providers.filter((provider) => !provider.enabled)],
+      providers: accounts
+        ? settings.providers.map((item) => (enabled.includes(item) ? enabled[index++] : item))
+        : [...enabled, ...settings.providers.filter((item) => !item.enabled)],
     });
   }
 </script>
