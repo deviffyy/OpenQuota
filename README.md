@@ -106,6 +106,10 @@ existing settings in **Customize**, configuration file or environment.
 Turn off **Enabled** on an account to pause refreshes and hide it from the dashboard and
 tray. Its connection, name and pinned metrics are kept for when you turn it back on.
 
+In macOS menu bar text mode, separate pins for the same provider show initials from
+the names you set. When initials are hidden or ambiguous, **D** marks the default login
+and numbers identify the other accounts.
+
 Open a saved card in **Accounts** to name it, replace its key or remove it. Replacing a key
 keeps the card's layout and pins. Removing the card deletes its local keyring entry.
 If your default source starts using that same key, only the saved card shows its usage.

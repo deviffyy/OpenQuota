@@ -92,10 +92,13 @@ pub fn update(
     }
 
     #[cfg(target_os = "macos")]
-    apply_mac_menu_bar_presentation(
-        &tray,
-        mac_menu_bar_presentation(&groups, settings.menu_bar_style),
-    );
+    {
+        let mut presentation = mac_menu_bar_presentation(&groups, settings.menu_bar_style);
+        if let MacMenuBarIcon::Text(text) = &mut presentation.icon {
+            crate::menu_bar::label_accounts(text, settings, registry.snapshot().catalog());
+        }
+        apply_mac_menu_bar_presentation(&tray, presentation);
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -196,6 +199,7 @@ fn text_groups(groups: &[TrayGroup]) -> Vec<crate::menu_bar::TextGroup> {
                 .metrics
                 .chunks(crate::settings::MAX_PINS_PER_PROVIDER)
                 .map(|chunk| crate::menu_bar::TextGroup {
+                    account_badge: None,
                     provider_id: group.provider_id.clone(),
                     values: chunk.iter().map(|metric| metric.value.clone()).collect(),
                 })
@@ -590,10 +594,12 @@ mod tests {
             text_groups(&groups),
             vec![
                 crate::menu_bar::TextGroup {
+                    account_badge: None,
                     provider_id: "claude".into(),
                     values: vec!["75%".into(), "40%".into()],
                 },
                 crate::menu_bar::TextGroup {
+                    account_badge: None,
                     provider_id: "codex".into(),
                     values: vec!["90%".into()],
                 },
@@ -620,6 +626,7 @@ mod tests {
             mac_menu_bar_presentation(&groups, crate::models::MenuBarStyle::Text),
             MacMenuBarPresentation {
                 icon: MacMenuBarIcon::Text(vec![crate::menu_bar::TextGroup {
+                    account_badge: None,
                     provider_id: "codex".into(),
                     values: vec!["75%".into()],
                 }]),
@@ -759,6 +766,7 @@ mod tests {
         assert_eq!(
             text_groups(&groups),
             vec![crate::menu_bar::TextGroup {
+                account_badge: None,
                 provider_id: "codex".into(),
                 values: vec!["75%".into(), "40%".into()],
             }]
@@ -823,6 +831,41 @@ mod tests {
             );
         }
         (catalog, settings, state)
+    }
+
+    #[test]
+    fn menu_bar_disambiguates_pinned_accounts_without_exposing_login_names() {
+        let (registry, mut settings, mut state) = combined_fixture();
+        settings.providers[1].metrics[0].pinned = true;
+        settings
+            .provider_names
+            .insert("codex".into(), "Home Office".into());
+        state.providers.get_mut(EXTRA).unwrap().account_label =
+            Some("private@example.invalid".into());
+        let badges = |settings: &crate::models::AppSettings| {
+            let mut groups = text_groups(&resolved_groups(&state, settings, &registry));
+            crate::menu_bar::label_accounts(&mut groups, settings, registry.snapshot().catalog());
+            groups
+                .into_iter()
+                .map(|group| group.account_badge)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(badges(&settings), [Some("HO".into()), Some("S".into())]);
+        settings
+            .provider_names
+            .insert(EXTRA.into(), "Head Office".into());
+        assert_eq!(badges(&settings), [Some("D".into()), Some("1".into())]);
+        settings.providers.reverse();
+        settings
+            .provider_names
+            .insert(EXTRA.into(), "Studio".into());
+        settings.hide_account_names = true;
+        assert_eq!(badges(&settings), [Some("1".into()), Some("D".into())]);
+        settings.combined_accounts = vec!["codex".into()];
+        assert_eq!(badges(&settings), [None]);
+        settings.combined_accounts.clear();
+        settings.providers[0].enabled = false;
+        assert_eq!(badges(&settings), [None]);
     }
 
     #[test]
