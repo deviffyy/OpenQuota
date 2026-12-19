@@ -158,7 +158,6 @@ impl Storage {
             .filter(|(_, cached_identity)| match identity {
                 CacheIdentity::Unscoped => cached_identity.is_none(),
                 CacheIdentity::Resolved(expected) => cached_identity.as_deref() == Some(expected),
-                CacheIdentity::Unresolved => true,
                 CacheIdentity::Unavailable => false,
             })
             .map(|json| {
@@ -700,12 +699,10 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(storage.load_snapshot("claude").unwrap().is_none());
-        assert_eq!(
-            storage
-                .load_snapshot_for_identity("claude", CacheIdentity::Unresolved)
-                .unwrap(),
-            Some(snapshot)
-        );
+        assert!(storage
+            .load_snapshot_for_identity("claude", CacheIdentity::Unavailable)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

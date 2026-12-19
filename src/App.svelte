@@ -7,10 +7,11 @@
     getBootstrapState,
     addCodexProfile,
     saveOpenCodeWorkspace,
+    signInOpenCode,
     removeOpenCodeWorkspace,
-    cancelCodexSignIn,
+    cancelAccountSignIn,
     signInCodex,
-    onCodexDeviceCode,
+    onAccountDeviceCode,
     signInCodexWithDevice,
     removeCodexProfile,
     getLogPath,
@@ -71,9 +72,11 @@
   let viewState = $state<UsageViewState>(emptyView);
   let providerCatalog = $state.raw<ProviderCatalog>({ providers: [] });
   let screen = $state<Screen>('dashboard');
-  type AccountAction = 'browser' | 'device' | 'folder' | 'workspace' | 'remove';
+  type AccountAction = 'browser' | 'device' | 'folder' | 'workspace' | 'console' | 'remove';
   let accountPending = $state<AccountAction | null>(null);
-  const signingIn = $derived(accountPending === 'browser' || accountPending === 'device');
+  const signingIn = $derived(
+    accountPending === 'browser' || accountPending === 'device' || accountPending === 'console',
+  );
   let deviceCode = $state<string | null>(null);
   let removeAccountId = $state<string | null>(null);
   let detailOrigin = $state<'accounts' | 'customize'>('customize');
@@ -222,7 +225,7 @@
   }
   function cancelSignIn() {
     deviceCode = null;
-    void cancelCodexSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
+    void cancelAccountSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
   }
   async function changeAccount(action: AccountAction, id?: string, key = '') {
     if (accountPending) return false;
@@ -235,6 +238,7 @@
           ? await removeOpenCodeWorkspace(id)
           : await removeCodexProfile(id);
       } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id);
+      else if (action === 'console') state = await signInOpenCode(id);
       else if (action === 'folder') state = await addCodexProfile();
       else if (action === 'device') state = await signInCodexWithDevice(id);
       else state = await signInCodex(id);
@@ -406,7 +410,9 @@
     }
   }
   function openProviderLink(providerId: string, linkIndex: number) {
-    void openProviderLinkCommand(providerId, linkIndex).catch(() => {});
+    void openProviderLinkCommand(providerId, linkIndex).catch((error: unknown) => {
+      settingsError = typeof error === 'string' ? error : 'Could not open the provider link.';
+    });
   }
   function requestCustomizationReset() {
     resetConfirmationOpen = true;
@@ -799,8 +805,8 @@
     });
     listeners.add(onUsageState((state) => (viewState = state)));
     listeners.add(
-      onCodexDeviceCode((code) => {
-        if (accountPending === 'device') deviceCode = code;
+      onAccountDeviceCode((code) => {
+        if (accountPending === 'device' || accountPending === 'console') deviceCode = code;
       }),
     );
     listeners.add(
@@ -916,9 +922,10 @@
       </header>
     {/if}
     <div class="content" class:content--chrome={screen !== 'dashboard'}>
-      {#if deviceCode && accountPending === 'device' && (screen === 'accounts' || screen.startsWith('provider:'))}
+      {#if deviceCode && signingIn && (screen === 'accounts' || screen.startsWith('provider:'))}
         <div class="notice device-code" role="status">
-          Enter this code on the OpenAI page. Keep it private.
+          Enter this code on the {accountPending === 'console' ? 'OpenCode' : 'OpenAI'} page. Keep it
+          private.
           <strong>{deviceCode}</strong>
         </div>
       {/if}
@@ -993,6 +1000,8 @@
                       device: () => void changeAccount('device'),
                       folder: () => void changeAccount('folder'),
                       workspace: (key) => void changeAccount('workspace', undefined, key),
+                      consoleLogin: () => void changeAccount('console'),
+                      waitingForConsole: accountPending === 'console',
                       cancel: cancelSignIn,
                       signingIn,
                       pending: accountPending !== null,
@@ -1010,14 +1019,20 @@
             {:else if screen.startsWith('provider:')}
               <CustomizeProviderDetail
                 suggestedName={catalog.accountTitle(screen.slice(9), viewState).name}
-                onReplaceKey={catalog.isKeyProfile(screen.slice(9))
+                onReplaceKey={catalog.isKeyProfile(screen.slice(9)) &&
+                !catalog.isBrowserProfile(screen.slice(9))
                   ? (key) => changeAccount('workspace', screen.slice(9), key)
                   : undefined}
+                onConsole={catalog.isKeyProfile(screen.slice(9))
+                  ? () => void changeAccount('console', screen.slice(9))
+                  : undefined}
                 pending={accountPending !== null}
-                onReconnect={catalog.isBrowserProfile(screen.slice(9))
+                onReconnect={catalog.isBrowserProfile(screen.slice(9)) &&
+                !catalog.isKeyProfile(screen.slice(9))
                   ? () => void changeAccount('browser', screen.slice(9))
                   : undefined}
-                onDevice={catalog.isBrowserProfile(screen.slice(9))
+                onDevice={catalog.isBrowserProfile(screen.slice(9)) &&
+                !catalog.isKeyProfile(screen.slice(9))
                   ? () => void changeAccount('device', screen.slice(9))
                   : undefined}
                 cancelSignIn={signingIn ? cancelSignIn : undefined}
@@ -1167,7 +1182,9 @@
       <ConfirmationSheet
         title={`Remove ${providerDisplayName(removeAccountId)}?`}
         message={catalog.isKeyProfile(removeAccountId)
-          ? 'OpenQuota will remove this workspace and delete its saved Go key from this device.'
+          ? catalog.isBrowserProfile(removeAccountId)
+            ? 'OpenQuota will remove the saved OpenCode session from this device. Your usual CLI login will stay signed in.'
+            : 'OpenQuota will remove this workspace and delete its saved Go key from this device.'
           : catalog.isBrowserProfile(removeAccountId)
             ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
             : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.'}

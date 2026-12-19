@@ -21,6 +21,7 @@
     onNameChange: (settings: AppSettings) => void;
     onRemove?: () => void;
     onReplaceKey?: (key: string) => Promise<boolean>;
+    onConsole?: () => void;
     pending?: boolean;
     onReconnect?: () => void;
     onDevice?: () => void;
@@ -39,6 +40,7 @@
     onNameChange,
     onRemove,
     onReplaceKey,
+    onConsole,
     pending = false,
     onReconnect,
     onDevice,
@@ -158,6 +160,10 @@
           {#if onDevice && !cancelSignIn}
             <button class="reconnect" type="button" onclick={onDevice}>Use device code</button>
           {/if}
+        {:else if onConsole && (!onReplaceKey || cancelSignIn)}
+          <button class="reconnect" type="button" onclick={cancelSignIn ?? onConsole}
+            >{cancelSignIn ? 'Cancel sign-in' : 'Sign in again'}</button
+          >
         {:else if onReplaceKey}
           <button
             class="reconnect"
@@ -175,7 +181,7 @@
           >Remove account…</button
         >
       </div>
-      {#if editingKey && onReplaceKey}
+      {#if editingKey && onReplaceKey && !cancelSignIn}
         <WorkspaceKeyForm
           {pending}
           replace
@@ -186,6 +192,14 @@
             }
           }}
         />
+        {#if onConsole}
+          <button class="reconnect" type="button" disabled={pending} onclick={onConsole}
+            >Switch to OpenCode sign-in</button
+          >
+          <small
+            >Choose the same workspace. Signing in replaces the saved key and keeps your layout.</small
+          >
+        {/if}
       {/if}
     {/if}
     {#each ['alwaysVisible', 'onDemand'] as section (section)}

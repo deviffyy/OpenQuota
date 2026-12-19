@@ -1,26 +1,31 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use serde_json::Value;
 
-use super::{client::OpenCodeClient, OpenCodePaths, RateLimits};
+use super::{client::OpenCodeClient, login::Session, OpenCodeError, OpenCodePaths, RateLimits};
 use crate::{
     hashing::sha256_hex,
-    models::{MetricSource, ProviderDefinition, ProviderErrorKind, ProviderSnapshot},
+    models::{MetricSource, ProviderDefinition, ProviderErrorKind, ProviderLink, ProviderSnapshot},
     providers::{
         api_key::ApiKeyStore, is_account_provider_id, provider_family, CacheIdentity,
-        ProviderError, UsageProvider,
+        ProviderError, ProviderRefresh, UsageProvider,
     },
     settings::allocate_account_provider_id,
     storage::{Storage, StorageError},
 };
 
 const FAMILY: &str = "opencode";
+const CONSOLE: &str = super::login::SERVER;
+// Serialize only the keyring commit. An old refresh must never restore a
+// removed session or overwrite a newer sign-in to the same workspace.
+static KEYRING_WRITE: Mutex<()> = Mutex::new(());
 
 pub(crate) struct Workspace {
     pub id: String,
     pub identity: String,
     store: ApiKeyStore,
+    console: bool,
     limits: RateLimits,
 }
 
@@ -35,13 +40,18 @@ pub(crate) fn saved(storage: &Storage) -> Result<Vec<Arc<dyn UsageProvider>>, St
         .filter(|(_, id, data)| {
             provider_family(id) == FAMILY && is_account_provider_id(id) && connected(data)
         })
-        .map(|(identity, id, _)| Arc::new(Workspace::new(id, identity)) as Arc<dyn UsageProvider>)
+        .map(|(identity, id, data)| {
+            let mut workspace = Workspace::new(id, identity);
+            workspace.console =
+                serde_json::from_str::<Value>(&data).is_ok_and(|d| d["console"] == true);
+            Arc::new(workspace) as Arc<dyn UsageProvider>
+        })
         .collect())
 }
 
 // Go keys are scoped to one workspace. The quota endpoint does not identify
 // the workspace, so only a repeated key can be recognized reliably.
-fn fingerprint(key: &str) -> String {
+pub(super) fn fingerprint(key: &str) -> String {
     sha256_hex(key.as_bytes())
 }
 
@@ -52,6 +62,7 @@ impl Workspace {
             id,
             identity,
             store,
+            console: false,
             limits: RateLimits::default(),
         }
     }
@@ -82,7 +93,23 @@ impl Workspace {
     }
 
     fn select(storage: &Storage, key: &str, replace: Option<&str>) -> Result<Self, String> {
-        let identity = fingerprint(key);
+        Self::select_identity(storage, fingerprint(key), replace, false)
+    }
+
+    pub fn for_session(
+        storage: &Storage,
+        session: &Session,
+        replace: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::select_identity(storage, session.identity(), replace, true)
+    }
+
+    fn select_identity(
+        storage: &Storage,
+        identity: String,
+        replace: Option<&str>,
+        console: bool,
+    ) -> Result<Self, String> {
         let records = storage
             .load_provider_account_records(FAMILY)
             .map_err(|_| "Could not read OpenCode workspaces.")?;
@@ -97,6 +124,7 @@ impl Workspace {
             {
                 id.clone()
             }
+            Some(_) if console => return Err("This workspace is already connected.".into()),
             Some(_) => return Err("This Go key is already connected.".into()),
             None => match replace {
                 Some(id)
@@ -104,13 +132,22 @@ impl Workspace {
                         .iter()
                         .any(|(_, known, data)| known == id && connected(data)) =>
                 {
+                    if records.iter().any(|(_, known, data)| {
+                        known == id
+                            && serde_json::from_str::<Value>(data)
+                                .is_ok_and(|d| d["console"] == true)
+                    }) {
+                        return Err("Sign in to the same OpenCode account and workspace.".into());
+                    }
                     id.to_owned()
                 }
                 Some(_) => return Err("Workspace changed. Try again.".into()),
                 None => allocate_account_provider_id(&records, FAMILY, &identity),
             },
         };
-        Ok(Self::new(id, identity))
+        let mut workspace = Self::new(id, identity);
+        workspace.console = console;
+        Ok(workspace)
     }
 
     pub fn check(&self, key: &str) -> Result<ProviderSnapshot, ProviderError> {
@@ -140,8 +177,182 @@ impl Workspace {
         key: Option<&str>,
         commit: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
+        let _write = KEYRING_WRITE
+            .lock()
+            .map_err(|_| "The system keyring is unavailable.")?;
         ApiKeyStore::new_with_sources(id, &[], &[]).change_with(key, commit)
     }
+
+    pub fn verify_console(
+        &self,
+        session: &Session,
+        previous_key: Option<&str>,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        let client = OpenCodeClient::new()?;
+        if let Some(expected) = previous_key {
+            self.verify_migration(&client, session, expected)?;
+        }
+        self.read_console(&client, session)
+    }
+
+    fn verify_migration(
+        &self,
+        client: &OpenCodeClient,
+        session: &Session,
+        expected: &str,
+    ) -> Result<(), ProviderError> {
+        let previous =
+            self.store
+                .load()
+                .map_err(|_| keyring_error())?
+                .filter(|key| fingerprint(key.as_str()) == expected)
+                .ok_or_else(|| {
+                    ProviderError::new(ProviderErrorKind::CredentialStorage,
+                "The saved key is missing or changed. Restore it before switching to Console.")
+                })?;
+        let org = client.key_workspace(previous.as_str()).map_err(|error| {
+            ProviderError::new(
+                ProviderError::from(error).kind(),
+                "Could not verify the current workspace. Your saved key is unchanged.",
+            )
+        })?;
+        if org != session.org {
+            return Err(ProviderError::new(
+                ProviderErrorKind::Authentication,
+                "Choose the workspace that owns this Go key, or add a separate account.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_console(
+        &self,
+        client: &OpenCodeClient,
+        session: &Session,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        if !self.console || session.identity() != self.identity {
+            return Err(session_error());
+        }
+        let quotas = client.scoped_quotas(
+            &session.access,
+            Some(&session.org),
+            &self.identity,
+            &self.limits,
+        )?;
+        let mut snapshot = super::snapshot(
+            client.plan(session),
+            quotas,
+            Default::default(),
+            vec![],
+            Utc::now(),
+        );
+        snapshot.provider_id.clone_from(&self.id);
+        Ok(self.reading(snapshot, session.label.clone()))
+    }
+
+    fn reading(&self, snapshot: ProviderSnapshot, label: Option<String>) -> ProviderRefresh {
+        ProviderRefresh {
+            snapshot,
+            cache_identity: Some(self.identity.clone()),
+            source: crate::models::SnapshotSource::Live,
+            account_label: label,
+            account: None,
+        }
+    }
+
+    fn dashboard(
+        &self,
+        lookup: impl FnOnce(&str) -> Result<String, OpenCodeError>,
+    ) -> Result<String, String> {
+        const UNAVAILABLE: &str =
+            "Could not verify the OpenCode workspace. Check its connection in Accounts.";
+        let secret = self
+            .store
+            .load()
+            .map_err(|_| keyring_error().to_string())?
+            .ok_or(UNAVAILABLE)?;
+        let org = if self.console {
+            let session: Session =
+                serde_json::from_str(secret.as_str()).map_err(|_| UNAVAILABLE)?;
+            if session.identity() != self.identity {
+                return Err(UNAVAILABLE.into());
+            }
+            session.org.clone()
+        } else {
+            if fingerprint(secret.as_str()) != self.identity {
+                return Err(UNAVAILABLE.into());
+            }
+            lookup(secret.as_str()).map_err(|_| UNAVAILABLE)?
+        };
+        // A workspace identifier must be a single path segment.
+        let Some(("org" | "wrk", value)) = org.split_once('_') else {
+            return Err(UNAVAILABLE.into());
+        };
+        if value.is_empty()
+            || org.len() > 64
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(format!("{CONSOLE}/{org}/go"))
+    }
+
+    fn refresh_console(
+        &self,
+        client: &OpenCodeClient,
+        stored: &str,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        let mut session: Session = serde_json::from_str(stored).map_err(|_| session_error())?;
+        if session.identity() != self.identity {
+            return Err(session_error());
+        }
+        if session.expires > Utc::now().timestamp_millis() + 60_000 {
+            match self.read_console(client, &session) {
+                Err(error) if error.kind() == ProviderErrorKind::Authentication => {}
+                result => return result,
+            }
+        }
+        client
+            .renew(&mut session, &self.limits)
+            .map_err(|error| match error {
+                OpenCodeError::InvalidAuth => session_error(),
+                other => other.into(),
+            })?;
+        {
+            let _write = KEYRING_WRITE.lock().map_err(|_| keyring_error())?;
+            let current = self.store.load().map_err(|_| keyring_error())?;
+            if current.as_ref().map(|s| s.as_str()) != Some(stored) {
+                return Err(session_error());
+            }
+            self.store
+                .save(&session.encode().map_err(|_| keyring_error())?)
+                .map_err(|_| keyring_error())?;
+        }
+        self.read_console(client, &session).map_err(|e| {
+            if e.kind() == ProviderErrorKind::Authentication {
+                session_error()
+            } else {
+                e
+            }
+        })
+    }
+}
+
+fn keyring_error() -> ProviderError {
+    ProviderError::new(
+        ProviderErrorKind::CredentialStorage,
+        "Could not access the OpenCode workspace in the system keyring.",
+    )
+}
+
+fn session_error() -> ProviderError {
+    ProviderError::new(
+        ProviderErrorKind::Authentication,
+        "Sign in to this OpenCode workspace again in Accounts.",
+    )
+    .without_snapshot()
 }
 
 impl UsageProvider for Workspace {
@@ -149,6 +360,7 @@ impl UsageProvider for Workspace {
         let mut definition = super::definition();
         definition.id.clone_from(&self.id);
         definition.display_name = "OpenCode Workspace".into();
+        definition.links = vec![ProviderLink::new("Go dashboard", CONSOLE)];
         definition.local_usage_source_note = None;
         definition
             .metrics
@@ -161,11 +373,20 @@ impl UsageProvider for Workspace {
     fn has_local_credentials(&self) -> bool {
         true
     }
+    fn link_url(&self, link: &ProviderLink) -> Result<String, String> {
+        if link.url != CONSOLE {
+            return Ok(link.url.clone());
+        }
+        self.dashboard(|key| OpenCodeClient::new()?.key_workspace(key))
+    }
     fn is_connected_profile(&self) -> bool {
         true
     }
     fn is_key_profile(&self) -> bool {
         true
+    }
+    fn is_browser_profile(&self) -> bool {
+        self.console
     }
     fn joins_active_refresh(&self) -> bool {
         true
@@ -180,28 +401,332 @@ impl UsageProvider for Workspace {
         CacheIdentity::Resolved(&self.identity)
     }
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
+        self.refresh_for_service().map(|r| r.snapshot)
+    }
+    fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         let key = self
             .store
             .load()
-            .map_err(|_| {
-                ProviderError::new(
-                    ProviderErrorKind::CredentialStorage,
-                    "Could not read the Go key. Check the system keyring.",
-                )
-            })?
+            .map_err(|_| keyring_error())?
             .ok_or_else(|| {
+                if self.console {
+                    return session_error();
+                }
                 ProviderError::new(
                     ProviderErrorKind::Authentication,
                     "Go key missing. Replace it in Accounts.",
                 )
             })?;
+        if self.console {
+            return self.refresh_console(&OpenCodeClient::new()?, key.as_str());
+        }
         self.check(key.as_str())
+            .map(|snapshot| self.reading(snapshot, None))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::mock_console;
     use super::*;
+    use std::time::Duration;
+
+    fn start_service(
+        db: &Arc<Storage>,
+    ) -> (
+        crate::service::ProviderService,
+        Arc<crate::settings::SettingsService>,
+    ) {
+        use crate::providers::ProviderRegistry;
+        let mut base = super::super::definition();
+        base.fallback_enabled = true;
+        let mut runtimes = ProviderRegistry::from_definitions(vec![base])
+            .unwrap()
+            .snapshot()
+            .runtimes();
+        runtimes.extend(saved(db).unwrap());
+        let registry = Arc::new(ProviderRegistry::new(runtimes).unwrap());
+        let (settings, _) =
+            crate::settings::SettingsService::new_deferred(db.clone(), registry.clone()).unwrap();
+        let settings = Arc::new(settings);
+        let service = crate::service::ProviderService::new_with_settings(
+            registry,
+            db.clone(),
+            settings.clone(),
+        );
+        (service, settings)
+    }
+
+    fn session() -> Session {
+        Session {
+            access: "initial".into(),
+            refresh: "original".into(),
+            expires: Utc::now().timestamp_millis() + 600_000,
+            user: "user".into(),
+            org: "team".into(),
+            label: Some("Design".into()),
+        }
+    }
+
+    #[test]
+    fn dashboard_resolves_the_current_workspace_only_on_click() {
+        let mut login = session();
+        login.org = "org_Studio123".into();
+        let workspace = console(&login);
+        workspace.store.save(&login.encode().unwrap()).unwrap();
+        let link = &workspace.definition().links[0];
+        assert_eq!(link.url, CONSOLE);
+        assert_eq!(
+            workspace.link_url(link).unwrap(),
+            "https://opencode.ai/console/org_Studio123/go"
+        );
+        login.org = "org_Other".into();
+        workspace.store.save(&login.encode().unwrap()).unwrap();
+        assert!(workspace.link_url(link).is_err());
+        let mut keyed = Workspace::new("opencode@a1b2c3d4".into(), fingerprint("saved"));
+        keyed.store = ApiKeyStore::in_memory();
+        keyed.store.save("saved").unwrap();
+        assert_eq!(
+            keyed
+                .dashboard(|key| {
+                    assert_eq!(key, "saved");
+                    Ok("wrk_Example".into())
+                })
+                .unwrap(),
+            "https://opencode.ai/console/wrk_Example/go"
+        );
+        for invalid in [
+            "",
+            "org_",
+            "org_../org_Other",
+            "wrk_foo?bar",
+            "https://other.invalid",
+            "unknown",
+        ] {
+            assert!(keyed.dashboard(|_| Ok(invalid.to_owned())).is_err());
+        }
+        keyed.store.save("replaced").unwrap();
+        assert!(keyed
+            .dashboard(|_| panic!("do not send another workspace's key"))
+            .is_err());
+    }
+
+    #[test]
+    fn migrating_a_key_requires_the_same_verified_workspace() {
+        let login = session();
+        let workspace = console(&login);
+        let url = mock_console(|path, headers| match path {
+            "/api/v2/me" if headers.contains("authorization: bearer old") => {
+                (200, r#"{"workspace":{"id":"team"}}"#)
+            }
+            "/api/v2/me" if headers.contains("authorization: bearer wrong") => {
+                (200, r#"{"workspace":{"id":"other"}}"#)
+            }
+            _ => (403, "{}"),
+        });
+        let client = OpenCodeClient::for_test(&url, Duration::from_secs(2));
+        for key in ["wrong", "expired", "old"] {
+            workspace.store.save(key).unwrap();
+            assert_eq!(
+                workspace
+                    .verify_migration(&client, &login, &fingerprint(key))
+                    .is_ok(),
+                key == "old"
+            );
+            assert_eq!(workspace.store.load().unwrap().unwrap().as_str(), key);
+        }
+        assert!(workspace
+            .verify_migration(&client, &login, &fingerprint("different"))
+            .is_err());
+    }
+
+    #[test]
+    fn switching_a_key_card_to_console_preserves_layout_and_locks_reconnect_to_its_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Storage::open(&dir.path().join("quota.db")).unwrap());
+        let id = "opencode@01234567";
+        let key_id = fingerprint("old");
+        db.save_provider_account_record(FAMILY, &key_id, id, r#"{"savedKey":true}"#)
+            .unwrap();
+        let (service, settings) = start_service(&db);
+        let mut layout = settings.get();
+        layout.provider_names.insert(id.into(), "Work".into());
+        let row = layout.providers.iter_mut().find(|p| p.id == id).unwrap();
+        row.enabled = true;
+        row.metrics[0].pinned = true;
+        settings
+            .update_from_view(
+                layout,
+                settings.settings_revision(),
+                settings.account_revision(),
+            )
+            .unwrap();
+        let mut expected = settings.get();
+        // The test starts from a stored record before the startup detection pass.
+        expected
+            .providers
+            .iter_mut()
+            .find(|p| p.id == id)
+            .unwrap()
+            .detected = true;
+        let mut login = session();
+        let workspace = Arc::new(Workspace::for_session(&db, &login, Some(id)).unwrap());
+        assert_eq!(workspace.id, id);
+        let url = mock_console(|path, _| match path {
+            "/" => (200, USAGE),
+            _ => (503, "{}"),
+        });
+        let reading = workspace
+            .read_console(
+                &OpenCodeClient::for_test(&url, Duration::from_secs(2)),
+                &login,
+            )
+            .unwrap();
+        service
+            .change_profile(
+                id,
+                &workspace.identity,
+                Some((
+                    workspace.clone(),
+                    crate::settings::ProfileSource::ReplaceKey(&key_id),
+                    reading,
+                )),
+            )
+            .unwrap();
+        let (restarted, restored) = start_service(&db);
+        assert_eq!(restored.get().provider_names[id], "Work");
+        assert_eq!(restored.get().providers, expected.providers);
+        assert_eq!(restored.catalog().browser_profile_ids, [id]);
+        let records = db.load_provider_account_records(FAMILY).unwrap();
+        assert_eq!(records.len(), 1);
+        for private in ["Design", "initial", "original"] {
+            assert!(!records[0].2.contains(private));
+        }
+        assert!(Workspace::for_session(&db, &login, None).is_err());
+        assert_eq!(
+            Workspace::for_session(&db, &login, Some(id)).unwrap().id,
+            id
+        );
+        login.user = "other".into();
+        assert!(Workspace::for_session(&db, &login, Some(id)).is_err());
+        assert_ne!(Workspace::for_session(&db, &login, None).unwrap().id, id);
+        login.user = "user".into();
+        login.org = "second".into();
+        assert!(Workspace::for_session(&db, &login, Some(id)).is_err());
+        restarted
+            .change_profile(id, &workspace.identity, None)
+            .unwrap();
+        assert!(saved(&db).unwrap().is_empty());
+    }
+
+    fn console(session: &Session) -> Workspace {
+        let mut workspace = Workspace::new("opencode@11223344".into(), session.identity());
+        workspace.console = true;
+        workspace.store = ApiKeyStore::in_memory();
+        workspace
+    }
+
+    const USAGE: &str =
+        r#"{"usage":{"rolling":{"percent":45},"weekly":{"percent":30},"monthly":{"percent":20}}}"#;
+    const RENEWED: &str =
+        r#"{"access_token":"renewed","refresh_token":"rotated","expires_in":3600,"org_id":"team"}"#;
+
+    #[test]
+    fn console_reads_only_the_selected_workspace_even_if_the_plan_is_unavailable() {
+        let session = session();
+        let workspace = console(&session);
+        for plan in [true, false] {
+            let url = mock_console(move |path, headers| match path {
+                "/" if headers.contains("x-opencode-org-id: team")
+                    && headers.contains("authorization: bearer initial") =>
+                {
+                    (200, USAGE)
+                }
+                "/api/go/status" if headers.contains("x-org-id: team") && plan => {
+                    (200, r#"{"product":"go-plus"}"#)
+                }
+                _ => (503, "{}"),
+            });
+            let client = OpenCodeClient::for_test(&url, Duration::from_secs(2));
+            let reading = workspace.read_console(&client, &session).unwrap();
+            assert_eq!(reading.snapshot.quotas[0].used_percent, 45.0);
+            assert_eq!(reading.snapshot.plan.as_deref(), plan.then_some("Go Plus"));
+            assert_eq!(reading.account_label.as_deref(), Some("Design"));
+            assert!(!serde_json::to_string(&reading.snapshot)
+                .unwrap()
+                .contains("Design"));
+        }
+    }
+
+    #[test]
+    fn a_401_rotates_once_and_a_late_renewal_cannot_restore_a_deleted_session() {
+        let mut session = session();
+        let workspace = console(&session);
+        let url = mock_console(|path, headers| match path {
+            "/auth/device/token" => (200, RENEWED),
+            "/" if headers.contains("authorization: bearer initial") => (401, "{}"),
+            "/" if headers.contains("authorization: bearer renewed") => (200, USAGE),
+            _ => (503, "{}"),
+        });
+        let client = OpenCodeClient::for_test(&url, Duration::from_secs(2));
+        let initial = session.encode().unwrap();
+        workspace.store.save(&initial).unwrap();
+        let result = workspace.refresh_console(&client, &initial).unwrap();
+        assert_eq!(result.snapshot.quotas[0].used_percent, 45.0);
+        let saved = workspace.store.load().unwrap().unwrap();
+        let rotated: Session = serde_json::from_str(saved.as_str()).unwrap();
+        assert_eq!(rotated.refresh, "rotated");
+        session.expires = 0;
+        workspace.store.delete().unwrap();
+        let stale = workspace
+            .refresh_console(&client, &session.encode().unwrap())
+            .err()
+            .unwrap();
+        assert!(stale.discards_snapshot());
+        assert!(workspace.store.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn renewal_refuses_another_org_and_quota_failures_do_not_retry_as_login_errors() {
+        let mut session = session();
+        let workspace = console(&session);
+        session.expires = 0;
+        let stored = session.encode().unwrap();
+        workspace.store.save(&stored).unwrap();
+        let url = mock_console(|_, _| {
+            (
+                200,
+                r#"{"access_token":"unrelated","refresh_token":"other","expires_in":3600,"org_id":"other"}"#,
+            )
+        });
+        let client = OpenCodeClient::for_test(&url, Duration::from_secs(2));
+        assert!(workspace
+            .refresh_console(&client, &stored)
+            .err()
+            .unwrap()
+            .discards_snapshot());
+        assert_eq!(
+            workspace.store.load().unwrap().unwrap().as_str(),
+            stored.as_str()
+        );
+        session.expires = Utc::now().timestamp_millis() + 120_000;
+        for (status, kind) in [
+            (403, ProviderErrorKind::Permission),
+            (429, ProviderErrorKind::RateLimited),
+        ] {
+            let url = crate::providers::test_http::serve_once(status, &[], "{}");
+            let client = OpenCodeClient::for_test(&url, Duration::from_secs(2));
+            assert_eq!(
+                workspace
+                    .refresh_console(&client, &session.encode().unwrap())
+                    .err()
+                    .unwrap()
+                    .kind(),
+                kind
+            );
+        }
+        assert!(workspace.limits.check(&session.identity()).is_err());
+    }
 
     #[test]
     fn a_limited_workspace_does_not_block_another_workspace_or_a_new_key() {
@@ -248,27 +773,7 @@ mod tests {
         assert_eq!(snapshot.quotas.len(), 3);
         assert!(snapshot.usage.today.is_none());
         assert_eq!(workspace.definition().metrics.len(), 3);
-        let start = || {
-            use crate::providers::ProviderRegistry;
-            let mut base = super::super::definition();
-            base.fallback_enabled = true;
-            let mut runtimes = ProviderRegistry::from_definitions(vec![base])
-                .unwrap()
-                .snapshot()
-                .runtimes();
-            runtimes.extend(saved(&db).unwrap());
-            let registry = Arc::new(ProviderRegistry::new(runtimes).unwrap());
-            let (settings, _) =
-                crate::settings::SettingsService::new_deferred(db.clone(), registry.clone())
-                    .unwrap();
-            let settings = Arc::new(settings);
-            let service = crate::service::ProviderService::new_with_settings(
-                registry,
-                db.clone(),
-                settings.clone(),
-            );
-            (service, settings)
-        };
+        let start = || start_service(&db);
         let (service, settings) = start();
         let workspace = Arc::new(workspace);
         let reading = crate::providers::ProviderRefresh {

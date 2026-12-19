@@ -24,6 +24,8 @@
       device: () => void;
       folder: () => void;
       workspace: (key: string) => void;
+      consoleLogin: () => void;
+      waitingForConsole: boolean;
       cancel: () => void;
       signingIn: boolean;
       pending: boolean;
@@ -54,8 +56,9 @@
     const provider = viewState.providers[id];
     if (provider?.errorKind === 'authentication') return 'Sign-in required';
     if (provider?.error) return 'Needs attention';
+    if (catalog.isKeyProfile(id))
+      return catalog.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
     if (catalog.isBrowserProfile(id)) return 'ChatGPT sign-in';
-    if (catalog.isKeyProfile(id)) return 'Go API key';
     return catalog.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
   }
   function updateProvider(provider: ProviderLayout) {
@@ -105,7 +108,11 @@
         <Icon name="chevron-right" size={13} />
         <span
           ><b>{accounts.signingIn ? 'Waiting for sign-in…' : 'Add Codex account'}</b>
-          <small>Sign in with ChatGPT in your browser</small></span
+          <small
+            >{accounts.waitingForConsole
+              ? 'Choose a workspace in OpenCode Console'
+              : 'Sign in with ChatGPT in your browser'}</small
+          ></span
         >
       </button>
       {#if accounts.signingIn}
@@ -135,9 +142,15 @@
           onclick={() => (workspace = !workspace)}
         >
           <Icon name={workspace ? 'chevron-down' : 'chevron-right'} size={13} />
-          <span><b>OpenCode Go</b><small>Connect a workspace with its API key</small></span>
+          <span><b>OpenCode Go</b><small>Sign in or use a workspace API key</small></span>
         </button>
         {#if workspace}
+          <button
+            type="button"
+            class="profile-action"
+            disabled={accounts.pending}
+            onclick={accounts.consoleLogin}>Sign in with OpenCode CLI</button
+          >
           <WorkspaceKeyForm pending={accounts.pending} onSave={accounts.workspace} />
         {/if}
       {/if}

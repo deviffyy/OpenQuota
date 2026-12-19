@@ -1,8 +1,7 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
-use tokio::sync::oneshot;
 
 use super::{auth, browser, CodexAuthState, CodexClient, CodexError, CodexProvider};
 use crate::{
@@ -90,7 +89,6 @@ pub(crate) struct CodexProfiles {
     pricing: Arc<PricingStore>,
     client: CodexClient,
     root: PathBuf,
-    pending: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl CodexProfiles {
@@ -104,7 +102,6 @@ impl CodexProfiles {
             pricing,
             client: CodexClient::new()?,
             root,
-            pending: Mutex::default(),
         })
     }
 
@@ -202,30 +199,15 @@ impl CodexProfiles {
         Ok(id)
     }
 
-    pub fn start_login(&self) -> Result<(tempfile::TempDir, oneshot::Receiver<()>), String> {
-        let mut pending = self.pending.lock().map_err(|_| "Sign-in unavailable.")?;
-        if pending.as_ref().is_some_and(|tx| !tx.is_closed()) {
-            return Err("Another Codex sign-in is in progress.".into());
-        }
-        let home = std::fs::create_dir_all(&self.root)
+    pub fn login_home(&self) -> Result<tempfile::TempDir, String> {
+        std::fs::create_dir_all(&self.root)
             .and_then(|_| {
                 tempfile::Builder::new()
                     .prefix("login-")
                     .rand_bytes(16)
                     .tempdir_in(&self.root)
             })
-            .map_err(|_| "Could not create a private Codex folder.")?;
-        let (send, receive) = oneshot::channel();
-        *pending = Some(send);
-        Ok((home, receive))
-    }
-
-    pub fn cancel_login(&self) {
-        if let Ok(mut pending) = self.pending.lock() {
-            if let Some(send) = pending.take() {
-                let _ = send.send(());
-            }
-        }
+            .map_err(|_| "Could not create a private Codex folder.".into())
     }
 
     pub fn browser_home(&self, provider: &str, identity: &str) -> Result<Option<PathBuf>, String> {
@@ -464,12 +446,15 @@ mod tests {
     fn browser_login_cancellation_is_exclusive_and_untrusted_names_are_rejected() {
         let dir = tempdir().unwrap();
         let profiles = profiles(dir.path());
-        let (home, mut cancel) = profiles.start_login().unwrap();
+        let pending = crate::providers::AccountSignIn::default();
+        let mut cancel = pending.begin().unwrap();
+        let home = profiles.login_home().unwrap();
         assert!(home.path().starts_with(&profiles.root));
-        assert!(profiles.start_login().is_err());
-        profiles.cancel_login();
+        assert!(pending.begin().is_err());
+        pending.cancel();
         assert_eq!(cancel.try_recv(), Ok(()));
-        let (other, _) = profiles.start_login().unwrap();
+        let _next = pending.begin().unwrap();
+        let other = profiles.login_home().unwrap();
         assert_ne!(home.path(), other.path());
         assert!(connection("codex@abcdef12".into(), r#"{"codexLogin":"../profile"}"#).is_none());
         assert!(profiles.saved().unwrap().is_empty());

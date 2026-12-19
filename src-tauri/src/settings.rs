@@ -232,7 +232,13 @@ impl SettingsService {
         if let Some(source) = source {
             match source {
                 ProfileSource::SavedKey | ProfileSource::ReplaceKey(_) => {
-                    payload["savedKey"] = Value::Bool(true)
+                    payload["savedKey"] = Value::Bool(true);
+                    if next_registry
+                        .runtime(id)
+                        .is_some_and(|p| p.is_browser_profile())
+                    {
+                        payload["console"] = Value::Bool(true);
+                    }
                 }
                 ProfileSource::Browser(name) => {
                     payload["codexLogin"] = Value::String(name.to_owned())
@@ -250,6 +256,7 @@ impl SettingsService {
                 data.remove("profileHome");
                 data.remove("codexLogin");
                 data.remove("savedKey");
+                data.remove("console");
             }
             detected.remove(id);
             retained.insert(id.to_owned());

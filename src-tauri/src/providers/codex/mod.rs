@@ -356,7 +356,7 @@ impl CodexProvider {
                 id,
                 account_identity
                     .map(crate::providers::CacheIdentity::Resolved)
-                    .unwrap_or(crate::providers::CacheIdentity::Unresolved),
+                    .unwrap_or(crate::providers::CacheIdentity::Unavailable),
                 "Codex",
                 || scan_local_usage(&self.storage, now, &self.pricing.current()),
                 &mut warnings,
@@ -451,7 +451,7 @@ impl crate::providers::UsageProvider for CodexProvider {
         self.account_identity
             .as_deref()
             .map(crate::providers::CacheIdentity::Resolved)
-            .unwrap_or(crate::providers::CacheIdentity::Unresolved)
+            .unwrap_or(crate::providers::CacheIdentity::Unavailable)
     }
 
     fn supports_account_names(&self) -> bool {
@@ -578,7 +578,7 @@ mod account_tests {
         );
         assert_eq!(
             UsageProvider::cache_identity(&unresolved),
-            CacheIdentity::Unresolved
+            CacheIdentity::Unavailable
         );
     }
 }

@@ -363,6 +363,9 @@ impl ProviderService {
                     {
                         shared_usage.entry(family.to_owned()).or_insert(history);
                     }
+                    if state.covered {
+                        state.snapshot = None;
+                    }
                 }
             }
         }
@@ -527,18 +530,33 @@ impl ProviderService {
                 });
             }
             let worker_provider = provider.clone();
+            let catalog = self.registry.snapshot();
             let mut worker = tauri::async_runtime::spawn_blocking(move || {
                 // A timed-out worker still occupies a slot until it actually exits.
                 let _slot = slot?;
-                worker_provider.refresh_for_service()
+                worker_provider.refresh_for_catalog(&catalog)
             });
             let mut late_worker = None;
+            // A stopped worker cannot confirm which automatic login it tried.
+            let worker_error = |kind, message| {
+                let error = ProviderError::new(kind, message);
+                if !provider.is_connected_profile()
+                    && !matches!(
+                        provider.cache_identity(),
+                        crate::providers::CacheIdentity::Unscoped
+                    )
+                {
+                    error.without_snapshot()
+                } else {
+                    error
+                }
+            };
             let refresh_result = match tokio::time::timeout(self.refresh_timeout, &mut worker).await
             {
                 Ok(Ok(result)) => result,
                 Ok(Err(_)) => {
                     crate::app_error!(&tag, "refresh worker stopped unexpectedly");
-                    Err(ProviderError::new(
+                    Err(worker_error(
                         ProviderErrorKind::Internal,
                         "Provider refresh stopped unexpectedly.",
                     ))
@@ -550,7 +568,7 @@ impl ProviderService {
                         self.refresh_timeout.as_millis()
                     );
                     late_worker = Some(worker);
-                    Err(ProviderError::new(
+                    Err(worker_error(
                         ProviderErrorKind::Network,
                         "Provider refresh timed out.",
                     ))
@@ -773,6 +791,14 @@ impl ProviderService {
             }
             Ok(refresh)
         });
+        // A saved key owns the quota. Keep only the automatic source's device
+        // history in memory and never cache it as the account's quota reading.
+        let covered_key = result.as_ref().is_ok_and(|refresh| {
+            refresh.account.is_none()
+                && refresh.cache_identity.as_deref().is_some_and(|identity| {
+                    self.registry.snapshot().has_profile(provider_id, identity)
+                })
+        });
         let account_error = result
             .as_ref()
             .ok()
@@ -784,7 +810,8 @@ impl ProviderService {
                         .is_err()
                 })
             });
-        let cache_error = !account_error
+        let cache_error = !covered_key
+            && !account_error
             && result.as_ref().ok().is_some_and(|refresh| {
                 refresh.source == SnapshotSource::Live
                     && self
@@ -802,9 +829,10 @@ impl ProviderService {
             );
         } else if cache_error {
             crate::app_warn!("cache", "snapshot for {provider_id} could not be persisted");
-        } else if result
-            .as_ref()
-            .is_ok_and(|refresh| refresh.source == SnapshotSource::Live)
+        } else if !covered_key
+            && result
+                .as_ref()
+                .is_ok_and(|refresh| refresh.source == SnapshotSource::Live)
         {
             crate::app_debug!("cache", "snapshot for {provider_id} persisted");
         }
@@ -819,6 +847,7 @@ impl ProviderService {
         };
         self.update_state(provider_id, |state| {
             merge_refresh_result(state, result);
+            state.covered |= covered_key;
             if cache_error {
                 state.error = Some(
                     "Usage refreshed, but the last successful snapshot could not be cached.".into(),

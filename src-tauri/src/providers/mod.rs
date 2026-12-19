@@ -26,6 +26,32 @@ pub use registry::ProviderRegistry;
 
 use crate::models::{ApiKeyStatus, ProviderDefinition, ProviderErrorKind, ProviderSnapshot};
 
+use std::sync::Mutex;
+use tokio::sync::oneshot;
+
+#[derive(Default)]
+pub(crate) struct AccountSignIn(Mutex<Option<oneshot::Sender<()>>>);
+
+impl AccountSignIn {
+    pub fn begin(&self) -> Result<oneshot::Receiver<()>, String> {
+        let mut pending = self.0.lock().map_err(|_| "Sign-in unavailable.")?;
+        if pending.as_ref().is_some_and(|tx| !tx.is_closed()) {
+            return Err("Another sign-in is in progress.".into());
+        }
+        let (send, receive) = oneshot::channel();
+        *pending = Some(send);
+        Ok(receive)
+    }
+
+    pub fn cancel(&self) {
+        if let Ok(mut pending) = self.0.lock() {
+            if let Some(send) = pending.take() {
+                let _ = send.send(());
+            }
+        }
+    }
+}
+
 pub fn provider_family(provider_id: &str) -> &str {
     provider_id
         .split_once('@')
@@ -66,7 +92,6 @@ pub fn remember_default_account(
 pub enum CacheIdentity<'a> {
     Unscoped,
     Resolved(&'a str),
-    Unresolved,
     Unavailable,
 }
 
@@ -89,7 +114,7 @@ impl<'a> CacheIdentity<'a> {
     pub fn resolved_value(self) -> Option<&'a str> {
         match self {
             Self::Resolved(value) => Some(value),
-            Self::Unscoped | Self::Unresolved | Self::Unavailable => None,
+            Self::Unscoped | Self::Unavailable => None,
         }
     }
 }
@@ -143,6 +168,11 @@ pub trait UsageProvider: Send + Sync {
     fn has_local_credentials(&self) -> bool;
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError>;
 
+    // Resolve account-specific paths only when the user opens a declared link.
+    fn link_url(&self, link: &crate::models::ProviderLink) -> Result<String, String> {
+        Ok(link.url.clone())
+    }
+
     fn manual_refresh_only(&self) -> bool {
         false
     }
@@ -153,6 +183,13 @@ pub trait UsageProvider: Send + Sync {
 
     fn joins_active_refresh(&self) -> bool {
         false
+    }
+
+    fn refresh_for_catalog(
+        &self,
+        _catalog: &registry::RegistrySnapshot,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        self.refresh_for_service()
     }
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
