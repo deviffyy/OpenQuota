@@ -1,0 +1,585 @@
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::{
+    commands::bootstrap::{get_bootstrap_state, BootstrapState},
+    providers::{
+        api_key::ApiKeyStore,
+        codex::{browser, profiles::CodexProfiles},
+        is_account_provider_id,
+        key_profiles::KeyProfile,
+        opencode::{login, workspaces::Workspace},
+        provider_family, ProviderRefresh,
+    },
+    service::ProviderService,
+    settings::{ProfileSource, SettingsService},
+    storage::Storage,
+    tray_presentation,
+};
+
+#[tauri::command]
+pub async fn add_opencode_workspace(
+    app: AppHandle,
+    storage: State<'_, Arc<Storage>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    key: Option<String>,
+    provider_id: Option<String>,
+) -> Result<Option<BootstrapState>, String> {
+    let db = storage.inner().clone();
+    let key = key.map(zeroize::Zeroizing::new);
+    let previous = provider_id
+        .as_deref()
+        .map(|id| {
+            settings
+                .registry()
+                .runtime(id)
+                .filter(|runtime| {
+                    runtime.is_key_profile()
+                        && provider_family(id) == "opencode"
+                        && (key.is_none() || !runtime.is_browser_profile())
+                })
+                .ok_or("Unknown OpenCode workspace.")
+        })
+        .transpose()?;
+    let popup = app.state::<crate::popup::PopupDismissGuard>();
+    let _dialog = key.is_none().then(|| popup.native_dialog());
+    let mut cancel = None;
+    let credential = if let Some(key) = key {
+        WorkspaceLogin::Key(key)
+    } else {
+        let mut receiver = app.state::<crate::providers::AccountSignIn>().begin()?;
+        let Some(session) =
+            login::sign_in(&mut receiver, |url, code| show_login(&app, url, Some(code))).await?
+        else {
+            return Ok(None);
+        };
+        cancel = Some(receiver);
+        WorkspaceLogin::Console(session)
+    };
+    let previous_key = previous
+        .as_ref()
+        .filter(|p| !p.is_browser_profile())
+        .map(|p| {
+            p.account_identity()
+                .map(str::to_owned)
+                .ok_or("Unknown workspace.")
+        })
+        .transpose()?;
+    let (workspace, reading, credential) = tauri::async_runtime::spawn_blocking(move || {
+        let workspace = Arc::new(credential.prepare(&db, provider_id.as_deref())?);
+        let reading = match &credential {
+            WorkspaceLogin::Console(session) => workspace
+                .verify_console(session, previous_key.as_deref())
+                .map_err(|e| e.to_string())?,
+            WorkspaceLogin::Key(key) => ProviderRefresh {
+                snapshot: workspace.check(key.trim()).map_err(|e| e.to_string())?,
+                cache_identity: Some(workspace.identity.clone()),
+                source: crate::models::SnapshotSource::Live,
+                account_label: None,
+                account: None,
+            },
+        };
+        Ok::<_, String>((workspace, reading, credential))
+    })
+    .await
+    .map_err(|_| "Could not verify the OpenCode workspace.")??;
+    {
+        let _guard = settings.lock_command_mutation().await;
+        if cancel.as_mut().is_some_and(|rx| rx.try_recv().is_ok()) {
+            return Ok(None);
+        }
+        let id = workspace.id.clone();
+        let identity = workspace.identity.clone();
+        // The workspace may have been removed or edited during the network read.
+        match (&previous, settings.registry().runtime(&id)) {
+            (None, None) => {}
+            (Some(old), Some(current)) if Arc::ptr_eq(old, &current) => {}
+            _ => return Err("Workspace changed. Try again.".into()),
+        }
+        let service = service.inner().clone();
+        let db = storage.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let target = previous.as_ref().map(|_| id.as_str());
+            if credential.prepare(&db, target)?.id != id {
+                return Err("Workspace changed. Try again.".into());
+            }
+            let key = match credential {
+                WorkspaceLogin::Key(key) => key,
+                WorkspaceLogin::Console(session) => session.encode()?,
+            };
+            let source = match &previous {
+                Some(old) => {
+                    ProfileSource::ReplaceKey(old.account_identity().ok_or("Unknown workspace.")?)
+                }
+                None => ProfileSource::SavedKey,
+            };
+            Workspace::change_key(&id, Some(key.trim()), || {
+                service.change_profile(&id, &identity, Some((workspace, source, reading)))
+            })
+        })
+        .await
+        .map_err(|_| "Could not save the workspace.")??;
+    }
+    refresh_covered_default(&service, &settings, "opencode").await;
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(Some(get_bootstrap_state(app.clone(), service, settings)))
+}
+
+enum WorkspaceLogin {
+    Key(zeroize::Zeroizing<String>),
+    Console(login::Session),
+}
+
+impl WorkspaceLogin {
+    fn prepare(&self, storage: &Storage, target: Option<&str>) -> Result<Workspace, String> {
+        match self {
+            Self::Key(key) => Workspace::prepare(storage, key.trim(), target),
+            Self::Console(session) => Workspace::for_session(storage, session, target),
+        }
+    }
+}
+
+async fn refresh_covered_default(
+    service: &Arc<ProviderService>,
+    settings: &SettingsService,
+    family: &str,
+) {
+    if service
+        .state()
+        .providers
+        .get(family)
+        .is_some_and(|s| s.covered)
+        && settings
+            .enabled_provider_ids()
+            .iter()
+            .any(|id| id == family)
+    {
+        service.refresh(family, true).await;
+    }
+}
+
+#[tauri::command]
+pub async fn save_key_profile(
+    app: AppHandle,
+    storage: State<'_, Arc<Storage>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    family: String,
+    provider_id: Option<String>,
+    key: String,
+) -> Result<BootstrapState, String> {
+    let key = zeroize::Zeroizing::new(key);
+    let registry = settings.registry();
+    let primary = registry
+        .runtime(&family)
+        .filter(|p| p.key_source().is_some())
+        .ok_or("Unknown API key provider.")?;
+    let previous = provider_id
+        .as_deref()
+        .map(|id| {
+            registry
+                .runtime(id)
+                .filter(|p| p.is_key_profile() && provider_family(id) == family)
+                .ok_or("Unknown account.")
+        })
+        .transpose()?;
+    // Keep the network request outside both mutation locks.
+    let db = storage.inner().clone();
+    let (profile, reading, primary, key) = tauri::async_runtime::spawn_blocking(move || {
+        let profile = Arc::new(KeyProfile::prepare(
+            &db,
+            primary.clone(),
+            key.trim(),
+            provider_id.as_deref(),
+        )?);
+        let reading = profile.verify(key.trim())?;
+        Ok::<_, String>((profile, reading, primary, key))
+    })
+    .await
+    .map_err(|_| "Could not verify the API key.")??;
+    {
+        let _credential = settings.lock_credential_mutation().await;
+        let _guard = settings.lock_command_mutation().await;
+        match (&previous, registry.runtime(&profile.id)) {
+            (None, None) => {}
+            (Some(old), Some(current)) if Arc::ptr_eq(old, &current) => {}
+            _ => return Err("Account changed. Try again.".into()),
+        }
+        let db = storage.inner().clone();
+        let service = service.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let target = previous.as_ref().map(|_| profile.id.as_str());
+            if KeyProfile::prepare(&db, primary, key.trim(), target)?.id != profile.id {
+                return Err("Account changed. Try again.".into());
+            }
+            let source = match &previous {
+                Some(old) => {
+                    ProfileSource::ReplaceKey(old.account_identity().ok_or("Unknown account.")?)
+                }
+                None => ProfileSource::SavedKey,
+            };
+            profile.change_key(key.trim(), || {
+                service.change_profile(
+                    &profile.id,
+                    &profile.identity,
+                    Some((profile.clone(), source, reading)),
+                )
+            })
+        })
+        .await
+        .map_err(|_| "Could not save the API key.")??;
+    }
+    refresh_covered_default(&service, &settings, &family).await;
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(get_bootstrap_state(app, service, settings))
+}
+
+#[tauri::command]
+pub async fn remove_key_profile(
+    app: AppHandle,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: String,
+) -> Result<BootstrapState, String> {
+    let family = provider_family(&provider_id).to_owned();
+    {
+        let _credential = settings.lock_credential_mutation().await;
+        let _guard = settings.lock_command_mutation().await;
+        if !settings.catalog().key_profile_ids.contains(&provider_id) {
+            return Err("Unknown account.".into());
+        }
+        let identity = settings
+            .active_account_identity(&provider_id)
+            .ok_or("Unknown account.")?;
+        let service = service.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let commit = || service.change_profile(&provider_id, &identity, None);
+            if provider_family(&provider_id) == "opencode" {
+                Workspace::change_key(&provider_id, None, commit)
+            } else {
+                ApiKeyStore::new_with_sources(&provider_id, &[], &[]).change_with(None, commit)
+            }
+        })
+        .await
+        .map_err(|_| "Could not remove the account.")??;
+    }
+    refresh_covered_default(&service, &settings, &family).await;
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(get_bootstrap_state(app, service, settings))
+}
+
+#[tauri::command]
+pub fn cancel_account_sign_in(pending: State<'_, crate::providers::AccountSignIn>) {
+    pending.cancel();
+}
+
+fn show_login(app: &AppHandle, url: &str, code: Option<&str>) -> bool {
+    if let Some(code) = code {
+        if app
+            .emit_to(crate::window::MAIN_WINDOW, "account-device-code", code)
+            .is_err()
+        {
+            return false;
+        }
+    }
+    app.opener().open_url(url, None::<&str>).is_ok()
+}
+
+#[tauri::command]
+pub async fn sign_in_codex(
+    app: AppHandle,
+    popup: State<'_, crate::popup::PopupDismissGuard>,
+    profiles: State<'_, Arc<CodexProfiles>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: Option<String>,
+    device_code: Option<bool>,
+) -> Result<Option<BootstrapState>, String> {
+    let _dialog = popup.native_dialog();
+    let mut cancel = app.state::<crate::providers::AccountSignIn>().begin()?;
+    let home = profiles.login_home()?;
+    let Some(reading) = browser::sign_in(
+        home.path(),
+        &mut cancel,
+        device_code.unwrap_or_default(),
+        |url, code| show_login(&app, url, code),
+    )
+    .await
+    .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+
+    // Commit only after verifying the new session. A failed reconnect must
+    // leave the old session, card, pins and history intact.
+    let saved = {
+        let _scan = service.history_scan.lock().await;
+        let _guard = settings.lock_command_mutation().await;
+        (|| {
+            if cancel.try_recv().is_ok() {
+                return Ok(None);
+            }
+            let name = home
+                .path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("Invalid Codex folder.")?;
+            let runtime = profiles.prepare_browser(&reading, name, provider_id.as_deref())?;
+            let id = runtime.definition().id;
+            let identity = reading.identity.clone();
+            let old = profiles.browser_home(&id, &identity)?;
+            service.change_profile(
+                &id,
+                &identity,
+                Some((
+                    runtime,
+                    ProfileSource::Browser(name),
+                    reading.into_refresh(&id),
+                )),
+            )?;
+            Ok::<_, String>(Some(old))
+        })()
+    };
+    let mut warning = None;
+    match saved {
+        Ok(Some(previous)) => {
+            let _ = home.keep();
+            if let Some(path) = previous {
+                if !browser::disconnect(&path).await {
+                    warning = Some("Account reconnected. Codex could not confirm cleanup of the previous sign-in.");
+                }
+            }
+        }
+        other => {
+            browser::disconnect(home.path()).await;
+            return other.map(|_| None);
+        }
+    }
+    service.refresh_shared_usage().await;
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(Some(BootstrapState {
+        account_warning: warning,
+        ..get_bootstrap_state(app, service, settings)
+    }))
+}
+
+#[tauri::command]
+pub fn claude_statusline_settings() -> Result<String, String> {
+    let executable = std::env::current_exe().map_err(|_| "OpenQuota path unavailable.")?;
+    #[cfg(target_os = "linux")]
+    let executable = std::env::var_os("APPIMAGE")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_file())
+        .unwrap_or(executable);
+    let command = crate::providers::claude::statusline::setup_command(
+        executable
+            .to_str()
+            .ok_or("OpenQuota path is not valid Unicode.")?,
+        cfg!(windows),
+    )
+    .ok_or("This install path needs a custom status line command.")?;
+    serde_json::to_string_pretty(&serde_json::json!({
+        "statusLine": { "type": "command", "command": command }
+    }))
+    .map_err(|_| "Could not format the status line settings.".into())
+}
+
+#[tauri::command]
+pub async fn link_claude_profile(
+    app: AppHandle,
+    popup: State<'_, crate::popup::PopupDismissGuard>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: Option<String>,
+) -> Result<Option<BootstrapState>, String> {
+    use crate::providers::claude;
+    let previous = provider_id
+        .as_ref()
+        .map(|id| {
+            settings
+                .registry()
+                .runtime(id)
+                .filter(|p| p.is_local_profile() && provider_family(id) == "claude")
+                .ok_or("Unknown Claude profile.")
+        })
+        .transpose()?;
+    let dialog = popup.native_dialog();
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("Select a Claude Code configuration folder")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    drop(dialog);
+    let storage = app.state::<Arc<Storage>>().inner().clone();
+    let pricing = app
+        .state::<Arc<crate::pricing::PricingStore>>()
+        .inner()
+        .clone();
+    let (home, runtime, reading) = tauri::async_runtime::spawn_blocking(move || {
+        let home = folder
+            .path()
+            .canonicalize()
+            .map_err(|_| "Cannot read that folder.")?;
+        let runtime = claude::prepare_local_profile(storage, pricing, home.clone())?;
+        let reading = runtime.refresh_for_service().map_err(|e| e.to_string())?;
+        Ok::<_, String>((home, runtime, reading))
+    })
+    .await
+    .map_err(|_| "Could not check that Claude Code profile.")??;
+    let id = runtime.definition().id;
+    let identity = runtime
+        .account_identity()
+        .ok_or("Missing Claude identity.")?
+        .to_owned();
+    let path = home.to_str().ok_or("This folder path is not supported.")?;
+    {
+        let _guard = settings.lock_command_mutation().await;
+        match (previous, settings.registry().runtime(&id)) {
+            (None, None) => {}
+            (None, Some(_)) => return Err("This Claude account is already connected.".into()),
+            (Some(old), Some(current))
+                if Arc::ptr_eq(&old, &current) && old.account_identity() == Some(&identity) => {}
+            _ => {
+                return Err("Select the same Claude account and organization to reconnect.".into())
+            }
+        }
+        if !claude::local_profile_matches(&home, &identity) {
+            return Err("Check your default Claude login and choose a separate profile.".into());
+        }
+        service.change_profile(
+            &id,
+            &identity,
+            Some((runtime, ProfileSource::Folder(path), reading)),
+        )?;
+    }
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(Some(get_bootstrap_state(app, service, settings)))
+}
+
+#[tauri::command]
+pub async fn remove_claude_profile(
+    app: AppHandle,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: String,
+) -> Result<BootstrapState, String> {
+    {
+        let _guard = settings.lock_command_mutation().await;
+        let profile = settings
+            .registry()
+            .runtime(&provider_id)
+            .filter(|p| p.is_local_profile() && provider_family(&provider_id) == "claude")
+            .ok_or("Unknown Claude profile.")?;
+        service.change_profile(
+            &provider_id,
+            profile
+                .account_identity()
+                .ok_or("Missing Claude identity.")?,
+            None,
+        )?;
+    }
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(get_bootstrap_state(app, service, settings))
+}
+
+#[tauri::command]
+pub async fn add_codex_profile(
+    app: AppHandle,
+    popup: State<'_, crate::popup::PopupDismissGuard>,
+    profiles: State<'_, Arc<CodexProfiles>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+) -> Result<Option<BootstrapState>, String> {
+    let dialog = popup.native_dialog();
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("Select a Codex home containing auth.json")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    drop(dialog);
+    let profiles = profiles.inner().clone();
+    let (home, runtime, reading) = tauri::async_runtime::spawn_blocking(move || {
+        let home = folder
+            .path()
+            .canonicalize()
+            .map_err(|_| "Cannot read that folder.")?;
+        let runtime = profiles.prepare(&home)?;
+        let reading = runtime.refresh_for_service().map_err(|e| e.to_string())?;
+        Ok::<_, String>((home, runtime, reading))
+    })
+    .await
+    .map_err(|_| "Could not check that Codex profile.")??;
+    let id = runtime.definition().id;
+    let identity = runtime
+        .account_identity()
+        .ok_or("Missing Codex identity.")?
+        .to_owned();
+    let path = home.to_str().ok_or("This folder path is not supported.")?;
+    {
+        let _scan = service.history_scan.lock().await;
+        let _guard = settings.lock_command_mutation().await;
+        service.change_profile(
+            &id,
+            &identity,
+            Some((runtime, ProfileSource::Folder(path), reading)),
+        )?;
+    }
+    service.refresh_shared_usage().await;
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(Some(get_bootstrap_state(app, service, settings)))
+}
+
+#[tauri::command]
+pub async fn remove_codex_profile(
+    app: AppHandle,
+    profiles: State<'_, Arc<CodexProfiles>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: String,
+) -> Result<BootstrapState, String> {
+    if provider_family(&provider_id) != "codex" || !is_account_provider_id(&provider_id) {
+        return Err("Only a connected Codex profile can be removed.".into());
+    }
+    let previous = {
+        let _scan = service.history_scan.lock().await;
+        let _guard = settings.lock_command_mutation().await;
+        let identity = settings
+            .active_account_identity(&provider_id)
+            .ok_or("Unknown account.")?;
+        let previous = profiles.browser_home(&provider_id, &identity)?;
+        service.change_profile(&provider_id, &identity, None)?;
+        previous
+    };
+    let warning = match previous {
+        Some(path) if !browser::disconnect(&path).await => {
+            Some("Account removed. Codex could not confirm sign-out and cleanup on this device.")
+        }
+        _ => None,
+    };
+    if service
+        .state()
+        .providers
+        .get("codex")
+        .is_some_and(|s| s.covered)
+        && settings
+            .enabled_provider_ids()
+            .iter()
+            .any(|id| id == "codex")
+    {
+        service.refresh("codex", true).await;
+        service.refresh_shared_usage().await;
+    } else {
+        service.refresh_family_history("codex").await;
+    }
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(BootstrapState {
+        account_warning: warning,
+        ..get_bootstrap_state(app, service, settings)
+    })
+}

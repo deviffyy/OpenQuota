@@ -4,6 +4,7 @@ use reqwest::{blocking::Client, StatusCode};
 use serde_json::Value;
 
 use super::OpenRouterError;
+use crate::providers::rate_limit::RateLimits;
 
 const CREDITS_URL: &str = "https://openrouter.ai/api/v1/credits";
 const KEY_URL: &str = "https://openrouter.ai/api/v1/key";
@@ -16,6 +17,7 @@ pub struct EndpointResponse {
 
 pub struct OpenRouterClient {
     client: Client,
+    limits: RateLimits,
     credits_url: String,
     key_url: String,
 }
@@ -38,6 +40,7 @@ impl OpenRouterClient {
             .map_err(|_| OpenRouterError::ConnectionFailed)?;
         Ok(Self {
             client,
+            limits: RateLimits::default(),
             credits_url: credits_url.to_owned(),
             key_url: key_url.to_owned(),
         })
@@ -58,16 +61,17 @@ impl OpenRouterClient {
         endpoint: &str,
     ) -> Result<EndpointResponse, OpenRouterError> {
         let started = std::time::Instant::now();
-        let response = self
-            .client
-            .get(url)
-            .bearer_auth(api_key)
-            .header("Accept", "application/json")
-            .send()
-            .map_err(|_| {
-                crate::app_warn!("http", "openrouter {endpoint} request failed (transport)");
-                OpenRouterError::ConnectionFailed
-            })?;
+        let response = self.limits.send_for_key(api_key, endpoint, || {
+            self.client
+                .get(url)
+                .bearer_auth(api_key)
+                .header("Accept", "application/json")
+                .send()
+                .map_err(|_| {
+                    crate::app_warn!("http", "openrouter {endpoint} request failed (transport)");
+                    OpenRouterError::ConnectionFailed
+                })
+        })?;
         let status = response.status();
         crate::app_debug!(
             "http",

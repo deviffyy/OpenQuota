@@ -224,6 +224,7 @@ export function pointerReorder(node: HTMLElement, initialOptions: PointerReorder
     if (direction === 0) return;
     const grip =
       event.target instanceof Element ? event.target.closest('[data-reorder-handle]') : null;
+    if (grip && grip.closest('[data-reorder-group]') !== node) return;
     if (options.gripOnly && (!grip || !node.contains(grip))) return;
     if (!options.gripOnly && (!grip || !node.contains(grip)) && event.target !== node) return;
 
@@ -252,6 +253,7 @@ export function pointerReorder(node: HTMLElement, initialOptions: PointerReorder
       event.target instanceof Element ? event.target.closest('[data-reorder-handle]') : null;
     const touchGrip =
       event.target instanceof Element ? event.target.closest('[data-reorder-touch-handle]') : null;
+    if (grip && grip.closest('[data-reorder-group]') !== node) return;
     if (options.gripOnly && (!grip || !node.contains(grip))) return;
     if (
       options.touchGripOnly &&

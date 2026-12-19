@@ -22,11 +22,21 @@ then refresh OpenQuota.
 ## Multiple accounts
 
 OpenQuota discovers separate Claude Code logins that use custom `CLAUDE_CONFIG_DIR` homes and shows
-each account as its own card with independent limits, plan, and local usage history. Logins belonging
+each account under Claude with independent limits, plan, and local usage history. Logins belonging
 to the same Claude account are combined automatically.
 
 Account cards can be renamed from Customize or from the dashboard. If a login is removed, its card
 is hidden and returns with its previous customization when the login is detected again.
+
+Turn on **Combine Claude accounts** in **Options → Accounts** for a single overview.
+Select a limit name to see each contributing account’s usage and reset time. Each
+percentage averages accounts reporting the same limit and period. The reset time is the next
+known reset. Extra usage adds each account's remaining budget separately and keeps uncapped
+spending on its own row. Expand the account count to see individual limits and local history.
+
+The tray and menu bar combine matching pinned limits too. Pinning a limit on one account
+includes the other accounts that show it. Local history stays separate. Turning the option off
+restores the individual readings with their original pins.
 
 Live subscription limits currently require a Claude Code login. On macOS, OpenQuota can recognize
 that Claude Desktop is installed, but it does not reuse Desktop's encrypted session. Run `claude`
@@ -35,6 +45,39 @@ and sign in once if Desktop is your only Claude login.
 Spend history is calculated locally from Claude usage logs. It can also include compatible Claude
 usage recorded by pi and, on macOS, Claude's local agent-mode sessions. These local records are not
 uploaded by OpenQuota.
+
+## Use the Claude Code status line for a separate profile
+
+For a dedicated Claude Code configuration directory, you can have Claude Code report
+limits locally. This mode reads the last five-hour and seven-day percentages and reset
+times that Claude Code supplied. It has no access to model-specific limits or plan details.
+
+1. In your terminal, set `CLAUDE_CONFIG_DIR` to the absolute path of a separate directory
+   such as `~/.config/claude-work` (expand `~` first). Sign in and renew the session in Claude Code.
+2. In **Accounts → Add account → Claude Code**, choose **Copy status line settings**.
+   Merge the copied `statusLine` entry into that profile's `settings.json`. It includes
+   the full path to OpenQuota on this computer. Keep that path private. If you already
+   use a [status line](https://code.claude.com/docs/en/statusline), keep your script
+   and forward the same input to the copied command.
+3. Start Claude Code with that directory. Once the status line has run, open
+   **Accounts → Add account → Claude Code → Choose Claude Code folder** and pick that
+   directory. Limits appear after Claude Code reports them on a supported plan.
+
+If the profile already appears under **Accounts**, open that card. Use **Relink folder**
+to move it to a new directory for the same user and organization. **Remove account**
+stops tracking the profile without changing your Claude Code login or files. Automatic
+discovery still checks hidden home folders and folders under `~/.config` for other logins.
+
+The command reads JSON from standard input. It saves only a hash of the account and
+organization, the observation time and the two quota windows in
+`.openquota-statusline.json` inside the chosen profile. It prints a short summary for the
+terminal. It never changes Claude Code settings or signs you in. OpenQuota treats those
+limits as cached and drops each window at reset. While the file is present, that profile
+uses local readings without requesting subscription limits over the network.
+
+Keep a directory dedicated to one account and organization. To stop reporting, remove
+the command from that profile's status line. Removing the file and restarting OpenQuota
+restores automatic discovery for that directory.
 
 ## Troubleshooting
 

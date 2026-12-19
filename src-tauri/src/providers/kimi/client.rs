@@ -4,6 +4,7 @@ use reqwest::{blocking::Client, StatusCode};
 use serde_json::Value;
 
 use super::KimiError;
+use crate::providers::rate_limit::RateLimits;
 
 const USAGES_URL: &str = "https://api.kimi.com/coding/v1/usages";
 
@@ -15,6 +16,7 @@ pub struct EndpointResponse {
 
 pub struct KimiClient {
     client: Client,
+    limits: RateLimits,
     url: String,
 }
 
@@ -32,22 +34,24 @@ impl KimiClient {
             .map_err(|_| KimiError::ConnectionFailed)?;
         Ok(Self {
             client,
+            limits: RateLimits::default(),
             url: url.to_owned(),
         })
     }
 
     pub fn fetch(&self, api_key: &str) -> Result<EndpointResponse, KimiError> {
         let started = std::time::Instant::now();
-        let response = self
-            .client
-            .get(&self.url)
-            .bearer_auth(api_key)
-            .header("Accept", "application/json")
-            .send()
-            .map_err(|_| {
-                crate::app_warn!("http", "kimi usages request failed (transport)");
-                KimiError::ConnectionFailed
-            })?;
+        let response = self.limits.send_for_key(api_key, "usages", || {
+            self.client
+                .get(&self.url)
+                .bearer_auth(api_key)
+                .header("Accept", "application/json")
+                .send()
+                .map_err(|_| {
+                    crate::app_warn!("http", "kimi usages request failed (transport)");
+                    KimiError::ConnectionFailed
+                })
+        })?;
         let status = response.status();
         crate::app_debug!(
             "http",

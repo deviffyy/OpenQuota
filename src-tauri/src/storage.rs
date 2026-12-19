@@ -158,7 +158,6 @@ impl Storage {
             .filter(|(_, cached_identity)| match identity {
                 CacheIdentity::Unscoped => cached_identity.is_none(),
                 CacheIdentity::Resolved(expected) => cached_identity.as_deref() == Some(expected),
-                CacheIdentity::Unresolved => true,
                 CacheIdentity::Unavailable => false,
             })
             .map(|json| {
@@ -369,10 +368,40 @@ impl Storage {
         settings: &AppSettings,
         account_updates: &[ProviderAccountUpdate],
     ) -> Result<(), StorageError> {
+        self.save_account_changes(settings, account_updates, None)
+    }
+
+    pub(crate) fn save_account_changes(
+        &self,
+        settings: &AppSettings,
+        account_updates: &[ProviderAccountUpdate],
+        reset_provider: Option<&str>,
+    ) -> Result<(), StorageError> {
         let payload = serde_json::to_string(settings)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
+        if let Some(id) = reset_provider {
+            transaction.execute(
+                "DELETE FROM provider_snapshots WHERE provider_id = ?1",
+                [id],
+            )?;
+            transaction.execute("DELETE FROM daily_usage WHERE provider_id = ?1", [id])?;
+            transaction.execute("DELETE FROM log_file_cache WHERE provider_id = ?1", [id])?;
+        }
         for update in account_updates {
+            if reset_provider == Some(update.provider_id.as_str()) {
+                // A replacement key changes the identity while keeping the same card.
+                // The unique identity constraint rejects a key assigned elsewhere.
+                transaction.execute(
+                    "UPDATE provider_account_records SET identity_key = ?1
+                     WHERE provider_family = ?2 AND provider_id = ?3 AND identity_key != ?1",
+                    params![
+                        update.identity_key,
+                        update.provider_family,
+                        update.provider_id
+                    ],
+                )?;
+            }
             transaction.execute(
                 "INSERT INTO provider_account_records(
                    provider_family, identity_key, provider_id, payload
@@ -475,6 +504,23 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)?;
         Ok(provider_ids)
+    }
+
+    /// Preserve a legacy card's layout and name, but never reassign cached readings.
+    pub(crate) fn upgrade_account_record(
+        &self,
+        family: &str,
+        legacy: &str,
+        identity: &str,
+    ) -> Result<(), StorageError> {
+        self.connection()?.execute(
+            "UPDATE provider_account_records SET identity_key = ?3
+             WHERE provider_family = ?1 AND identity_key = ?2
+             AND NOT EXISTS (SELECT 1 FROM provider_account_records
+               WHERE provider_family = ?1 AND identity_key = ?3)",
+            params![family, legacy, identity],
+        )?;
+        Ok(())
     }
 
     pub fn save_provider_account_record(
@@ -653,12 +699,27 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(storage.load_snapshot("claude").unwrap().is_none());
+        assert!(storage
+            .load_snapshot_for_identity("claude", CacheIdentity::Unavailable)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn upgrading_an_account_preserves_metadata_without_overwriting_an_existing_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(&dir.path().join("test.db")).unwrap();
+        db.save_provider_account_record("codex", "old", "codex", "name-a")
+            .unwrap();
+        db.upgrade_account_record("codex", "old", "new").unwrap();
         assert_eq!(
-            storage
-                .load_snapshot_for_identity("claude", CacheIdentity::Unresolved)
-                .unwrap(),
-            Some(snapshot)
+            db.load_provider_account_records("codex").unwrap(),
+            [("new".into(), "codex".into(), "name-a".into())]
         );
+        db.save_provider_account_record("codex", "other", "codex@abcd1234", "name-b")
+            .unwrap();
+        db.upgrade_account_record("codex", "other", "new").unwrap();
+        assert_eq!(db.load_provider_account_records("codex").unwrap().len(), 2);
     }
 
     #[test]

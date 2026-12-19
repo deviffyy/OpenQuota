@@ -19,6 +19,14 @@ use self::{
 
 use super::{ProviderError, UsageProvider};
 
+pub(super) fn current_identity() -> Option<String> {
+    ZaiAuthStore::new()
+        .load()
+        .ok()
+        .flatten()
+        .map(|key| key.fingerprint())
+}
+
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
         id: "zai".into(),
@@ -84,6 +92,8 @@ pub(super) enum ZaiError {
     InvalidResponse,
     #[error("Z.ai request failed (HTTP {0}).")]
     RequestFailed(u16),
+    #[error(transparent)]
+    RateLimited(#[from] super::rate_limit::RateLimited),
     #[error("No active GLM Coding Plan in the selected region.")]
     NoCodingPlan,
     #[error("The Z.ai API key could not be read or updated.")]
@@ -96,7 +106,9 @@ impl From<ZaiError> for ProviderError {
             ZaiError::MissingKey | ZaiError::InvalidKey => ProviderErrorKind::Authentication,
             ZaiError::InvalidRegion => ProviderErrorKind::LocalData,
             ZaiError::ConnectionFailed => ProviderErrorKind::Network,
-            ZaiError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            ZaiError::RequestFailed(429) | ZaiError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             ZaiError::RequestFailed(401 | 403) => ProviderErrorKind::Authentication,
             ZaiError::NoCodingPlan => ProviderErrorKind::Permission,
             ZaiError::RequestFailed(_) | ZaiError::InvalidResponse => {
@@ -128,8 +140,16 @@ impl ZaiProvider {
             client: Ok(client),
         }
     }
+}
+impl super::api_key::KeySource for ZaiProvider {
+    fn load_key(&self) -> Result<super::api_key::SecretString, ProviderError> {
+        self.auth
+            .load()
+            .map_err(ProviderError::from)?
+            .ok_or_else(|| ZaiError::MissingKey.into())
+    }
 
-    fn refresh_snapshot(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
+    fn fetch_usage(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
         let client = self.client.as_ref().map_err(|error| *error)?;
         let quota = required_response(client.fetch_quota(api_key))?;
         if is_no_coding_plan(&quota.body) {
@@ -167,20 +187,19 @@ impl UsageProvider for ZaiProvider {
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        let api_key = self
-            .auth
-            .load()
-            .map_err(ProviderError::from)?
-            .ok_or_else(|| ProviderError::from(ZaiError::MissingKey))?;
-        self.refresh_snapshot(api_key.as_str())
+        self.refresh_for_service().map(|reading| reading.snapshot)
+    }
+
+    fn cache_identity(&self) -> super::CacheIdentity<'_> {
+        super::CacheIdentity::Unavailable
+    }
+
+    fn key_source(&self) -> Option<&dyn super::api_key::KeySource> {
+        Some(self)
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {
         Some(self.auth.status().map_err(ProviderError::from))
-    }
-
-    fn supports_api_key_configuration(&self) -> bool {
-        true
     }
 
     fn save_api_key(&self, value: &str) -> Result<(), ProviderError> {

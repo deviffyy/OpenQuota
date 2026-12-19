@@ -1,5 +1,9 @@
 use std::sync::OnceLock;
 
+use crate::{
+    models::{AppSettings, ProviderCatalog},
+    providers::provider_family,
+};
 use fontdue::{Font, FontSettings};
 use roxmltree::Document;
 use svgtypes::{PathParser, PathSegment};
@@ -38,7 +42,58 @@ const MINIMAX_ICON: &str = include_str!("../../src/assets/provider-icons/minimax
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextGroup {
     pub provider_id: String,
+    pub account_badge: Option<String>,
     pub values: Vec<String>,
+}
+
+// Only disambiguate separate pinned accounts. Never derive initials from login
+// details. The registry keeps account numbers stable when cards are reordered.
+pub fn label_accounts(groups: &mut [TextGroup], settings: &AppSettings, catalog: &ProviderCatalog) {
+    let initials = |id: &str| {
+        if settings.hide_account_names {
+            return None;
+        }
+        let mut words = settings.provider_names.get(id)?.split_whitespace();
+        let mut letters = words.next()?.chars().next()?.to_string();
+        if let Some(last) = words.next_back() {
+            letters.push(last.chars().next()?);
+        }
+        letters.make_ascii_uppercase();
+        letters
+            .chars()
+            .all(|c| c.is_ascii_uppercase())
+            .then_some(letters)
+    };
+    for i in 0..groups.len() {
+        let id = &groups[i].provider_id;
+        let family = provider_family(id);
+        if !groups
+            .iter()
+            .any(|g| g.provider_id != *id && provider_family(&g.provider_id) == family)
+        {
+            continue;
+        }
+        let siblings = catalog
+            .providers
+            .iter()
+            .filter(|p| provider_family(&p.id) == family);
+        let unique = initials(id).filter(|tag| {
+            (tag != "D" || id == family)
+                && !siblings
+                    .clone()
+                    .any(|p| p.id != *id && initials(&p.id).as_ref() == Some(tag))
+        });
+        groups[i].account_badge = unique.or_else(|| {
+            if id == family {
+                Some("D".into())
+            } else {
+                siblings
+                    .filter(|p| p.id != family)
+                    .position(|p| p.id == *id)
+                    .map(|n| (n + 1).to_string())
+            }
+        });
+    }
 }
 
 pub fn text_icon(groups: &[TextGroup]) -> Option<Image<'static>> {
@@ -58,6 +113,7 @@ struct RenderedStrip {
 #[derive(Debug, Clone)]
 struct GroupLayout<'a> {
     group: &'a TextGroup,
+    badge_width: f32,
     text_width: f32,
     width: f32,
 }
@@ -83,10 +139,14 @@ fn render_text_strip(groups: &[TextGroup]) -> Option<RenderedStrip> {
                 })
                 .fold(0.0_f32, f32::max)
                 .ceil();
+            let badge_width = group.account_badge.as_deref().map_or(0.0, |badge| {
+                measure_text(badge, STACKED_VALUE_SIZE).ceil() + ICON_TEXT_GAP
+            });
             GroupLayout {
                 group,
+                badge_width,
                 text_width,
-                width: PROVIDER_ICON_SIZE + ICON_TEXT_GAP + text_width,
+                width: PROVIDER_ICON_SIZE + ICON_TEXT_GAP + badge_width + text_width,
             }
         })
         .collect::<Vec<_>>();
@@ -102,7 +162,12 @@ fn render_text_strip(groups: &[TextGroup]) -> Option<RenderedStrip> {
 
     for layout in groups {
         draw_provider_icon(&mut pixmap, &layout.group.provider_id, x);
-        let text_x = x + PROVIDER_ICON_SIZE + ICON_TEXT_GAP;
+        let badge_x = x + PROVIDER_ICON_SIZE + ICON_TEXT_GAP;
+        if let Some(badge) = &layout.group.account_badge {
+            let baseline = centered_baseline(badge, STACKED_VALUE_SIZE, TEXT_HEIGHT as f32);
+            draw_text(&mut pixmap, badge, STACKED_VALUE_SIZE, badge_x, baseline);
+        }
+        let text_x = badge_x + layout.badge_width;
         if layout.group.values.len() == 1 {
             let value = &layout.group.values[0];
             let baseline = centered_baseline(value, SINGLE_VALUE_SIZE, TEXT_HEIGHT as f32);
@@ -580,8 +645,32 @@ mod tests {
     fn text_group(provider_id: &str, values: &[&str]) -> TextGroup {
         TextGroup {
             provider_id: provider_id.into(),
+            account_badge: None,
             values: values.iter().map(|value| (*value).into()).collect(),
         }
+    }
+
+    #[test]
+    fn account_badge_draws_between_the_mark_and_unchanged_quota_values() {
+        let mut group = text_group("codex", &["87%", "52%"]);
+        let plain = render_text_strip(std::slice::from_ref(&group)).unwrap();
+        group.account_badge = Some("AB".into());
+        let tagged = render_text_strip(&[group]).unwrap();
+        let extra = (tagged.width - plain.width) as usize;
+        assert!(extra > 0);
+        let split =
+            (super::OUTER_PADDING + super::PROVIDER_ICON_SIZE + super::ICON_TEXT_GAP) as usize * 4;
+        let mut drawn = false;
+        for (before, after) in plain
+            .rgba
+            .chunks_exact(plain.width as usize * 4)
+            .zip(tagged.rgba.chunks_exact(tagged.width as usize * 4))
+        {
+            assert_eq!(&before[..split], &after[..split]);
+            assert_eq!(&before[split..], &after[split + extra * 4..]);
+            drawn |= after[split..split + extra * 4].iter().any(|b| *b != 0);
+        }
+        assert!(drawn);
     }
 
     #[test]

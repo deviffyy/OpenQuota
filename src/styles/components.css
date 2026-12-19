@@ -92,6 +92,19 @@
     transition-delay: 400ms;
   }
 
+  .history-info {
+    display: flex;
+    color: var(--secondary);
+  }
+
+  .history-info::after,
+  .history-rows .usage-row > button[data-tooltip]::after {
+    top: auto;
+    bottom: calc(100% + 7px);
+  }
+
+  .history-info::after,
+  .history-rows .usage-row > button[data-tooltip]::after,
   .provider-warning::after,
   .total-card__share::after,
   .screen-header > :last-child[data-tooltip]::after {
@@ -101,6 +114,9 @@
     transform-origin: top right;
   }
 
+  .history-info:hover::after,
+  .history-info:focus-visible::after,
+  .history-rows .usage-row > button[data-tooltip]:is(:hover, :focus-visible)::after,
   .provider-warning:hover::after,
   .provider-warning:focus-visible::after,
   .total-card__share:hover::after,

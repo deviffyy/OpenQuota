@@ -118,7 +118,7 @@ export function buildProviderShareRows(
 
   for (const metric of visible) {
     const definition = catalog.metric(metric.id);
-    if (!definition) continue;
+    if (!definition || !catalog.showsAccountMetric(metric.id, snapshot)) continue;
     const source = definition.source;
     if (source.kind === 'quota' || source.kind === 'quotaOrValue') {
       const quota = snapshot.quotas.find((item) => item.id === source.sourceId);

@@ -13,7 +13,9 @@ use tempfile::tempdir;
 use crate::{
     models::{MetricSection, ProviderErrorKind},
     pricing::{ModelPricing, ModelRates, PricingCatalog, PricingStore, PricingSupplement},
-    providers::UsageProvider,
+    providers::{ProviderRegistry, UsageProvider},
+    service::ProviderService,
+    storage::Storage,
 };
 
 use super::{
@@ -48,6 +50,197 @@ fn pricing_store(directory: &Path) -> Arc<PricingStore> {
 
 fn test_client(url: &str) -> OpenCodeClient {
     OpenCodeClient::for_test(url, Duration::from_secs(1))
+}
+
+pub(super) fn mock_console(
+    handle: impl Fn(&str, &str) -> (u16, &'static str) + Send + 'static,
+) -> String {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+        time::Instant,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                if reader.read_line(&mut request).unwrap_or(0) == 0 {
+                    break;
+                }
+            }
+            let path = request.split_whitespace().nth(1).unwrap_or_default();
+            let (status, body) = handle(path, &request.to_ascii_lowercase());
+            let _=write!(stream,"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+        }
+    });
+    url
+}
+
+const GO_RESPONSE: &str =
+    r#"{"usage":{"rolling":{"percent":31},"weekly":{"percent":42},"monthly":{"percent":59}}}"#;
+
+fn write_go_key(root: &Path, key: &str) {
+    fs::write(
+        root.join("auth.json"),
+        serde_json::json!({"opencode-go":{"type":"api","key":key}}).to_string(),
+    )
+    .unwrap();
+}
+
+fn launch(root: &Path, storage: &Arc<Storage>, url: &str) -> Arc<ProviderService> {
+    let mut runtimes =
+        ProviderRegistry::from_definitions(vec![crate::providers::codex::definition()])
+            .unwrap()
+            .snapshot()
+            .runtimes();
+    runtimes.push(Arc::new(OpenCodeProvider::with_dependencies(
+        OpenCodePaths::for_data_directory(root.to_path_buf()),
+        test_client(url),
+        pricing_store(root),
+        Utc::now(),
+    )));
+    runtimes.extend(super::workspaces::saved(storage).unwrap());
+    let registry = Arc::new(ProviderRegistry::new(runtimes).unwrap());
+    Arc::new(ProviderService::new(registry, storage.clone()))
+}
+
+#[test]
+fn automatic_go_cache_is_scoped_across_restarts_and_failed_switches() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let storage = Arc::new(Storage::open(&root.join("openquota.db")).unwrap());
+    write_go_key(root, "first");
+    let url = crate::providers::test_http::serve_once(200, &[], GO_RESPONSE);
+    let first = launch(root, &storage, &url);
+    let reading = tauri::async_runtime::block_on(first.refresh("opencode", true))
+        .snapshot
+        .unwrap();
+    assert_eq!(reading.quotas[0].used_percent, 31.0);
+
+    let url = crate::providers::test_http::serve_once(429, &[], "{}");
+    let same = launch(root, &storage, &url);
+    assert_eq!(
+        same.state().providers["opencode"].snapshot.as_ref(),
+        Some(&reading)
+    );
+    let limited = tauri::async_runtime::block_on(same.refresh("opencode", true));
+    assert_eq!(limited.error_kind, Some(ProviderErrorKind::RateLimited));
+    assert_eq!(limited.snapshot.as_ref(), Some(&reading));
+    assert_eq!(
+        limited.snapshot_identity.as_deref(),
+        Some(super::workspaces::fingerprint("first").as_str())
+    );
+    let public = serde_json::to_string(&limited).unwrap();
+    assert!(!public.contains(limited.snapshot_identity.as_ref().unwrap()));
+
+    for status in [429, 401, 403, 500] {
+        let url = crate::providers::test_http::serve_once(status, &[], "{}");
+        write_go_key(root, "first");
+        let running = launch(root, &storage, &url);
+        write_go_key(root, "second");
+        let changed = tauri::async_runtime::block_on(running.refresh("opencode", true));
+        assert!(changed.error.is_some());
+        assert!(changed.snapshot_identity.is_none());
+        assert!(running.state().providers["opencode"].snapshot.is_none());
+        assert!(
+            changed.snapshot.is_none(),
+            "old Go quota survived HTTP {status}"
+        );
+        assert!(launch(root, &storage, &url).state().providers["opencode"]
+            .snapshot
+            .is_none());
+    }
+    fs::write(root.join("auth.json"), "{").unwrap();
+    assert!(
+        tauri::async_runtime::block_on(first.refresh("opencode", true))
+            .snapshot
+            .is_none()
+    );
+}
+
+#[test]
+fn automatic_go_rejects_a_response_if_the_cli_key_changed_during_the_read() {
+    let directory = tempdir().unwrap();
+    let root = directory.path().to_path_buf();
+    write_go_key(&root, "first");
+    let url = crate::providers::test_http::serve_once(200, &[], GO_RESPONSE);
+    let mut provider = OpenCodeProvider::with_dependencies(
+        OpenCodePaths::for_data_directory(root.clone()),
+        test_client(&url),
+        pricing_store(&root),
+        now(),
+    );
+    // Change the file after the provider captured its request credentials.
+    provider.now = Arc::new(move || {
+        write_go_key(&root, "second");
+        now()
+    });
+    let error = provider.refresh().unwrap_err();
+    assert!(error.discards_snapshot());
+    assert_eq!(error.kind(), ProviderErrorKind::Authentication);
+}
+
+#[test]
+fn automatic_go_defers_to_a_saved_key_without_requesting_it_or_losing_local_history() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let storage = Arc::new(Storage::open(&root.join("openquota.db")).unwrap());
+    let connection = create_database(&root.join("opencode.db"), false);
+    insert_message(
+        &connection,
+        "session",
+        "message",
+        Utc::now().timestamp_millis(),
+        &exact_message("opencode-go", "priced-model", 1.0, 100, 0),
+    );
+    drop(connection);
+    let identity = crate::hashing::sha256_hex(b"saved");
+    storage
+        .save_provider_account_record(
+            "opencode",
+            &identity,
+            "opencode@acdc1234",
+            r#"{"savedKey":true}"#,
+        )
+        .unwrap();
+    let url = crate::providers::test_http::serve_once(200, &[], GO_RESPONSE);
+    write_go_key(root, "other");
+    let service = launch(root, &storage, &url);
+    write_go_key(root, "saved");
+    let duplicate = tauri::async_runtime::block_on(service.refresh("opencode", true));
+    assert!(duplicate.covered);
+    assert_eq!(
+        duplicate.covered_identity.as_deref(),
+        Some(identity.as_str())
+    );
+    let view = service.state();
+    assert!(view.providers["opencode"].snapshot.is_none());
+    assert_eq!(
+        view.shared_usage["opencode"].today.as_ref().unwrap().tokens,
+        100
+    );
+    assert!(launch(root, &storage, &url).state().providers["opencode"].covered);
+
+    // The one-shot server must still be available to the next distinct key.
+    write_go_key(root, "other");
+    let separate = tauri::async_runtime::block_on(service.refresh("opencode", true));
+    assert!(!separate.covered);
+    assert!(separate.covered_identity.is_none());
+    assert_eq!(separate.snapshot.unwrap().quotas[0].used_percent, 31.0);
 }
 
 #[test]

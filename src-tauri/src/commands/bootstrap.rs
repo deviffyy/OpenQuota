@@ -16,6 +16,8 @@ pub struct BootstrapState {
     pub usage: UsageViewState,
     pub settings: SettingsViewState,
     pub catalog: ProviderCatalog,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_warning: Option<&'static str>,
 }
 
 #[tauri::command]
@@ -27,6 +29,7 @@ pub fn get_bootstrap_state(
     BootstrapState {
         usage: service.state(),
         settings: settings_view_state(&app, &settings),
-        catalog: settings.catalog().clone(),
+        catalog: settings.catalog(),
+        account_warning: None,
     }
 }

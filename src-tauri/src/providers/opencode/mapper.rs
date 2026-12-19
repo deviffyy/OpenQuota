@@ -92,6 +92,7 @@ mod tests {
     fn maps_authoritative_go_usage_windows() {
         let response = UsageResponse {
             status: StatusCode::OK,
+            retry_after: None,
             body: json!({"usage": {
                 "rolling": {"percent": 31, "resetsAt": "2026-08-12T12:00:00Z", "status": "ok"},
                 "weekly": {"percent": 100, "resetsAt": "2026-08-17T00:00:00Z", "status": "rate-limited"},
@@ -164,6 +165,6 @@ mod tests {
         let url = test_http::serve_once(status, &[], body);
         let client =
             super::super::client::OpenCodeClient::for_test(&url, std::time::Duration::from_secs(1));
-        client.fetch_go_usage("test-key").unwrap()
+        client.fetch_go_usage("test-key", None).unwrap()
     }
 }

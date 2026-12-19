@@ -1,9 +1,11 @@
 mod client;
 mod database;
+pub(crate) mod login;
 mod mapper;
 mod paths;
 mod record;
 mod scanner;
+pub(crate) mod workspaces;
 
 use std::sync::Arc;
 
@@ -20,12 +22,15 @@ use crate::{
 
 use self::{
     client::OpenCodeClient,
-    mapper::map_go_usage,
     paths::OpenCodePaths,
     scanner::{OpenCodeUsageScanner, USAGE_SOURCE_NOTE},
 };
 
-use super::{ProviderError, UsageProvider};
+use super::{
+    rate_limit::{RateLimited, RateLimits},
+    registry::RegistrySnapshot,
+    CacheIdentity, ProviderError, ProviderRefresh, UsageProvider,
+};
 
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
@@ -112,6 +117,8 @@ pub(crate) enum OpenCodeError {
     InvalidResponse,
     #[error("OpenCode Go usage request failed (HTTP {0}).")]
     RequestFailed(u16),
+    #[error(transparent)]
+    RateLimited(#[from] RateLimited),
 }
 
 impl From<OpenCodeError> for ProviderError {
@@ -120,13 +127,17 @@ impl From<OpenCodeError> for ProviderError {
             OpenCodeError::NotDetected | OpenCodeError::InvalidAuth => {
                 ProviderErrorKind::Authentication
             }
-            OpenCodeError::GoSubscriptionRequired => ProviderErrorKind::Permission,
+            OpenCodeError::GoSubscriptionRequired | OpenCodeError::RequestFailed(403) => {
+                ProviderErrorKind::Permission
+            }
             OpenCodeError::CredentialsUnreadable => ProviderErrorKind::CredentialStorage,
             OpenCodeError::DataDirectoryUnreadable | OpenCodeError::DatabaseUnreadable => {
                 ProviderErrorKind::LocalData
             }
             OpenCodeError::ConnectionFailed => ProviderErrorKind::Network,
-            OpenCodeError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            OpenCodeError::RequestFailed(429) | OpenCodeError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             OpenCodeError::RequestFailed(500..=599) => ProviderErrorKind::Network,
             OpenCodeError::InvalidResponse | OpenCodeError::RequestFailed(_) => {
                 ProviderErrorKind::InvalidResponse
@@ -137,6 +148,8 @@ impl From<OpenCodeError> for ProviderError {
 }
 
 pub struct OpenCodeProvider {
+    launch_identity: Option<String>,
+    limits: RateLimits,
     paths: OpenCodePaths,
     configured_go_key: Option<zeroize::Zeroizing<String>>,
     scanner: OpenCodeUsageScanner,
@@ -148,16 +161,16 @@ pub struct OpenCodeProvider {
 impl OpenCodeProvider {
     pub fn new(pricing: Arc<PricingStore>) -> Self {
         let paths = OpenCodePaths::new();
-        Self {
-            scanner: OpenCodeUsageScanner::new(paths.clone()),
+        let key = std::env::var("OPENCODE_GO_API_KEY")
+            .ok()
+            .map(zeroize::Zeroizing::new);
+        Self::build(
             paths,
-            configured_go_key: std::env::var("OPENCODE_GO_API_KEY")
-                .ok()
-                .map(zeroize::Zeroizing::new),
-            client: OpenCodeClient::new(),
+            key,
+            OpenCodeClient::new(),
             pricing,
-            now: Arc::new(Utc::now),
-        }
+            Arc::new(Utc::now),
+        )
     }
 
     #[cfg(test)]
@@ -167,14 +180,28 @@ impl OpenCodeProvider {
         pricing: Arc<PricingStore>,
         now: DateTime<Utc>,
     ) -> Self {
-        Self {
+        Self::build(paths, None, Ok(client), pricing, Arc::new(move || now))
+    }
+
+    fn build(
+        paths: OpenCodePaths,
+        configured_go_key: Option<zeroize::Zeroizing<String>>,
+        client: Result<OpenCodeClient, OpenCodeError>,
+        pricing: Arc<PricingStore>,
+        now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    ) -> Self {
+        let mut provider = Self {
+            launch_identity: None,
             scanner: OpenCodeUsageScanner::new(paths.clone()),
             paths,
-            configured_go_key: None,
-            client: Ok(client),
+            configured_go_key,
+            limits: RateLimits::default(),
+            client,
             pricing,
-            now: Arc::new(move || now),
-        }
+            now,
+        };
+        provider.launch_identity = Self::identity(&provider.go_key());
+        provider
     }
 
     fn go_key(&self) -> Result<Option<zeroize::Zeroizing<String>>, OpenCodeError> {
@@ -186,20 +213,65 @@ impl OpenCodeProvider {
         self.paths.go_api_key()
     }
 
-    fn refresh_snapshot(&self) -> Result<ProviderSnapshot, OpenCodeError> {
+    fn identity(key: &Result<Option<zeroize::Zeroizing<String>>, OpenCodeError>) -> Option<String> {
+        match key {
+            Ok(Some(key)) => Some(workspaces::fingerprint(key)),
+            // Never reuse a legacy unscoped snapshot, which could include a Go quota.
+            Ok(None) => Some("local".into()),
+            Err(_) => None,
+        }
+    }
+
+    fn read(&self, catalog: Option<&RegistrySnapshot>) -> Result<ProviderRefresh, ProviderError> {
+        let key = self.go_key();
+        let identity = Self::identity(&key);
+        let covered = identity
+            .as_deref()
+            .is_some_and(|id| catalog.is_some_and(|catalog| catalog.has_profile("opencode", id)));
+        let result = self.refresh_snapshot(&key, covered);
+        if self.go_key() != key {
+            return Err(ProviderError::new(
+                ProviderErrorKind::Authentication,
+                "OpenCode login changed. Refresh to read the new account.",
+            )
+            .without_snapshot());
+        }
+        let snapshot = result.map_err(|error| {
+            let mut failure = ProviderError::from(error);
+            failure.attempted_identity = identity.clone();
+            if covered {
+                return failure.covered_by_another_account();
+            }
+            if identity.is_none() || error == OpenCodeError::InvalidAuth {
+                failure = failure.without_snapshot();
+            }
+            failure
+        })?;
+        Ok(ProviderRefresh {
+            snapshot,
+            cache_identity: identity,
+            source: crate::models::SnapshotSource::Live,
+            account_label: None,
+            account: None,
+        })
+    }
+
+    fn refresh_snapshot(
+        &self,
+        key: &Result<Option<zeroize::Zeroizing<String>>, OpenCodeError>,
+        covered: bool,
+    ) -> Result<ProviderSnapshot, OpenCodeError> {
         let now = (self.now)();
-        let (go_api_key, go_key_error) = match self.go_key() {
-            Ok(key) => (key, None),
-            Err(error) => (None, Some(error)),
+        let (go_api_key, go_key_error) = match key {
+            Ok(key) => (key.as_deref().filter(|_| !covered), None),
+            Err(error) => (None, Some(*error)),
         };
         let go_usage = go_api_key
-            .as_deref()
             .map(|key| {
                 self.client
                     .as_ref()
                     .map_err(|error| *error)
-                    .and_then(|client| client.fetch_go_usage(key))
-                    .and_then(map_go_usage)
+                    .and_then(|client| client.quotas(key, &self.limits))
             })
             .transpose();
         let pricing = self.pricing.current();
@@ -230,6 +302,9 @@ impl OpenCodeProvider {
                     Vec::new(),
                     now,
                 )),
+                Ok(None) if covered => {
+                    Ok(snapshot(None, vec![], UsageHistory::default(), vec![], now))
+                }
                 Ok(None) => Err(go_key_error.unwrap_or(OpenCodeError::NotDetected)),
                 Err(error) => Err(error),
             };
@@ -269,8 +344,26 @@ impl UsageProvider for OpenCodeProvider {
         }
     }
 
+    fn cache_identity(&self) -> CacheIdentity<'_> {
+        self.launch_identity
+            .as_deref()
+            .map(CacheIdentity::Resolved)
+            .unwrap_or(CacheIdentity::Unavailable)
+    }
+
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        self.refresh_snapshot().map_err(ProviderError::from)
+        self.read(None).map(|refresh| refresh.snapshot)
+    }
+
+    fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
+        self.read(None)
+    }
+
+    fn refresh_for_catalog(
+        &self,
+        catalog: &RegistrySnapshot,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        self.read(Some(catalog))
     }
 }
 

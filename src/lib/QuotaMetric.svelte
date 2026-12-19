@@ -1,80 +1,93 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import {
     formatLimit,
     formatReset,
     isFreshSessionWindow,
     paceTooltip,
+    level,
     projectPace,
   } from './pacing';
   import type { QuotaWindow } from './types';
 
   interface Props {
     quota: QuotaWindow;
+    heading?: Snippet;
     now: number;
     usageDisplay: 'used' | 'left';
     resetDisplay: 'countdown' | 'exact';
     timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
     alwaysShowPacing: boolean;
     isSessionWindow?: boolean;
+    combined?: boolean;
     onToggleUsage: () => void;
     onToggleReset: () => void;
   }
 
   let {
     quota,
+    heading,
     now,
     usageDisplay,
     resetDisplay,
     timeFormat,
     alwaysShowPacing,
     isSessionWindow = false,
+    combined = false,
     onToggleUsage,
     onToggleReset,
   }: Props = $props();
   const used = $derived(Math.min(100, Math.max(0, quota.usedPercent)));
   const remaining = $derived(Math.max(0, 100 - used));
+  function percentage(value: number) {
+    if (combined && value > 0 && value < 0.5) return '<1%';
+    if (combined && value >= 99.5 && value < 100) return '>99%';
+    return value.toFixed(0) + '%';
+  }
   const countUnit = $derived(quota.unit?.trim() || 'requests');
   const estimateNote = $derived(
     quota.sourceNote?.trim() || 'Estimated from local usage data and may differ from billed usage.',
   );
+  const balance = $derived(
+    combined
+      ? ((quota.limitValue ?? 0) * remaining) / 100
+      : Math.max(0, (quota.limitValue ?? 0) - (quota.usedValue ?? 0)),
+  );
   const reading = $derived.by(() => {
     if (quota.format === 'count' && quota.usedValue !== null && quota.limitValue !== null) {
-      const value =
-        usageDisplay === 'left' ? Math.max(0, quota.limitValue - quota.usedValue) : quota.usedValue;
+      const value = usageDisplay === 'left' ? balance : quota.usedValue;
       return `${value.toFixed(0)} ${countUnit} ${usageDisplay}`;
     }
     if (quota.format === 'dollars' && quota.usedValue !== null) {
       if (usageDisplay === 'left' && quota.limitValue !== null) {
-        return `$${Math.max(0, quota.limitValue - quota.usedValue).toFixed(2)} left`;
+        return `$${balance.toFixed(2)} left`;
       }
       return `$${quota.usedValue.toFixed(2)} spent`;
     }
-    return `${(usageDisplay === 'used' ? used : remaining).toFixed(0)}% ${usageDisplay}`;
+    return `${percentage(usageDisplay === 'used' ? used : remaining)} ${usageDisplay}`;
   });
   const readingTooltip = $derived.by(() => {
     if (quota.format === 'count' && quota.usedValue !== null && quota.limitValue !== null) {
-      const opposite =
-        usageDisplay === 'left' ? quota.usedValue : Math.max(0, quota.limitValue - quota.usedValue);
+      const opposite = usageDisplay === 'left' ? quota.usedValue : balance;
       return `${opposite.toFixed(0)} ${countUnit} ${usageDisplay === 'left' ? 'used' : 'left'}`;
     }
     if (quota.format === 'dollars' && quota.usedValue !== null) {
       if (usageDisplay === 'left') return `$${quota.usedValue.toFixed(2)} spent`;
-      if (quota.limitValue !== null)
-        return `$${Math.max(0, quota.limitValue - quota.usedValue).toFixed(2)} left`;
+      if (quota.limitValue !== null) return `$${balance.toFixed(2)} left`;
       return null;
     }
-    return usageDisplay === 'left' ? `${used.toFixed(0)}% used` : `${remaining.toFixed(0)}% left`;
+    return usageDisplay === 'left' ? `${percentage(used)} used` : `${percentage(remaining)} left`;
   });
   const fillPercent = $derived.by(() => {
     if (
+      !combined &&
       quota.format === 'dollars' &&
       quota.usedValue !== null &&
       quota.limitValue !== null &&
       quota.limitValue > 0
     ) {
-      const displayed =
-        usageDisplay === 'left' ? Math.max(0, quota.limitValue - quota.usedValue) : quota.usedValue;
+      const displayed = usageDisplay === 'left' ? balance : quota.usedValue;
       return Math.min(
         100,
         Math.max(0, ((Math.round(displayed * 100) / 100) * 100) / quota.limitValue),
@@ -83,7 +96,9 @@
     return Math.min(100, Math.max(0, Math.round(usageDisplay === 'used' ? used : remaining)));
   });
   const freshSession = $derived(isFreshSessionWindow(quota, now, isSessionWindow));
-  const pace = $derived(projectPace(quota, now));
+  // Distinct accounts can reset at different times. One pace projection
+  // against the earliest reset would misrepresent every other account.
+  const pace = $derived(combined && remaining > 0 ? level() : projectPace(quota, now));
   const paceDetail = $derived(paceTooltip(pace));
   const roundedUsed = $derived(Math.round(used));
   const severity = $derived(
@@ -137,7 +152,7 @@
 <section class="metric" aria-label={`${quota.label} quota`}>
   <div class="metric__heading">
     <h2>
-      {quota.label}
+      {#if heading}{@render heading()}{:else}{quota.label}{/if}
       {#if quota.estimated}
         <span
           class="metric-estimate"

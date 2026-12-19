@@ -1,27 +1,29 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, type Snippet } from 'svelte';
   import { formatMetricValue } from './metricFormat';
   import { formatReset } from './pacing';
   import Icon from './Icon.svelte';
   import ResetCreditsDetail from './ResetCreditsDetail.svelte';
-  import type { ValueMetric } from './types';
+  import type { ValueMetric, ResetTarget } from './types';
 
   interface Props {
     label: string;
+    heading?: Snippet;
+    resetTarget?: ResetTarget;
     metric: ValueMetric | null;
     now: number;
     resetDisplay: 'countdown' | 'exact';
     timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
   }
 
-  let { label, metric, now, resetDisplay, timeFormat }: Props = $props();
+  let { label, heading, metric, now, resetDisplay, timeFormat, resetTarget }: Props = $props();
   let detailOpen = $state(false);
   let detailTop = $state(8);
   let showTimer: ReturnType<typeof setTimeout> | undefined;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let detailTrigger = $state<HTMLButtonElement>();
   let restoringTriggerFocus = false;
-  const showsResetDetail = $derived(metric?.id === 'rateLimitResets');
+  const showsResetDetail = $derived(resetTarget && metric?.id === 'rateLimitResets');
   const hasEstimatedValue = $derived(metric?.values.some((value) => value.estimated) ?? false);
 
   const reading = $derived(
@@ -118,7 +120,9 @@
 </script>
 
 <div class="value-row">
-  <span>{label}</span>
+  <span
+    >{#if heading}{@render heading()}{:else}{label}{/if}</span
+  >
   {#if showsResetDetail}
     <button
       bind:this={detailTrigger}
@@ -159,18 +163,21 @@
   {/if}
 </div>
 
-{#if detailOpen && metric}
-  <ResetCreditsDetail
-    title={label}
-    count={Math.max(0, Math.floor(metric.values[0]?.number ?? 0))}
-    expiries={metric.expiriesAt}
-    {now}
-    {timeFormat}
-    top={detailTop}
-    onEnter={keepOpen}
-    onLeave={scheduleHide}
-    onDismiss={() => void dismissDetail()}
-  />
+{#if detailOpen && showsResetDetail && metric && resetTarget}
+  {#key JSON.stringify([resetTarget.providerId, resetTarget.name])}
+    <ResetCreditsDetail
+      {resetTarget}
+      title={label}
+      count={Math.max(0, Math.floor(metric.values[0]?.number ?? 0))}
+      expiries={metric.expiriesAt}
+      {now}
+      {timeFormat}
+      top={detailTop}
+      onEnter={keepOpen}
+      onLeave={scheduleHide}
+      onDismiss={() => void dismissDetail()}
+    />
+  {/key}
 {/if}
 
 <style>

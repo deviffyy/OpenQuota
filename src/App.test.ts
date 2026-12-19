@@ -39,6 +39,7 @@ vi.mock('@tauri-apps/api/window', () => ({
 
 type InvokeArgs = {
   settings?: SettingsViewState['settings'];
+  key?: string;
   providerId?: string;
   linkIndex?: number;
   height?: number;
@@ -114,6 +115,804 @@ describe('OpenQuota dashboard', () => {
     });
   });
   afterEach(cleanup);
+
+  it('hides saved names across the dashboard and account details without clearing the name', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const saved = structuredClone(settingsState);
+    saved.settings.providerNames.codex = 'Personal';
+    saved.renamableProviderIds = ['codex'];
+    mockInvoke((command, args) => {
+      if (command === 'get_app_settings') return Promise.resolve(saved);
+      if (command === 'save_app_settings')
+        return Promise.resolve({ ...saved, settings: args?.settings });
+      return fallback(command, args);
+    });
+    render(App);
+    expect(await screen.findByRole('heading', { name: 'Personal' })).toBeVisible();
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: /Hide Account Names/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByRole('heading', { name: 'Codex' })).toBeVisible();
+    expect(screen.queryByText('Personal')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Manage Codex' }));
+    expect(screen.queryByDisplayValue('Personal')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: /Name for/ })).not.toBeInTheDocument();
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      'save_app_settings',
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          hideAccountNames: true,
+          providerNames: { codex: 'Personal' },
+        }),
+      }),
+    );
+  });
+
+  it('keeps a disabled account manageable and retains its pins when enabled again', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const saved = structuredClone(settingsState);
+    const original = structuredClone(saved.settings.providers.find((p) => p.id === 'codex')!);
+    mockInvoke((command, args) => {
+      if (command === 'get_app_settings') return Promise.resolve(saved);
+      if (command === 'get_usage_state')
+        return Promise.resolve({
+          providers: {
+            codex: { ...codexState, errorKind: 'authentication', error: 'Renew this login.' },
+          },
+        });
+      if (command === 'save_app_settings') {
+        return Promise.resolve({
+          ...saved,
+          settings: args?.settings,
+          settingsRevision: ++saved.settingsRevision,
+        });
+      }
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    const open = () => fireEvent.click(screen.getByRole('button', { name: 'Manage Codex' }));
+    await open();
+    expect(screen.getByText('Renew this login.')).toBeVisible();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Enable Codex' }));
+    expect(screen.queryByText('Renew this login.')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('button', { name: 'Manage Codex' })).toHaveAccessibleDescription(
+      /Disabled/,
+    );
+    expect(screen.queryByText('Sign-in required')).not.toBeInTheDocument();
+    await open();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Enable Codex' }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        'save_app_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({ providers: expect.arrayContaining([original]) }),
+        }),
+      ),
+    );
+  });
+
+  it('chooses a provider and method before beginning a connection', async () => {
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    const codex = screen.getByRole('button', { name: 'Codex' });
+    expect(codex).toHaveAccessibleDescription('ChatGPT, device code or folder');
+    expect(screen.queryByRole('button', { name: 'Use device code' })).not.toBeInTheDocument();
+    await fireEvent.click(codex);
+    expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'OpenCode Go' })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('button', { name: 'OpenCode Go' })).toBeVisible();
+    expect(mocks.invoke).not.toHaveBeenCalledWith('sign_in_codex', expect.anything());
+  });
+
+  it('opts into a combined view while preserving account details and individual pins', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const id = 'codex@1234abcd';
+    const saved = structuredClone(settingsState);
+    const extra = structuredClone(providerCatalog.providers.find((p) => p.id === 'codex')!);
+    const layout = structuredClone(saved.settings.providers.find((p) => p.id === 'codex')!);
+    for (const item of [extra, layout]) {
+      item.id = id;
+      for (const metric of item.metrics) metric.id = metric.id.replace('codex.', id + '.');
+    }
+    for (const metric of layout.metrics) metric.pinned = false;
+    saved.settings.providers.push(layout);
+    saved.renamableProviderIds.push(id);
+    const original = structuredClone(saved.settings.providers);
+    const personal = structuredClone(codexState);
+    personal.snapshot!.quotas[0].usedPercent = 100;
+    const work = structuredClone(codexState);
+    work.accountLabel = 'work@example.invalid';
+    work.snapshot!.providerId = id;
+    work.snapshot!.plan = 'Business';
+    work.snapshot!.quotas = [{ ...work.snapshot!.quotas[0], usedPercent: 99.7 }];
+    mockInvoke(
+      (cmd, args) => {
+        if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+          return Promise.resolve({ providers: { codex: personal, [id]: work } });
+        if (cmd === 'get_app_settings') return Promise.resolve(saved);
+        if (cmd === 'save_app_settings')
+          return Promise.resolve({
+            ...saved,
+            settings: args!.settings,
+            settingsRevision: saved.settingsRevision + 1,
+          });
+        return fallback(cmd, args);
+      },
+      {
+        ...providerCatalog,
+        providers: [...providerCatalog.providers, extra],
+        profileProviderIds: [id],
+        browserProfileIds: [id],
+      },
+    );
+    render(App);
+    expect(await screen.findByRole('heading', { name: 'work@example.invalid' })).toBeVisible();
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    expect(
+      screen.queryByRole('checkbox', { name: 'Combine Claude accounts' }),
+    ).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Combine Codex accounts' }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        'save_app_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({ combinedAccounts: ['codex'], providers: original }),
+        }),
+      ),
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
+    expect(screen.getByText('Multiple plans')).toBeVisible();
+    expect(summary.getByText('<1% left')).toBeVisible();
+    expect(summary.getByText('Weekly · 1/2')).toBeVisible();
+    expect(summary.queryByText('Limit reached')).not.toBeInTheDocument();
+    expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
+    const expandLimit = async (name: string) => {
+      await fireEvent.click(summary.getByRole('button', { name }));
+      return within(summary.getByRole('group', { name }));
+    };
+    const session = await expandLimit('Session by account');
+    expect(session.getAllByRole('progressbar')).toHaveLength(2);
+    expect(session.getByText('work@example.invalid')).toBeVisible();
+    const weekly = await expandLimit('Weekly · 1/2 by account');
+    expect(weekly.getAllByRole('progressbar')).toHaveLength(1);
+    expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
+    await fireEvent.click(summary.getByRole('button', { name: 'More Codex limits' }));
+    expect(summary.getByText('4 available')).toBeVisible();
+    const resets = await expandLimit('Rate Limit Resets by account');
+    expect(resets.getAllByText('2 available')).toHaveLength(2);
+    expect(resets.getByText('work@example.invalid')).toBeVisible();
+    expect(summary.queryByRole('button', { name: /reset.*credit|claim/i })).not.toBeInTheDocument();
+    await fireEvent.click(summary.getByRole('button', { name: 'Show Codex accounts' }));
+    expect(
+      summary.queryByRole('group', { name: 'Rate Limit Resets by account' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'work@example.invalid' })).toBeVisible();
+    await fireEvent.click(summary.getByRole('button', { name: 'Hide Codex accounts' }));
+    expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
+    const options = screen.getByRole('button', { name: 'Codex account options' });
+    await fireEvent.click(options);
+    const refresh = screen.getByRole('menuitem', { name: 'Refresh Codex accounts' });
+    expect(refresh).toHaveFocus();
+    await fireEvent.keyDown(refresh, { key: 'ArrowDown' });
+    const manage = screen.getByRole('menuitem', { name: 'Manage accounts…' });
+    expect(manage).toHaveFocus();
+    await fireEvent.keyDown(manage, { key: 'ArrowDown' });
+    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Combine Codex accounts' });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveFocus();
+    await fireEvent.keyDown(toggle, { key: 'Escape' });
+    expect(options).toHaveFocus();
+    await fireEvent.click(options);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Refresh Codex accounts' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('refresh_usage', { family: 'codex' });
+    expect(mocks.invoke).not.toHaveBeenCalledWith('refresh_provider_usage', expect.anything());
+    await fireEvent.contextMenu(options);
+    await fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Combine Codex accounts' }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('region', { name: 'Combined Codex limits' }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('heading', { name: 'work@example.invalid' })).toBeVisible();
+    await fireEvent.click(options);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Manage accounts…' }));
+    expect(screen.getByRole('checkbox', { name: 'Combine Codex accounts' })).not.toBeChecked();
+  });
+
+  it('keeps model reports independent of token and credit failures and uses only reported UTC days', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const activity = vi.fn(async (args: { kind?: string }) => {
+      if (args.kind === 'models')
+        return {
+          start: '2026-06-01',
+          end: '2026-06-30',
+          group: 'model',
+          days: {
+            '2026-06-02': { total: 2, values: { alpha: 2 }, tokens: { alpha: 125 } },
+            '2026-06-28': { total: 4, values: { alpha: 1, beta: 2 }, tokens: {} },
+          },
+        };
+      if (args.kind === 'credits') throw 'Credit report rate limited';
+      throw 'Profile unavailable';
+    });
+    mockInvoke((cmd, args) =>
+      cmd === 'codex_profile_activity' ? activity(args as { kind?: string }) : fallback(cmd, args),
+    );
+    render(App);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Profile activity' }));
+    expect(await screen.findByText('Profile unavailable')).toBeVisible();
+    expect(activity).toHaveBeenCalledTimes(1);
+    const models = screen.getByRole('button', { name: 'Models' });
+    await fireEvent.click(models);
+    const report = within(await screen.findByRole('region', { name: 'Model usage' }));
+    expect(report.getByText('6 turns')).toBeVisible();
+    expect(report.queryByText('125 tokens')).not.toBeInTheDocument();
+    expect(report.getByText('alpha')).toBeVisible();
+    expect(report.getByText('beta')).toBeVisible();
+    expect(report.getByText(/Partial breakdown/)).toBeVisible();
+    await fireEvent.click(report.getByRole('combobox', { name: 'Report period' }));
+    expect(screen.getAllByRole('option')).toHaveLength(3);
+    await fireEvent.click(screen.getByRole('option', { name: '2026-06-02' }));
+    expect(report.getByText('2 turns')).toBeVisible();
+    expect(report.getByText('125 tokens')).toBeVisible();
+    expect(report.queryByText('beta')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Credits' }));
+    expect(await screen.findByText('Credit report rate limited')).toBeVisible();
+    await fireEvent.click(models);
+    expect(await screen.findByText('6 turns')).toBeVisible();
+    expect(activity).toHaveBeenCalledTimes(3);
+  });
+
+  it('loads profile activity on demand and discards a response after the account refreshes', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let complete!: () => void;
+    const delayed = new Promise((resolve) => {
+      complete = () => resolve({ lifetimeTokens: 999, daily: {} });
+    });
+    const activity = vi
+      .fn()
+      .mockReturnValueOnce(delayed)
+      .mockRejectedValueOnce('Temporarily unavailable')
+      .mockResolvedValue({ lifetimeTokens: 75, daily: { '2026-07-01': 0, '2026-07-03': 42 } });
+    mockInvoke((cmd, args) =>
+      cmd === 'codex_profile_activity' ? activity(args) : fallback(cmd, args),
+    );
+    render(App);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    const button = () => screen.getByRole('button', { name: 'Profile activity' });
+    expect(activity).not.toHaveBeenCalled();
+    await fireEvent.click(button());
+    expect(activity).toHaveBeenCalledWith({
+      providerId: 'codex',
+      refreshedAt: codexState.snapshot!.refreshedAt,
+    });
+    const update = mocks.listen.mock.calls.find(([name]) => name === 'usage-state')![1];
+    const next = structuredClone(liveState);
+    next.providers.codex.snapshot!.refreshedAt = '2026-07-10T10:10:00Z';
+    update({ payload: next });
+    await waitFor(() => expect(button()).toHaveAttribute('aria-expanded', 'false'));
+    complete();
+    await delayed;
+    await fireEvent.click(button());
+    expect(await screen.findByText('Temporarily unavailable')).toBeVisible();
+    expect(screen.queryByText('999')).not.toBeInTheDocument();
+    await fireEvent.click(button());
+    await fireEvent.click(button());
+    const report = within(await screen.findByRole('region', { name: 'Profile tokens' }));
+    expect(report.getByText('75')).toBeVisible();
+    expect(report.getAllByRole('listitem')).toHaveLength(2);
+    expect(report.getAllByRole('listitem')[0]).toHaveTextContent('42');
+    expect(report.getAllByRole('listitem')[1]).toHaveTextContent('0');
+    await fireEvent.click(button());
+    await fireEvent.click(button());
+    expect(activity).toHaveBeenCalledTimes(3);
+    update({ payload: { providers: { codex: { ...codexState, source: 'cache' } } } });
+    await waitFor(() => expect(screen.queryByText('Profile activity')).not.toBeInTheDocument());
+  });
+
+  it('omits the covered CLI card from the share menu', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    mockInvoke((command, args) => {
+      if (command === 'get_usage_state')
+        return Promise.resolve({
+          ...liveState,
+          providers: {
+            ...liveState.providers,
+            codex: { ...codexState, covered: true, snapshot: null },
+          },
+        });
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    expect(screen.queryByText('Share Screenshot')).not.toBeInTheDocument();
+  });
+
+  it.each(['browser', 'folder'])(
+    'adds and removes a Codex card via %s without restarting the panel',
+    async (source) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const id = 'codex@1234abcd';
+      const extra = structuredClone(providerCatalog.providers.find((p) => p.id === 'codex')!);
+      extra.id = id;
+      extra.displayName = 'Codex Account';
+      const email = 'work@example.invalid';
+      const label = source === 'browser' ? `Codex · ${email}` : 'Work';
+      for (const metric of extra.metrics) metric.id = metric.id.replace('codex.', `${id}.`);
+      const saved = structuredClone(settingsState);
+      const layout = structuredClone(saved.settings.providers.find((p) => p.id === 'codex')!);
+      layout.id = id;
+      layout.expanded = true;
+      for (const metric of layout.metrics) metric.id = metric.id.replace('codex.', `${id}.`);
+      saved.settings.providers.push(layout);
+      if (source === 'folder') saved.settings.providerNames[id] = 'Work';
+      saved.renamableProviderIds.push(id);
+      saved.settingsRevision++;
+      saved.accountRevision++;
+      const state = { ...structuredClone(codexState), accountLabel: email };
+      state.snapshot!.providerId = id;
+      state.snapshot!.plan = 'Business';
+      let finishLogin!: () => void;
+      const login = new Promise<void>((resolve) => (finishLogin = resolve));
+      mockInvoke((command, args) => {
+        if (command === 'claim_codex_reset_credit') return Promise.resolve('nothingToReset');
+        if (command === (source === 'browser' ? 'sign_in_codex' : 'add_codex_profile'))
+          return login.then(() => ({
+            settings: saved,
+            usage: {
+              providers: {
+                ...liveState.providers,
+                codex: { ...codexState, accountLabel: 'me@example.invalid' },
+                [id]: state,
+              },
+              sharedUsage: { codex: state.snapshot!.usage },
+            },
+            catalog: {
+              ...providerCatalog,
+              providers: [...providerCatalog.providers, extra],
+              profileProviderIds: [id],
+              browserProfileIds: source === 'browser' ? [id] : [],
+            },
+          }));
+        if (command === 'remove_codex_profile')
+          return Promise.resolve({
+            accountWarning: source === 'browser' ? 'Could not confirm sign-out.' : undefined,
+            settings: {
+              ...settingsState,
+              settingsRevision: saved.settingsRevision + 1,
+              accountRevision: saved.accountRevision + 1,
+            },
+            usage: liveState,
+            catalog: providerCatalog,
+          });
+        return fallback(command, args);
+      });
+      render(App);
+      const openAccounts = async () => {
+        await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
+        await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+      };
+      const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      await openAccounts();
+      await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+      await fireEvent.click(
+        screen.getByRole('button', {
+          name: source === 'browser' ? 'Sign in with ChatGPT' : /Use existing folder/,
+        }),
+      );
+      if (source === 'browser') {
+        await fireEvent.blur(window);
+        expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_account_sign_in');
+        const hidden = mocks.listen.mock.calls.find(([name]) => name === 'main-window-hidden')!;
+        hidden[1]({ payload: undefined });
+        expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_account_sign_in');
+      }
+      finishLogin();
+      expect(await screen.findByRole('heading', { name: label })).toBeVisible();
+      expect(screen.getByPlaceholderText('Codex · work@example.invalid')).toBeVisible();
+      expect(screen.queryByText('Local usage')).not.toBeInTheDocument();
+      const always = within(screen.getByRole('group', { name: 'Always Visible metrics' }));
+      const demand = within(screen.getByRole('group', { name: 'On Demand metrics' }));
+      expect(always.getByRole('checkbox', { name: 'Show Usage Trend' })).toBeChecked();
+      expect(demand.getByRole('checkbox', { name: 'Show Today' })).toBeChecked();
+      expect(demand.queryByRole('button', { name: 'Pin Today' })).not.toBeInTheDocument();
+      if (source === 'browser') {
+        expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', { providerId: null });
+        await fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+        expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', { providerId: id });
+      } else expect(screen.queryByText('Sign in again')).not.toBeInTheDocument();
+      await back();
+      expect(
+        screen.getByText(source === 'browser' ? 'ChatGPT sign-in' : 'Connected profile'),
+      ).toBeVisible();
+      await back();
+      expect(await screen.findByText('Business')).toBeVisible();
+      expect(screen.getByText('Plus')).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Codex' })).toBeVisible();
+      expect(screen.getByText('2 accounts')).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'me@example.invalid' })).toBeVisible();
+      expect(
+        screen.getByRole('heading', { name: source === 'browser' ? email : label }),
+      ).toBeVisible();
+      const resets = screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' });
+      await fireEvent.click(resets);
+      await fireEvent.click(screen.getAllByRole('button', { name: /Use reset expiring/ })[0]);
+      const confirm = screen.getByRole('group', { name: 'Use this reset?' });
+      expect(within(confirm).getByText(source === 'browser' ? email : label)).toBeVisible();
+      expect(mocks.invoke).not.toHaveBeenCalledWith('claim_codex_reset_credit', expect.anything());
+      await fireEvent.click(within(confirm).getByRole('button', { name: 'Use reset' }));
+      expect(mocks.invoke).toHaveBeenCalledWith('claim_codex_reset_credit', {
+        request: {
+          providerId: id,
+          refreshedAt: state.snapshot!.refreshedAt,
+          expiresAt: state.snapshot!.valueMetrics[0].expiriesAt[0],
+          redeemRequestId: expect.any(String),
+        },
+      });
+      await fireEvent.click(resets);
+      const spend = within(screen.getByRole('region', { name: 'Total Spend' }));
+      expect(spend.getByText('Codex')).toBeVisible();
+      expect(spend.queryByText(/Shared history|@example/)).not.toBeInTheDocument();
+      expect(spend.getByRole('img', { name: /Codex totals use local logs/ })).toHaveAttribute(
+        'data-tooltip',
+        expect.stringContaining('multiple accounts'),
+      );
+      expect(screen.getAllByText('Usage Trend')).toHaveLength(1);
+      const local = within(screen.getByRole('region', { name: 'Codex usage history' }));
+      expect(local.getByText('Usage Trend')).toBeVisible();
+      expect(local.getByRole('img', { name: /multiple accounts/ })).toHaveAttribute(
+        'data-tooltip',
+        expect.stringContaining('multiple accounts'),
+      );
+      expect(local.queryByText('Today')).not.toBeInTheDocument();
+      const toggle = local.getByRole('button', { name: 'Show Codex usage details' });
+      await fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      expect(local.getByText('Today')).toBeVisible();
+      expect(local.getByText('Yesterday')).toBeVisible();
+      expect(local.getByText('Last 30 Days')).toBeVisible();
+      expect(local.queryByText(/@example/)).not.toBeInTheDocument();
+      await fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await fireEvent.click(screen.getByText('Options').closest('summary')!);
+      await fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
+      expect(screen.getAllByText('10 metrics')).toHaveLength(2);
+      await back();
+      await openAccounts();
+      await fireEvent.click(screen.getByRole('button', { name: `Manage ${label}` }));
+      await fireEvent.click(screen.getByText('Remove account…'));
+      await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
+      await fireEvent.click(screen.getByText('Remove account…'));
+      await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Accounts' })).toBeVisible());
+      expect(mocks.invoke).toHaveBeenCalledWith('remove_codex_profile', { providerId: id });
+      if (source === 'browser')
+        expect(screen.getByText('Could not confirm sign-out.')).toBeVisible();
+      expect(screen.queryByText(label)).not.toBeInTheDocument();
+      await back();
+      expect(screen.getByText('Plus')).toBeVisible();
+      expect(screen.queryByRole('region', { name: 'Codex usage history' })).not.toBeInTheDocument();
+      const single = within(screen.getByRole('region', { name: 'Codex usage' }));
+      expect(single.getByRole('region', { name: 'Usage Trend' })).toBeVisible();
+      expect(screen.queryByText(/@example.invalid/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('img', { name: /Codex totals use local logs/ }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText('Business')).not.toBeInTheDocument();
+    },
+  );
+
+  it('connects, verifies, replaces and removes an additional key without editing the default', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const initial = structuredClone(providerCatalog);
+    const router = initial.providers.find((item) => item.id === 'openrouter')!;
+    initial.providers.push({ ...router, id: 'kimi', displayName: 'Kimi', metrics: [] });
+    initial.apiKeyProviderIds = ['openrouter', 'kimi'];
+    const id = 'openrouter@abcdef01';
+    const saved = structuredClone(settingsState);
+    saved.settings.providers.push({
+      id,
+      enabled: true,
+      expanded: false,
+      detected: true,
+      metrics: [],
+    });
+    saved.renamableProviderIds.push(id);
+    const linked = structuredClone(initial);
+    linked.providers.push({ ...router, id, displayName: 'OpenRouter Key', metrics: [] });
+    linked.profileProviderIds = linked.keyProfileIds = [id];
+    mockInvoke((command, args) => {
+      if (command === 'save_key_profile') {
+        if (args?.key === 'rejected') return Promise.reject('Invalid API key');
+        return Promise.resolve({ settings: saved, usage: liveState, catalog: linked });
+      }
+      if (command === 'remove_key_profile')
+        return Promise.resolve({ settings: settingsState, usage: liveState, catalog: initial });
+      return fallback(command, args);
+    }, initial);
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Kimi' }));
+    const draft = screen.getByLabelText('Kimi API key');
+    expect(draft).toHaveAttribute('type', 'password');
+    await fireEvent.input(draft, { target: { value: 'never-submit' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'OpenRouter' }));
+    const field = screen.getByLabelText('OpenRouter API key');
+    expect(field).toHaveValue('');
+    await fireEvent.input(field, { target: { value: '  personal  ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('save_key_profile', {
+      family: 'openrouter',
+      key: 'personal',
+      providerId: null,
+    });
+    expect(await screen.findByRole('heading', { name: 'OpenRouter Key' })).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace API key…' }));
+    expect(screen.queryByText(/OpenCode/)).not.toBeInTheDocument();
+    const replacement = screen.getByLabelText('OpenRouter API key');
+    await fireEvent.input(replacement, { target: { value: 'rejected' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid API key');
+    expect(replacement).toHaveValue('');
+    await fireEvent.input(replacement, { target: { value: 'rotated' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('save_key_profile', {
+      family: 'openrouter',
+      key: 'rotated',
+      providerId: id,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove account…' }));
+    expect(screen.getByText(/default key will stay/i)).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('remove_key_profile', { providerId: id });
+    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeVisible();
+    expect(mocks.invoke).not.toHaveBeenCalledWith('save_provider_api_key', expect.anything());
+    expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
+    expect(JSON.stringify(mocks.invoke.mock.calls)).not.toContain('never-submit');
+  });
+
+  it('limits an OpenCode device prompt to the current sign-in and clears it on cancel', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let cancel: () => void;
+    mockInvoke((command, args) => {
+      if (command === 'add_opencode_workspace')
+        return new Promise((resolve) => (cancel = () => resolve(null)));
+      if (command === 'cancel_account_sign_in') {
+        cancel();
+        return Promise.resolve();
+      }
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: /OpenCode Go/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with OpenCode CLI' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('add_opencode_workspace', {
+      key: null,
+      providerId: null,
+    });
+    const listener = mocks.listen.mock.calls.find(([name]) => name === 'account-device-code')!;
+    listener[1]({ payload: 'TEST-CODE' });
+    expect(await screen.findByText('TEST-CODE')).toBeVisible();
+    expect(screen.getByText(/on the OpenCode page/)).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
+    await waitFor(() => expect(screen.queryByText('TEST-CODE')).not.toBeInTheDocument());
+    listener[1]({ payload: 'LATE-CODE' });
+    await Promise.resolve();
+    expect(screen.queryByText('LATE-CODE')).not.toBeInTheDocument();
+  });
+
+  it('clears a rejected workspace key without sending it to settings or changing the current account', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    mockInvoke((command, args) => {
+      if (command === 'add_opencode_workspace') return Promise.reject('Invalid Go key');
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: /OpenCode Go/ }));
+    const field = screen.getByLabelText('OpenCode Go API key');
+    expect(field).toHaveAttribute('type', 'password');
+    await fireEvent.input(field, { target: { value: 'fake-workspace-key' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid Go key');
+    expect(field).toHaveValue('');
+    expect(mocks.invoke).toHaveBeenCalledWith('add_opencode_workspace', {
+      key: 'fake-workspace-key',
+    });
+    expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
+  });
+
+  it('keeps a workspace card when rotating a key and moving it to Console sign-in', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const id = 'opencode@1234abcd';
+    const saved = structuredClone(settingsState);
+    saved.settings.providers.push({
+      id,
+      enabled: true,
+      expanded: false,
+      detected: true,
+      metrics: [],
+    });
+    saved.renamableProviderIds.push(id);
+    saved.settings.providerNames[id] = 'Studio';
+    const catalog = structuredClone(providerCatalog);
+    catalog.providers.push({
+      ...catalog.providers[0],
+      id,
+      displayName: 'OpenCode Workspace',
+      metrics: [],
+    });
+    catalog.profileProviderIds = [id];
+    catalog.keyProfileIds = [id];
+    let attempts = 0;
+    mockInvoke((command, args) => {
+      if (command === 'get_app_settings') return Promise.resolve(saved);
+      if (command === 'add_opencode_workspace') {
+        if (++attempts === 1) return Promise.reject('Invalid Go key');
+        if (attempts >= 3)
+          return Promise.resolve({
+            settings: saved,
+            usage: liveState,
+            catalog: { ...catalog, browserProfileIds: [id] },
+          });
+        return Promise.resolve({ settings: saved, usage: liveState, catalog });
+      }
+      return fallback(command, args);
+    }, catalog);
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Manage Studio' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace Go key…' }));
+    const field = screen.getByLabelText('OpenCode Go API key');
+    expect(field).toHaveAttribute('type', 'password');
+    await fireEvent.input(field, { target: { value: 'rejected' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid Go key');
+    expect(field).toHaveValue('');
+    await fireEvent.input(field, { target: { value: ' replacement ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(await screen.findByText('Go key updated')).toBeVisible();
+    expect(mocks.invoke).toHaveBeenCalledWith('add_opencode_workspace', {
+      providerId: id,
+      key: 'replacement',
+    });
+    expect(screen.queryByLabelText('OpenCode Go API key')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Studio' })).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace Go key…' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to OpenCode sign-in' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('add_opencode_workspace', {
+      providerId: id,
+      key: null,
+    });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Sign in again' }));
+    expect(mocks.invoke).not.toHaveBeenCalledWith('sign_in_codex', expect.anything());
+    expect(screen.getByRole('heading', { name: 'Studio' })).toBeVisible();
+    expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
+  });
+
+  it('keeps existing accounts after cancelling or failing to add a profile', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let attempt = 0;
+    mockInvoke((command, args) => {
+      if (command === 'sign_in_codex')
+        return attempt++ === 0 ? Promise.resolve(null) : Promise.reject('Already connected');
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with ChatGPT' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Sign in with ChatGPT' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Already connected');
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
+  });
+
+  it('only shows a device code during an explicitly requested sign-in', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let cancel: () => void;
+    mockInvoke((command, args) => {
+      if (command === 'get_app_settings')
+        return Promise.resolve({
+          ...settingsState,
+          settings: { ...settingsState.settings, windowMode: 'floating' },
+        });
+      if (command === 'sign_in_codex')
+        return new Promise((resolve) => (cancel = () => resolve(null)));
+      if (command === 'cancel_account_sign_in') {
+        cancel();
+        return Promise.resolve();
+      }
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    const listener = mocks.listen.mock.calls.find(([event]) => event === 'account-device-code')!;
+    expect(listener[2]).toEqual({ target: 'main' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Use device code' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', {
+      providerId: null,
+      deviceCode: true,
+    });
+    listener[1]({ payload: 'EXAM-PLE1' });
+    expect(await screen.findByText('EXAM-PLE1')).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide OpenQuota' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('dismiss_main_window');
+    const hidden = mocks.listen.mock.calls.find(([name]) => name === 'main-window-hidden')!;
+    hidden[1]({ payload: undefined });
+    expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_account_sign_in');
+    expect(screen.getByText('EXAM-PLE1')).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
+    await waitFor(() => expect(screen.queryByText('EXAM-PLE1')).not.toBeInTheDocument());
+    listener[1]({ payload: 'LATE-CODE' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    expect(screen.queryByText('LATE-CODE')).not.toBeInTheDocument();
+  });
+
+  it.each(['Cancel sign-in', 'Back'])('cancels a pending browser login with %s', async (action) => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let cancel: () => void;
+    mockInvoke((command, args) => {
+      if (command === 'sign_in_codex')
+        return new Promise((resolve) => (cancel = () => resolve(null)));
+      if (command === 'cancel_account_sign_in') {
+        cancel();
+        return Promise.resolve();
+      }
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with ChatGPT' }));
+    expect(screen.getByText('Waiting for sign-in…')).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: action }));
+    expect(mocks.invoke).toHaveBeenCalledWith('cancel_account_sign_in');
+    if (action !== 'Back') {
+      expect(await screen.findByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled();
+      await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    }
+    expect(await screen.findByRole('group', { name: 'Providers' })).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
+  });
 
   it('renders quota, total spend, and the 30-day trend from backend data', async () => {
     const { container } = render(App);
@@ -414,6 +1213,83 @@ describe('OpenQuota dashboard', () => {
     ).toHaveLength(savesAfterRename);
   });
 
+  it('links, relinks and removes a local Claude profile without touching browser sign-in', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const id = 'claude@1234abcd';
+    const catalog = structuredClone(providerCatalog);
+    const extra = structuredClone(catalog.providers.find((p) => p.id === 'claude')!);
+    extra.id = id;
+    extra.displayName = 'Claude — Work';
+    catalog.providers.push(extra);
+    catalog.localProfileIds = [id];
+    const settings = structuredClone(settingsState);
+    for (const m of extra.metrics) m.id = m.id.replace('claude.', id + '.');
+    settings.renamableProviderIds.push(id);
+    settings.settings.providers.push({
+      id,
+      enabled: true,
+      detected: true,
+      expanded: false,
+      metrics: [{ id: id + '.session', enabled: true, section: 'alwaysVisible', pinned: true }],
+    });
+    settings.settingsRevision++;
+    settings.accountRevision++;
+    const state = structuredClone(claudeState);
+    state.snapshot!.providerId = id;
+    state.source = 'cache';
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const snippet = JSON.stringify({
+      statusLine: { type: 'command', command: "'/Apps/quota' claude-statusline" },
+    });
+    const link = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        catalog,
+        settings,
+        usage: { providers: { ...liveState.providers, [id]: state } },
+      })
+      .mockRejectedValueOnce('Select the same Claude account and organization to reconnect.');
+    mockInvoke((cmd, args) => {
+      if (cmd === 'claude_statusline_settings') return Promise.resolve(snippet);
+      if (cmd === 'link_claude_profile') return link(args);
+      if (cmd === 'remove_claude_profile')
+        return Promise.resolve({
+          catalog: providerCatalog,
+          usage: liveState,
+          settings: settingsState,
+        });
+      return fallback(cmd, args);
+    });
+    render(App);
+    await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+    expect(writeText).not.toHaveBeenCalled();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Copy status line settings' }));
+    expect(await screen.findByText('Settings copied')).toBeVisible();
+    expect(writeText).toHaveBeenCalledWith(snippet);
+    expect(screen.queryByText(/\/Apps\/quota/)).not.toBeInTheDocument();
+    const folder = screen.getByRole('button', { name: /Choose Claude Code folder/ });
+    await fireEvent.click(folder);
+    expect(link).toHaveBeenCalledWith({ providerId: null });
+    await waitFor(() => expect(folder).toBeEnabled());
+    await fireEvent.click(folder);
+    expect(await screen.findByRole('heading', { name: 'Claude — Work' })).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: /Relink folder/ }));
+    expect(await screen.findByText(/Select the same Claude account/)).toBeVisible();
+    expect(link).toHaveBeenLastCalledWith({ providerId: id });
+    expect(screen.queryByText('Sign in again')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByText('Remove account…'));
+    expect(screen.getByText(/Claude Code will stay signed in/)).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeVisible();
+    expect(mocks.invoke).toHaveBeenCalledWith('remove_claude_profile', { providerId: id });
+    expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
+  });
+
   it('renames an observed extra Claude account card', async () => {
     const providerId = 'claude@1234abcd';
     const extraCatalog = structuredClone(providerCatalog);
@@ -637,6 +1513,23 @@ describe('OpenQuota dashboard', () => {
       linkIndex: 0,
     });
     expect(screen.getByRole('button', { name: 'Dashboard, opens in browser' })).toBeInTheDocument();
+  });
+
+  it('shows a failed dashboard lookup without sending a workspace URL from the panel', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    mockInvoke((command, args) =>
+      command === 'open_provider_link'
+        ? Promise.reject('Could not verify the workspace.')
+        : fallback(command, args),
+    );
+    render(App);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Dashboard, opens in browser' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not verify the workspace.');
+    expect(mocks.invoke).toHaveBeenCalledWith('open_provider_link', {
+      providerId: 'codex',
+      linkIndex: 1,
+    });
   });
 
   it('keeps the expander for a provider whose only expanded content is quick links', async () => {

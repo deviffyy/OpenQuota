@@ -47,11 +47,21 @@ use crate::{
     pacing::NotificationEvaluator,
     pricing::PricingStore,
     providers::{
-        antigravity::AntigravityProvider, claude, codex::reset_claim::CodexResetClaimService,
-        codex::CodexProvider, copilot::CopilotProvider, cursor::CursorProvider,
-        detect_local_credentials, devin::DevinProvider, grok::GrokProvider, kimi::KimiProvider,
-        minimax::MiniMaxProvider, opencode::OpenCodeProvider, openrouter::OpenRouterProvider,
-        zai::ZaiProvider, ProviderRegistry, UsageProvider,
+        antigravity::AntigravityProvider,
+        claude,
+        codex::reset_claim::CodexResetClaimService,
+        codex::{profiles::CodexProfiles, CodexProvider},
+        copilot::CopilotProvider,
+        cursor::CursorProvider,
+        detect_local_credentials,
+        devin::DevinProvider,
+        grok::GrokProvider,
+        kimi::KimiProvider,
+        minimax::MiniMaxProvider,
+        opencode::OpenCodeProvider,
+        openrouter::OpenRouterProvider,
+        zai::ZaiProvider,
+        ProviderRegistry, UsageProvider,
     },
     storage::Storage,
     window::{
@@ -326,6 +336,13 @@ pub(crate) fn autostart_is_enabled(app: &AppHandle) -> Result<bool, ()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("claude-statusline")) {
+        if !claude::statusline::run() {
+            eprintln!("OpenQuota could not read the Claude Code profile or its status line.");
+            std::process::exit(1);
+        }
+        return;
+    }
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -342,6 +359,7 @@ pub fn run() {
             None,
         ))
         .manage(PopupDismissGuard::default())
+        .manage(providers::AccountSignIn::default())
         .manage(updates::UpdateCoordinator::default())
         .setup(|app| {
             logging::init(logging::default_log_path(), models::LogLevel::Info);
@@ -366,10 +384,20 @@ pub fn run() {
             app.manage(Arc::new(PanelResizeSession::new(storage.clone())));
             app_debug!("cache", "application database opened");
             let pricing = Arc::new(PricingStore::new(app_data_dir.join("pricing"))?);
+            app.manage(pricing.clone());
             let mut providers = claude::runtimes(storage.clone(), pricing.clone())?;
+            let codex_profiles = Arc::new(CodexProfiles::new(
+                storage.clone(),
+                pricing.clone(),
+                app.path().app_local_data_dir()?.join("codex-logins"),
+            )?);
+            providers.push(Arc::new(CodexProvider::new(
+                storage.clone(),
+                pricing.clone(),
+            )?));
+            providers.extend(codex_profiles.saved()?);
+            app.manage(codex_profiles);
             providers.extend(vec![
-                Arc::new(CodexProvider::new(storage.clone(), pricing.clone())?)
-                    as Arc<dyn UsageProvider>,
                 Arc::new(CursorProvider::new(pricing.clone())?) as Arc<dyn UsageProvider>,
                 Arc::new(AntigravityProvider::new(
                     &app_data_dir.join("antigravity").join("auth.json"),
@@ -379,11 +407,16 @@ pub fn run() {
                 Arc::new(GrokProvider::new(storage.clone(), pricing.clone())?)
                     as Arc<dyn UsageProvider>,
                 Arc::new(OpenCodeProvider::new(pricing.clone())) as Arc<dyn UsageProvider>,
+            ]);
+            providers.extend(providers::opencode::workspaces::saved(&storage)?);
+            app.manage(storage.clone());
+            providers.extend(vec![
                 Arc::new(OpenRouterProvider::new()?) as Arc<dyn UsageProvider>,
                 Arc::new(ZaiProvider::new()) as Arc<dyn UsageProvider>,
                 Arc::new(KimiProvider::new()?) as Arc<dyn UsageProvider>,
                 Arc::new(MiniMaxProvider::new()?) as Arc<dyn UsageProvider>,
             ]);
+            providers::key_profiles::append_saved(&storage, &mut providers)?;
             let registry = Arc::new(ProviderRegistry::new(providers)?);
             let (settings_service, credential_detection_plan) =
                 SettingsService::new_deferred(storage.clone(), registry.clone())?;
@@ -483,12 +516,23 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap::get_bootstrap_state,
+            commands::accounts::add_codex_profile,
+            commands::accounts::link_claude_profile,
+            commands::accounts::claude_statusline_settings,
+            commands::accounts::remove_claude_profile,
+            commands::accounts::add_opencode_workspace,
+            commands::accounts::save_key_profile,
+            commands::accounts::remove_key_profile,
+            commands::accounts::sign_in_codex,
+            commands::accounts::cancel_account_sign_in,
+            commands::accounts::remove_codex_profile,
             commands::provider::open_provider_link,
             commands::provider::get_provider_api_key_state,
             commands::provider::save_provider_api_key,
             commands::provider::delete_provider_api_key,
             commands::usage::refresh_usage,
             commands::usage::refresh_provider_usage,
+            commands::usage::codex_profile_activity,
             commands::usage::claim_codex_reset_credit,
             commands::settings::get_app_settings,
             commands::settings::save_app_settings,

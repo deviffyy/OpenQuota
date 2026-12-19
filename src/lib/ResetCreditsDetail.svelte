@@ -3,10 +3,11 @@
   import { SvelteMap } from 'svelte/reactivity';
   import { claimCodexResetCredit } from './backend';
   import { formatReset } from './pacing';
-  import type { ResetClaimOutcome } from './types';
+  import type { ResetClaimOutcome, ResetTarget } from './types';
 
   interface Props {
     title: string;
+    resetTarget: ResetTarget;
     count: number;
     expiries: string[];
     now: number;
@@ -17,9 +18,22 @@
     onDismiss: () => void;
   }
 
-  let { title, count, expiries, now, timeFormat, top, onEnter, onLeave, onDismiss }: Props =
-    $props();
-  let confirmingExpiry = $state<string | null>(null);
+  let {
+    title,
+    resetTarget,
+    count,
+    expiries,
+    now,
+    timeFormat,
+    top,
+    onEnter,
+    onLeave,
+    onDismiss,
+  }: Props = $props();
+  let confirmation = $state<{ expiry: string; refreshedAt: string } | null>(null);
+  const confirmingExpiry = $derived(
+    confirmation?.refreshedAt === resetTarget.refreshedAt ? confirmation.expiry : null,
+  );
   let pendingExpiry = $state<string | null>(null);
   let result = $state<{ expiry: string; outcome: ResetClaimOutcome } | null>(null);
   let dialogElement: HTMLDivElement | undefined;
@@ -44,6 +58,7 @@
       const exact = formatReset(expiry, now, 'exact', timeFormat).replace(/^Resets\s*/, '');
       const imminent = relative === 'soon';
       return {
+        eligible: remaining > 0 && count > 0 && expiries.filter((v) => v === expiry).length === 1,
         id: `${expiry}:${index}`,
         expiry,
         number: index + 1,
@@ -78,7 +93,7 @@
   }
 
   async function beginClaim(expiry: string, triggerIndex: number) {
-    confirmingExpiry = expiry;
+    confirmation = { expiry, refreshedAt: resetTarget.refreshedAt };
     claimTriggerIndex = triggerIndex;
     result = null;
     if (!requestIds.has(expiry)) {
@@ -94,7 +109,7 @@
   async function cancelClaim() {
     if (pendingExpiry) return;
     const triggerIndex = claimTriggerIndex;
-    confirmingExpiry = null;
+    confirmation = null;
     await tick();
     if (triggerIndex !== null) {
       dialogElement
@@ -106,17 +121,23 @@
 
   async function confirmClaim(expiry: string) {
     const requestId = requestIds.get(expiry);
-    if (!requestId || pendingExpiry) return;
+    if (
+      !requestId ||
+      pendingExpiry ||
+      expiry !== confirmingExpiry ||
+      !entries.some((item) => item.expiry === expiry && item.eligible)
+    )
+      return;
     pendingExpiry = expiry;
     let outcome: ResetClaimOutcome;
     try {
-      outcome = await claimCodexResetCredit(expiry, requestId);
+      outcome = await claimCodexResetCredit(resetTarget, expiry, requestId);
     } catch {
       outcome = 'failed';
     }
     result = { expiry, outcome };
     pendingExpiry = null;
-    confirmingExpiry = null;
+    confirmation = null;
     claimTriggerIndex = null;
     if (outcome !== 'failed') requestIds.delete(expiry);
     await tick();
@@ -170,13 +191,13 @@
                 >
                   <strong id={`reset-confirm-title-${index}`}>Use this reset?</strong>
                   <span id={`reset-confirm-message-${index}`}
-                    >Immediately reset your usage limits. This can't be undone.</span
+                    >Reset usage limits for <b>{resetTarget.name}</b> now. This can't be undone.</span
                   >
                   <div>
                     <button
                       class="reset-confirm-primary"
                       type="button"
-                      disabled={pendingExpiry !== null}
+                      disabled={pendingExpiry !== null || !entry.eligible}
                       onclick={() => confirmClaim(entry.expiry)}
                       >{pendingExpiry === entry.expiry ? 'Resetting…' : 'Use reset'}</button
                     >
@@ -198,7 +219,7 @@
                       type="button"
                       data-reset-trigger={index}
                       aria-label={`Use reset expiring ${entry.exact}`}
-                      disabled={pendingExpiry !== null}
+                      disabled={pendingExpiry !== null || !entry.eligible}
                       onclick={() => void beginClaim(entry.expiry, index)}>Use</button
                     >
                   </div>
@@ -354,6 +375,7 @@
     }
 
     .reset-confirm > span {
+      overflow-wrap: anywhere;
       color: var(--secondary);
       line-height: 14px;
     }

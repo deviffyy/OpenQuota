@@ -51,8 +51,8 @@ from this repository's official release page; on macOS, manual approval may be r
 
 - **[Claude Code](docs/providers/claude.md)** — multiple accounts, session and weekly limits,
   model-specific usage, token history, and estimated spend
-- **[Codex](docs/providers/codex.md)** — session and weekly limits, credits, token history, model
-  breakdown, and estimated spend
+- **[Codex](docs/providers/codex.md)** — multiple profiles, session and weekly limits, credits,
+  token history, model breakdown, and estimated spend
 - **[Cursor](docs/providers/cursor.md)** — total, Auto and API usage, credits, token history, and
   estimated spend
 - **[Antigravity](docs/providers/antigravity.md)** — Gemini, Argon and Claude/GPT quotas from the CLI (manual refresh)
@@ -61,7 +61,7 @@ from this repository's official release page; on macOS, manual approval may be r
 - **[Devin](docs/providers/devin.md)** — daily and weekly limits, reset times, and extra usage balance
 - **[Grok](docs/providers/grok.md)** — weekly allowance, extra usage status, token history, and
   estimated spend
-- **[OpenCode](docs/providers/opencode.md)** — OpenCode Go session, weekly and monthly spend caps,
+- **[OpenCode](docs/providers/opencode.md)** — multiple Go workspaces, session, weekly and monthly spend caps,
   plus local hosted usage history
 - **[OpenRouter](docs/providers/openrouter.md)** — credit balance and daily, weekly and monthly spend
   (API key)
@@ -89,6 +89,32 @@ available in API-key-only sessions.
   background. Antigravity refreshes on demand.
 
 OpenQuota runs locally and has no account, cloud backend, analytics, or usage telemetry of its own.
+
+## Multiple accounts
+
+Open **Options → Accounts** to manage [Codex profiles](docs/providers/codex.md),
+[Claude Code accounts](docs/providers/claude.md) and [OpenCode workspaces](docs/providers/opencode.md).
+Existing logins are still detected automatically. Select the provider icon beside a group
+of accounts to refresh that group, manage accounts or combine Codex or Claude limits.
+Select a combined limit to compare readings, or expand the card to inspect each account.
+
+Select **+** in **Accounts**, then choose OpenRouter, Z.ai, Kimi or MiniMax to track another
+key. Enter the key and select **Connect**. OpenQuota checks usage before
+saving the key in a separate entry in your system keyring. The default card still uses your
+existing settings in **Customize**, configuration file or environment.
+
+Turn off **Enabled** on an account to pause refreshes and hide it from the dashboard and
+tray. Its connection, name and pinned metrics are kept for when you turn it back on.
+
+In macOS menu bar text mode, separate pins for the same provider show initials from
+the names you set. When initials are hidden or ambiguous, **D** marks the default login
+and numbers identify the other accounts.
+
+Open a saved card in **Accounts** to name it, replace its key or remove it. Replacing a key
+keeps the card's layout and pins. Removing the card deletes its local keyring entry.
+If your default source starts using that same key, only the saved card shows its usage.
+Different keys can share a subscription or balance. Review each card separately.
+Rate limits apply independently to each key and endpoint.
 
 ## Development
 

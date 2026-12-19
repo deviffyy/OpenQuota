@@ -1,9 +1,10 @@
 use std::{fs, path::PathBuf, sync::Arc};
 
-use crate::models::ApiKeyStatus;
+use crate::models::{ApiKeyStatus, ProviderErrorKind, ProviderSnapshot, SnapshotSource};
 use zeroize::Zeroizing;
 
 use super::credential_store::{delete_owned_password, read_owned_password, write_owned_password};
+use super::{ProviderError, ProviderRefresh};
 
 const SERVICE: &str = "io.github.deviffyy.openquota.api-key";
 
@@ -30,9 +31,55 @@ impl SecretString {
         self.0.as_str()
     }
 
+    pub(super) fn fingerprint(&self) -> String {
+        crate::hashing::sha256_hex(self.as_str().as_bytes())
+    }
+
     fn len(&self) -> usize {
         self.0.len()
     }
+}
+
+pub trait KeySource {
+    fn load_key(&self) -> Result<SecretString, ProviderError>;
+    fn fetch_usage(&self, key: &str) -> Result<ProviderSnapshot, ProviderError>;
+}
+
+/// Read the effective key again after I/O. A config file or keyring change
+/// can race a refresh even when no settings command is running.
+pub(super) fn refresh(
+    load: impl Fn() -> Result<SecretString, ProviderError>,
+    fetch: impl FnOnce(&SecretString) -> Result<ProviderSnapshot, ProviderError>,
+) -> Result<ProviderRefresh, ProviderError> {
+    let key = load().map_err(ProviderError::without_snapshot)?;
+    let result = fetch(&key);
+    let current = load().map_err(ProviderError::without_snapshot)?;
+    if current.as_str() != key.as_str() {
+        return Err(ProviderError::new(
+            ProviderErrorKind::Authentication,
+            "The API key changed. Refresh to read usage for the new key.",
+        )
+        .without_snapshot());
+    }
+    let identity = key.fingerprint();
+    let snapshot = result.map_err(|mut error| {
+        error.attempted_identity = Some(identity.clone());
+        if matches!(
+            error.kind(),
+            ProviderErrorKind::Authentication | ProviderErrorKind::Permission
+        ) {
+            error.without_snapshot()
+        } else {
+            error
+        }
+    })?;
+    Ok(ProviderRefresh {
+        snapshot,
+        cache_identity: Some(identity),
+        source: SnapshotSource::Live,
+        account_label: None,
+        account: None,
+    })
 }
 
 pub trait SecretBackend: Send + Sync {
@@ -166,7 +213,7 @@ impl ApiKeyStore {
             Ok(None) => Ok(self.external_key().map(|(value, _)| value)),
             Err(error) => match self.external_key() {
                 Some((value, _)) => {
-                    report_external_fallback(&self.provider_id, &error);
+                    report_external_fallback(&self.provider_id);
                     Ok(Some(value))
                 }
                 None => Err(error),
@@ -178,8 +225,8 @@ impl ApiKeyStore {
         let external = self.external_key().map(|(_, status)| status);
         let saved = match self.saved_key() {
             Ok(value) => value.is_some(),
-            Err(error) if external.is_some() => {
-                report_external_fallback(&self.provider_id, &error);
+            Err(_) if external.is_some() => {
+                report_external_fallback(&self.provider_id);
                 return Ok(external.expect("external source checked above"));
             }
             Err(error) => return Err(error),
@@ -205,6 +252,29 @@ impl ApiKeyStore {
 
     pub fn delete(&self) -> Result<(), String> {
         self.secrets.delete(&self.provider_id)
+    }
+
+    /// Called under the account mutation lock. Only restore the saved override,
+    /// never a key inherited from the environment or a configuration file.
+    pub(crate) fn change_with(
+        &self,
+        key: Option<&str>,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let previous = self
+            .saved_key()
+            .map_err(|_| "Could not read the system keyring.")?;
+        let write = |value: Option<&str>| match value {
+            Some(value) => self.save(value),
+            None => self.delete(),
+        };
+        write(key).map_err(|_| "Could not update the system keyring. Try again.")?;
+        if let Err(error) = commit() {
+            write(previous.as_ref().map(SecretString::as_str))
+                .map_err(|_| "Could not restore the saved key. Check the system keyring.")?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn saved_key(&self) -> Result<Option<SecretString>, String> {
@@ -240,10 +310,10 @@ impl ApiKeyStore {
     }
 }
 
-fn report_external_fallback(provider_id: &str, error: &str) {
+fn report_external_fallback(provider_id: &str) {
     crate::app_warn!(
         &format!("auth:{provider_id}"),
-        "system credential store unavailable; using external API key source ({error})"
+        "system credential store unavailable, using external API key source"
     );
 }
 
@@ -299,6 +369,53 @@ mod tests {
 
     #[derive(Default)]
     struct MemorySecrets(Mutex<HashMap<String, Vec<u8>>>);
+
+    #[test]
+    fn switching_or_removing_the_key_during_a_request_discards_its_result() {
+        use crate::{models::ProviderErrorKind, providers::ProviderError};
+        let store = ApiKeyStore::in_memory();
+        for remove in [false, true] {
+            store.save("before").unwrap();
+            let error = super::refresh(
+                || {
+                    store.load().unwrap().ok_or_else(|| {
+                        ProviderError::new(ProviderErrorKind::Authentication, "Missing")
+                    })
+                },
+                |key| {
+                    assert_eq!(key.as_str(), "before");
+                    if remove {
+                        store.delete().unwrap();
+                    } else {
+                        store.save("after").unwrap();
+                        return Ok(crate::models::ProviderSnapshot {
+                            provider_id: "keyed".into(),
+                            plan: Some("Previous".into()),
+                            quotas: Vec::new(),
+                            value_metrics: Vec::new(),
+                            status_metrics: Vec::new(),
+                            notices: Vec::new(),
+                            usage: Default::default(),
+                            warnings: Vec::new(),
+                            refreshed_at: chrono::Utc::now(),
+                        });
+                    }
+                    Err(ProviderError::new(ProviderErrorKind::RateLimited, "Wait"))
+                },
+            )
+            .err()
+            .unwrap();
+            assert!(error.discards_snapshot());
+            assert_eq!(error.kind(), ProviderErrorKind::Authentication);
+            assert!(error.attempted_identity.is_none());
+        }
+    }
+
+    impl ApiKeyStore {
+        pub(crate) fn in_memory() -> Self {
+            store(Arc::new(MemorySecrets::default()), &[])
+        }
+    }
 
     impl SecretBackend for MemorySecrets {
         fn read(&self, account: &str) -> Result<Option<SecretBytes>, String> {
@@ -394,6 +511,41 @@ mod tests {
             store.load().unwrap().as_ref().map(|value| value.as_str()),
             Some("environment-key")
         );
+    }
+
+    #[test]
+    fn failed_account_changes_restore_only_the_previous_saved_key() {
+        let store = store(
+            Arc::new(MemorySecrets::default()),
+            &[("PROVIDER_API_KEY", "external")],
+        );
+        let fail = || Err("Could not save account.".to_owned());
+        assert!(store.change_with(Some("new"), fail).is_err());
+        assert!(store.saved_key().unwrap().is_none());
+        store.save("old").unwrap();
+        for value in [Some("replacement"), None] {
+            assert!(store.change_with(value, fail).is_err());
+            assert_eq!(store.saved_key().unwrap().unwrap().as_str(), "old");
+        }
+        store.change_with(Some("new"), || Ok(())).unwrap();
+        assert_eq!(store.saved_key().unwrap().unwrap().as_str(), "new");
+        store.change_with(None, || Ok(())).unwrap();
+        assert!(store.saved_key().unwrap().is_none());
+    }
+
+    #[test]
+    fn unavailable_keyring_leaves_the_account_untouched() {
+        let store = ApiKeyStore::with_backends(
+            "provider",
+            "",
+            Arc::new(ReadErrorSecrets),
+            Arc::new(MemoryEnvironment(HashMap::new())),
+        );
+        for value in [Some("new"), None] {
+            assert!(store
+                .change_with(value, || panic!("must not commit"))
+                .is_err());
+        }
     }
 
     #[test]

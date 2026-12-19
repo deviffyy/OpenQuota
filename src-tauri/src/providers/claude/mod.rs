@@ -3,6 +3,7 @@ pub mod auth;
 mod client;
 mod local_usage;
 mod mapper;
+pub(crate) mod statusline;
 
 use std::{
     path::PathBuf,
@@ -162,6 +163,8 @@ pub enum ClaudeError {
     ConnectionFailed,
     #[error("Local Claude usage logs could not be processed.")]
     LocalUsage,
+    #[error("Claude Code status line unavailable. Check the profile and restart Claude Code.")]
+    StatusLine,
     #[error("Claude account settings could not be loaded.")]
     AccountStore(#[from] crate::storage::StorageError),
     #[error("Claude refresh state is unavailable.")]
@@ -169,6 +172,7 @@ pub enum ClaudeError {
 }
 
 pub struct ClaudeProvider {
+    statusline_only: bool,
     definition: ProviderDefinition,
     credential_scope: ClaudeCredentialScope,
     account_identity: Option<String>,
@@ -214,6 +218,53 @@ pub(crate) fn runtimes(
             )) as Arc<dyn crate::providers::UsageProvider>
         })
         .collect())
+}
+
+pub(crate) fn prepare_local_profile(
+    storage: Arc<Storage>,
+    pricing: Arc<PricingStore>,
+    root: PathBuf,
+) -> Result<Arc<dyn crate::providers::UsageProvider>, String> {
+    let identity = accounts::profile_identity(&root).ok_or("Select a separate Claude Code configuration folder with a signed-in account and organization.")?;
+    if !statusline::enabled(&root) {
+        return Err("Run the OpenQuota status line in this Claude Code profile first.".into());
+    }
+    statusline::read(&root, &identity, Utc::now()).map_err(|e| e.to_string())?;
+    let records = storage
+        .load_provider_account_records("claude")
+        .map_err(|_| "Could not check Claude accounts.")?;
+    let id = records
+        .iter()
+        .find(|(key, _, _)| key == &identity)
+        .map(|(_, id, _)| id.clone())
+        .unwrap_or_else(|| {
+            crate::settings::allocate_account_provider_id(&records, "claude", &identity)
+        });
+    if !crate::providers::is_account_provider_id(&id)
+        || crate::providers::provider_family(&id) != "claude"
+    {
+        return Err("This account belongs to the automatic Claude card.".into());
+    }
+    let label = accounts::account_display_name(accounts::profile_label(&root).as_deref());
+    let config = ClaudeRuntimeConfig {
+        definition: definition_for(&id, &label, false),
+        credential_scope: ClaudeCredentialScope::StatusLine { path: root.clone() },
+        account_identity: Some(identity),
+        log_roots: vec![root],
+        include_standard_logs: false,
+        include_pi: false,
+    };
+    Ok(Arc::new(ClaudeProvider::new_scoped(
+        config,
+        storage,
+        pricing,
+        ClaudeClient::new().map_err(|e| e.to_string())?,
+    )))
+}
+
+pub(crate) fn local_profile_matches(root: &std::path::Path, identity: &str) -> bool {
+    accounts::separate_from_default(identity)
+        && statusline::read(root, identity, Utc::now()).is_ok()
 }
 
 fn runtime_configs(discovery: accounts::ClaudeAccountDiscovery) -> Vec<ClaudeRuntimeConfig> {
@@ -272,6 +323,12 @@ impl ClaudeProvider {
                 })
         });
         Self {
+            statusline_only: matches!(
+                config.credential_scope,
+                ClaudeCredentialScope::StatusLine { .. }
+            ) || statusline::enabled(&auth::profile_root(
+                &config.credential_scope,
+            )),
             definition: config.definition,
             credential_scope: config.credential_scope,
             account_identity: config.account_identity,
@@ -293,6 +350,9 @@ impl ClaudeProvider {
     }
 
     fn refresh_inner(&self) -> Result<ProviderRefresh, ClaudeError> {
+        if self.uses_statusline() {
+            return self.refresh_statusline();
+        }
         let (base, _) = api_base_and_keychain_suffix();
         let endpoint = UsageEndpoint::from_base(&base)?;
         self.refresh_inner_with_endpoint(&endpoint)
@@ -370,14 +430,46 @@ impl ClaudeProvider {
             .ok_or(ClaudeError::AccountChanged)
     }
 
-    fn refresh_candidate(
+    fn uses_statusline(&self) -> bool {
+        self.statusline_only || statusline::enabled(&auth::profile_root(&self.credential_scope))
+    }
+
+    fn refresh_statusline(&self) -> Result<ProviderRefresh, ClaudeError> {
+        let identity = self
+            .account_identity
+            .as_deref()
+            .ok_or(ClaudeError::AccountChanged)?;
+        let root = auth::profile_root(&self.credential_scope);
+        let now = Utc::now();
+        self.ensure_account_identity_current()?;
+        let (refreshed_at, quotas) = statusline::read(&root, identity, now)?;
+        let pricing = self.pricing.current();
+        let (usage, mut warnings) = self.local_history(now, &pricing);
+        self.ensure_account_identity_current()?;
+        if quotas.is_empty() {
+            warnings.push("Waiting for Claude Code to report current limits.".into());
+        }
+        Ok(self.provider_refresh(
+            ProviderSnapshot {
+                provider_id: self.provider_id().into(),
+                plan: None,
+                quotas,
+                value_metrics: Vec::new(),
+                status_metrics: Vec::new(),
+                notices: Vec::new(),
+                usage,
+                warnings,
+                refreshed_at,
+            },
+            SnapshotSource::Cache,
+        ))
+    }
+
+    fn local_history(
         &self,
-        credential: &ClaudeCredential,
-        endpoint: &UsageEndpoint,
         now: chrono::DateTime<Utc>,
         pricing: &ModelPricing,
-        credential_generation: &ClaudeCredentialGeneration,
-    ) -> Result<ProviderRefresh, ClaudeError> {
+    ) -> (crate::models::UsageHistory, Vec<String>) {
         let mut warnings = Vec::new();
         let usage = scan_or_cached_usage(
             &self.storage,
@@ -398,6 +490,18 @@ impl ClaudeProvider {
             &mut warnings,
         );
 
+        (usage, warnings)
+    }
+
+    fn refresh_candidate(
+        &self,
+        credential: &ClaudeCredential,
+        endpoint: &UsageEndpoint,
+        now: chrono::DateTime<Utc>,
+        pricing: &ModelPricing,
+        credential_generation: &ClaudeCredentialGeneration,
+    ) -> Result<ProviderRefresh, ClaudeError> {
+        let (usage, warnings) = self.local_history(now, pricing);
         let mut live_usage = self
             .live_usage
             .lock()
@@ -503,6 +607,7 @@ impl ClaudeProvider {
             snapshot,
             source,
             cache_identity: self.account_identity.clone(),
+            account_label: None,
             account: None,
         }
     }
@@ -611,11 +716,15 @@ impl crate::providers::UsageProvider for ClaudeProvider {
     }
 
     fn has_local_credentials(&self) -> bool {
+        if self.uses_statusline() {
+            return self.account_identity.is_some();
+        }
         auth::has_local_credentials(&self.credential_scope)
     }
 
     fn can_reuse_saved_snapshot(&self, snapshot: &ProviderSnapshot) -> bool {
-        self.account_identity.is_some()
+        !self.uses_statusline()
+            && self.account_identity.is_some()
             && snapshot.notices.is_empty()
             && (!snapshot.quotas.is_empty() || !snapshot.value_metrics.is_empty())
             && self
@@ -629,6 +738,10 @@ impl crate::providers::UsageProvider for ClaudeProvider {
     }
 
     fn cache_identity(&self) -> CacheIdentity<'_> {
+        if self.uses_statusline() {
+            // Only the locally observed, unexpired windows belong in this view.
+            return CacheIdentity::Unavailable;
+        }
         self.account_identity
             .as_deref()
             .map(CacheIdentity::Resolved)
@@ -637,6 +750,13 @@ impl crate::providers::UsageProvider for ClaudeProvider {
 
     fn supports_account_names(&self) -> bool {
         true
+    }
+
+    fn is_local_profile(&self) -> bool {
+        matches!(
+            self.credential_scope,
+            ClaudeCredentialScope::StatusLine { .. }
+        ) && crate::providers::is_account_provider_id(self.provider_id())
     }
 
     fn account_identity(&self) -> Option<&str> {
@@ -664,10 +784,10 @@ fn provider_error(error: ClaudeError) -> ProviderError {
         ClaudeError::InvalidOAuthUrl | ClaudeError::InvalidResponse => Kind::InvalidResponse,
         ClaudeError::RequestFailed(429) => Kind::RateLimited,
         ClaudeError::RequestFailed(_) | ClaudeError::ConnectionFailed => Kind::Network,
-        ClaudeError::LocalUsage => Kind::LocalData,
+        ClaudeError::LocalUsage | ClaudeError::StatusLine => Kind::LocalData,
         ClaudeError::AccountStore(_) | ClaudeError::RefreshStateUnavailable => Kind::Internal,
     };
-    let account_changed = matches!(error, ClaudeError::AccountChanged);
+    let account_changed = matches!(error, ClaudeError::AccountChanged | ClaudeError::StatusLine);
     let error = ProviderError::from_display(kind, error);
     if account_changed {
         error.without_snapshot()
@@ -890,6 +1010,150 @@ mod tests {
 
     fn refresh(service: &Arc<ProviderService>, force: bool) -> ProviderViewState {
         tauri::async_runtime::block_on(service.refresh("claude", force))
+    }
+
+    #[test]
+    fn link_move_and_remove_keep_the_same_local_card_and_never_edit_the_profile() {
+        use crate::settings::{ProfileSource, SettingsService};
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let db = Arc::new(Storage::open(&root.join("test.db")).unwrap());
+        let pricing = Arc::new(PricingStore::new(root.join("pricing")).unwrap());
+        let automatic = ClaudeProvider::new_scoped(
+            ClaudeRuntimeConfig {
+                definition: definition(),
+                account_identity: None,
+                credential_scope: ClaudeCredentialScope::StatusLine {
+                    path: root.to_path_buf(),
+                },
+                log_roots: Vec::new(),
+                include_standard_logs: false,
+                include_pi: false,
+            },
+            db.clone(),
+            pricing.clone(),
+            ClaudeClient::new().unwrap(),
+        );
+        let registry = Arc::new(ProviderRegistry::new(vec![Arc::new(automatic)]).unwrap());
+        let settings = Arc::new(
+            SettingsService::new_deferred(db.clone(), registry.clone())
+                .unwrap()
+                .0,
+        );
+        let service =
+            ProviderService::new_with_settings(registry.clone(), db.clone(), settings.clone());
+        let mut bound = None;
+        for (folder, amount) in [("old", 14), ("new", 25)] {
+            let path = root.join(folder);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join(".claude.json"), r#"{"oauthAccount":{"accountUuid":"a","organizationUuid":"team","emailAddress":"test@example.invalid"}}"#).unwrap();
+            assert!(
+                super::prepare_local_profile(db.clone(), pricing.clone(), path.clone()).is_err()
+            );
+            let now = Utc::now();
+            let input = serde_json::json!({"rate_limits":{"five_hour":{"used_percentage":amount,"resets_at":now.timestamp()+900}}});
+            super::statusline::capture(&path, input.to_string().as_bytes(), now).unwrap();
+            let runtime =
+                super::prepare_local_profile(db.clone(), pricing.clone(), path.clone()).unwrap();
+            let id = runtime.definition().id;
+            let identity = runtime.account_identity().unwrap().to_owned();
+            let reading = runtime.refresh_for_service().unwrap();
+            assert_eq!(
+                bound.get_or_insert((id.clone(), identity.clone())),
+                &(id.clone(), identity.clone())
+            );
+            service
+                .change_profile(
+                    &id,
+                    &identity,
+                    Some((
+                        runtime,
+                        ProfileSource::Folder(path.to_str().unwrap()),
+                        reading,
+                    )),
+                )
+                .unwrap();
+            assert_eq!(
+                settings.catalog().local_profile_ids,
+                std::slice::from_ref(&id)
+            );
+            assert!(settings.catalog().profile_provider_ids.is_empty());
+            assert_eq!(
+                settings.active_account_identity(&id).as_deref(),
+                Some(identity.as_str())
+            );
+            assert_eq!(
+                service.state().providers[&id]
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .quotas[0]
+                    .used_percent,
+                amount as f64
+            );
+        }
+        let (id, identity) = bound.unwrap();
+        assert!(service.change_profile(&id, "different", None).is_err());
+        service.change_profile(&id, &identity, None).unwrap();
+        assert!(!service.state().providers.contains_key(&id));
+        let records = db.load_provider_account_records("claude").unwrap();
+        assert!(records[0].2.contains("statusLineHidden"));
+        assert!(!records[0].2.contains("profileHome"));
+        assert!(!records[0].2.contains("test@example.invalid"));
+        for folder in ["old", "new"] {
+            assert!(root.join(folder).join(".claude.json").is_file());
+            assert!(root
+                .join(folder)
+                .join(".openquota-statusline.json")
+                .is_file());
+        }
+    }
+
+    #[test]
+    fn statusline_refresh_is_local_and_never_reverts_to_another_source() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        fs::write(
+            root.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"a","organizationUuid":"org"}}"#,
+        )
+        .unwrap();
+        let scope = ClaudeCredentialScope::ConfigDir {
+            path: root.to_owned(),
+            keychain_literal: String::new(),
+        };
+        let now = Utc::now();
+        let input = serde_json::json!({"rate_limits":{"seven_day":{"used_percentage":12,"resets_at":now.timestamp()+500}}});
+        super::statusline::capture(root, input.to_string().as_bytes(), now).unwrap();
+        let runtime = ClaudeProvider::new_scoped(
+            ClaudeRuntimeConfig {
+                definition: definition(),
+                account_identity: accounts::identity_for_scope(&scope),
+                credential_scope: scope,
+                log_roots: vec![root.to_owned()],
+                include_standard_logs: false,
+                include_pi: false,
+            },
+            Arc::new(Storage::open(&root.join("openquota.db")).unwrap()),
+            Arc::new(PricingStore::new(root.join("pricing")).unwrap()),
+            ClaudeClient::new().unwrap(),
+        );
+        assert!(runtime.has_local_credentials());
+        assert_eq!(runtime.cache_identity(), CacheIdentity::Unavailable);
+        let loaded = runtime.refresh_for_service().unwrap();
+        assert_eq!(loaded.snapshot.quotas[0].used_percent, 12.0);
+        assert_eq!(loaded.snapshot.refreshed_at, now);
+        assert_eq!(loaded.source, SnapshotSource::Cache);
+        fs::remove_file(root.join(".openquota-statusline.json")).unwrap();
+        assert!(matches!(
+            runtime.refresh_inner(),
+            Err(ClaudeError::StatusLine)
+        ));
+        assert!(runtime
+            .refresh_for_service()
+            .err()
+            .unwrap()
+            .discards_snapshot());
     }
 
     #[test]

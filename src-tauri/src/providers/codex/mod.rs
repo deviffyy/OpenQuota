@@ -1,7 +1,11 @@
+pub(crate) mod activity;
 pub mod auth;
+pub(crate) mod browser;
 pub mod client;
 pub mod local_usage;
 pub mod mapper;
+pub(crate) mod profiles;
+mod reports;
 pub mod reset_claim;
 
 use std::sync::Arc;
@@ -10,7 +14,6 @@ use chrono::Utc;
 use thiserror::Error;
 
 use crate::{
-    hashing::sha256_hex,
     models::{
         MetricDefinition, MetricSection, ProviderDefinition, ProviderLink, ProviderSnapshot,
         UsagePeriodSelection,
@@ -22,7 +25,11 @@ use crate::{
 use self::{
     auth::CodexAuthState, client::CodexClient, local_usage::scan_local_usage, mapper::map_usage,
 };
-use crate::providers::log_usage::scan_or_cached_usage;
+use crate::providers::{
+    log_usage::scan_or_cached_usage,
+    rate_limit::{RateLimited, RateLimits},
+    ProviderError, ProviderRefresh,
+};
 
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
@@ -96,7 +103,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "E",
                 None,
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::value(
                 "codex.rateLimitResets",
                 "Rate Limit Resets",
@@ -134,6 +142,24 @@ pub(crate) fn definition() -> ProviderDefinition {
 
 #[derive(Debug, Error)]
 pub enum CodexError {
+    #[error("Install or update the Codex CLI to sign in with ChatGPT.")]
+    CliUnavailable,
+    #[error("Codex could not complete this request. Retry or update the Codex CLI.")]
+    CliRequestFailed,
+    #[error("Codex is busy. Wait a bit before retrying.")]
+    Busy,
+    #[error(transparent)]
+    RateLimited(#[from] RateLimited),
+    #[error("Access denied. Check your Codex workspace permissions.")]
+    AccessDenied,
+    #[error("Codex sign-in failed. Check your system keyring and try again.")]
+    SignInFailed,
+    #[error("Sign-in timed out. Try again.")]
+    SignInTimeout,
+    #[error("This Codex session expired. Sign in again in Accounts.")]
+    SessionExpired,
+    #[error("Could not verify the user and workspace. Update the Codex CLI and try again.")]
+    UnverifiedAccount,
     #[error("Not logged in. Run `codex` to authenticate.")]
     NotLoggedIn,
     #[error(
@@ -146,10 +172,16 @@ pub enum CodexError {
     InvalidAuth,
     #[error("The Codex account changed while usage was refreshing. Refresh again.")]
     AccountChanged,
+    #[error("This Codex profile now belongs to a different account. Reconnect it in Accounts.")]
+    ProfileChanged,
+    #[error("This account is already displayed by a connected profile.")]
+    AlreadyLinked,
     #[error("Codex usage request failed (HTTP {0}).")]
     RequestFailed(u16),
     #[error("Codex returned an invalid usage response.")]
     InvalidResponse,
+    #[error("This report is unavailable for this plan or sign-in method.")]
+    ReportUnavailable,
     #[error("Could not connect to Codex. Check your internet connection.")]
     ConnectionFailed,
     #[error("Local Codex usage logs could not be processed.")]
@@ -165,6 +197,8 @@ impl From<crate::storage::StorageError> for CodexError {
 }
 
 pub struct CodexProvider {
+    limits: RateLimits,
+    profile: Option<profiles::Profile>,
     account_identity: Option<String>,
     storage: Arc<Storage>,
     pricing: Arc<PricingStore>,
@@ -173,12 +207,19 @@ pub struct CodexProvider {
 
 impl CodexProvider {
     pub fn new(storage: Arc<Storage>, pricing: Arc<PricingStore>) -> Result<Self, CodexError> {
-        let account_identity = CodexAuthState::observed_account_identity()
-            .map(|identity| account_identity_key(&identity));
+        let login = CodexAuthState::observed_login();
+        let account_identity = login.as_ref().and_then(CodexAuthState::identity_key);
         if let Some(identity) = account_identity.as_deref() {
+            if let Some(legacy) = login.as_ref().and_then(CodexAuthState::workspace_key) {
+                if legacy != identity {
+                    storage.upgrade_account_record("codex", &legacy, identity)?;
+                }
+            }
             crate::providers::remember_default_account(&storage, "codex", identity)?;
         }
         Ok(Self {
+            limits: RateLimits::default(),
+            profile: None,
             account_identity,
             storage,
             pricing,
@@ -186,39 +227,92 @@ impl CodexProvider {
         })
     }
 
-    pub fn refresh(&self) -> Result<ProviderSnapshot, CodexError> {
-        self.refresh_with_identity().map(|(snapshot, _)| snapshot)
-    }
-
-    fn refresh_with_identity(&self) -> Result<(ProviderSnapshot, Option<String>), CodexError> {
+    fn refresh_with_identity(&self) -> Result<ProviderRefresh, ProviderError> {
+        if let Some(profile) = self.profile.as_ref().filter(|p| p.browser) {
+            let identity = self
+                .account_identity
+                .as_deref()
+                .ok_or(CodexError::UnverifiedAccount)?;
+            self.limits.check(identity).map_err(CodexError::from)?;
+            let reading =
+                match tauri::async_runtime::block_on(browser::refresh(&profile.home, identity)) {
+                    Err(CodexError::Busy) => {
+                        return Err(
+                            CodexError::RateLimited(self.limits.record(identity, None)).into()
+                        )
+                    }
+                    result => result?,
+                };
+            self.limits.clear(identity);
+            return Ok(reading.into_refresh(&profile.id));
+        }
         let now = Utc::now();
-        let candidates = CodexAuthState::load_candidates()?;
+        let candidates = match &self.profile {
+            Some(profile) => vec![profile.login(self.account_identity.as_deref())?],
+            None => CodexAuthState::load_candidates()?,
+        };
         crate::app_debug!(
             "auth:codex",
             "credential candidates loaded ({})",
             candidates.len()
         );
+        let connected = if self.profile.is_none() {
+            profiles::connected(&self.storage)?
+        } else {
+            Vec::new()
+        };
+        let single_account = self.profile.is_none() && connected.is_empty();
         let mut last_auth_error = None;
         for auth in candidates {
-            let identity = auth
-                .account_identity()
-                .map(|identity| account_identity_key(&identity));
-            match self.refresh_candidate(&auth, now, identity.as_deref()) {
-                Ok(snapshot) => return Ok((snapshot, identity)),
-                Err(error @ CodexError::TokenExpired) => last_auth_error = Some(error),
-                Err(error) => return Err(error),
+            let identity = auth.identity_key();
+            if connected
+                .iter()
+                .any(|(key, _)| Some(key) == identity.as_ref())
+            {
+                let mut duplicate = ProviderError::from(CodexError::AlreadyLinked);
+                duplicate.attempted_identity = identity;
+                return Err(duplicate);
+            }
+            match self.refresh_candidate(&auth, now, identity.as_deref(), single_account) {
+                Ok(snapshot) => {
+                    return Ok(ProviderRefresh {
+                        snapshot,
+                        source: crate::models::SnapshotSource::Live,
+                        cache_identity: identity.clone(),
+                        account_label: auth.account_label(),
+                        account: identity.filter(|_| self.profile.is_none()).map(|identity| {
+                            crate::providers::AccountRefresh {
+                                family: "codex",
+                                provider_id: "codex",
+                                identity,
+                            }
+                        }),
+                    })
+                }
+                Err(error) => {
+                    let expired = matches!(error, CodexError::TokenExpired);
+                    let mut error = ProviderError::from(error);
+                    if self.profile.is_none() {
+                        if identity.is_none() {
+                            error = error.without_snapshot();
+                        }
+                        error.attempted_identity = identity;
+                    }
+                    if !expired {
+                        return Err(error);
+                    }
+                    last_auth_error = Some(error);
+                }
             }
         }
-        Err(last_auth_error.unwrap_or(CodexError::NotLoggedIn))
+        Err(last_auth_error.unwrap_or_else(|| CodexError::NotLoggedIn.into()))
     }
 
     fn ensure_candidate_identity(
         auth: &CodexAuthState,
         expected: Option<&str>,
     ) -> Result<(), CodexError> {
-        let observed = auth
-            .account_identity()
-            .map(|identity| account_identity_key(&identity));
+        let observed = auth.identity_key();
         validate_account_identity(expected, observed.as_deref())
     }
 
@@ -235,14 +329,23 @@ impl CodexProvider {
         auth: &CodexAuthState,
         now: chrono::DateTime<Utc>,
         account_identity: Option<&str>,
+        single_account: bool,
     ) -> Result<ProviderSnapshot, CodexError> {
         let mut warnings = Vec::new();
 
         Self::ensure_candidate_identity(auth, account_identity)?;
+        let key = account_identity.unwrap_or_default();
+        self.limits.check(key)?;
 
         let response = self
             .client
             .fetch_usage(&auth.access_token, auth.account_id.as_deref())?;
+        if response.status.as_u16() == 429 {
+            return Err(self
+                .limits
+                .record(key, response.headers.get("retry-after").map(String::as_str))
+                .into());
+        }
         let reset_credits = if response.status.is_success() {
             self.client
                 .fetch_reset_credits(&auth.access_token, auth.account_id.as_deref())
@@ -251,20 +354,29 @@ impl CodexProvider {
             None
         };
         let mapped = map_usage(&response, reset_credits.as_ref(), now)?;
-        let pricing = self.pricing.current();
-        let usage = scan_or_cached_usage(
-            &self.storage,
-            "codex",
-            account_identity
-                .map(crate::providers::CacheIdentity::Resolved)
-                .unwrap_or(crate::providers::CacheIdentity::Unresolved),
-            "Codex",
-            || scan_local_usage(&self.storage, now, &pricing),
-            &mut warnings,
-        );
-        Self::ensure_candidate_source_current(auth, account_identity)?;
+        self.limits.clear(key);
+        let id = self.profile.as_ref().map_or("codex", |p| p.id.as_str());
+        let usage = if single_account {
+            scan_or_cached_usage(
+                &self.storage,
+                id,
+                account_identity
+                    .map(crate::providers::CacheIdentity::Resolved)
+                    .unwrap_or(crate::providers::CacheIdentity::Unavailable),
+                "Codex",
+                || scan_local_usage(&self.storage, now, &self.pricing.current()),
+                &mut warnings,
+            )
+        } else {
+            Default::default()
+        };
+        if let Some(profile) = &self.profile {
+            profile.login(account_identity)?;
+        } else {
+            Self::ensure_candidate_source_current(auth, account_identity)?;
+        }
         Ok(ProviderSnapshot {
-            provider_id: "codex".into(),
+            provider_id: id.to_owned(),
             plan: mapped.plan,
             quotas: mapped.quotas,
             value_metrics: mapped.value_metrics,
@@ -277,10 +389,6 @@ impl CodexProvider {
     }
 }
 
-fn account_identity_key(identity: &str) -> String {
-    sha256_hex(identity.as_bytes())
-}
-
 fn validate_account_identity(
     expected: Option<&str>,
     observed: Option<&str>,
@@ -290,66 +398,119 @@ fn validate_account_identity(
         .ok_or(CodexError::AccountChanged)
 }
 
-fn provider_error(error: CodexError) -> crate::providers::ProviderError {
-    use crate::models::ProviderErrorKind as Kind;
+impl From<CodexError> for ProviderError {
+    fn from(error: CodexError) -> Self {
+        use crate::models::ProviderErrorKind as Kind;
 
-    let kind = match error {
-        CodexError::NotLoggedIn
-        | CodexError::TokenExpired
-        | CodexError::InvalidAuth
-        | CodexError::AccountChanged => Kind::Authentication,
-        CodexError::ApiKeyOnly => Kind::Permission,
-        CodexError::RequestFailed(429) => Kind::RateLimited,
-        CodexError::RequestFailed(_) | CodexError::ConnectionFailed => Kind::Network,
-        CodexError::InvalidResponse => Kind::InvalidResponse,
-        CodexError::LocalUsage => Kind::LocalData,
-        CodexError::Storage => Kind::Storage,
-    };
-    crate::providers::ProviderError::from_display(kind, error)
+        let kind = match error {
+            CodexError::SignInFailed
+            | CodexError::SignInTimeout
+            | CodexError::SessionExpired
+            | CodexError::UnverifiedAccount
+            | CodexError::NotLoggedIn
+            | CodexError::TokenExpired
+            | CodexError::InvalidAuth
+            | CodexError::AccountChanged
+            | CodexError::ProfileChanged
+            | CodexError::AlreadyLinked => Kind::Authentication,
+            CodexError::ApiKeyOnly | CodexError::AccessDenied | CodexError::ReportUnavailable => {
+                Kind::Permission
+            }
+            CodexError::RequestFailed(429) | CodexError::Busy | CodexError::RateLimited(_) => {
+                Kind::RateLimited
+            }
+            CodexError::RequestFailed(_) | CodexError::ConnectionFailed => Kind::Network,
+            CodexError::InvalidResponse => Kind::InvalidResponse,
+            CodexError::CliUnavailable | CodexError::CliRequestFailed | CodexError::LocalUsage => {
+                Kind::LocalData
+            }
+            CodexError::Storage => Kind::Storage,
+        };
+        let failure = Self::from_display(kind, &error);
+        match error {
+            CodexError::AlreadyLinked => failure.covered_by_another_account(),
+            CodexError::AccountChanged
+            | CodexError::ProfileChanged
+            | CodexError::NotLoggedIn
+            | CodexError::ApiKeyOnly
+            | CodexError::InvalidAuth
+            | CodexError::UnverifiedAccount => failure.without_snapshot(),
+            _ => failure,
+        }
+    }
 }
 
 impl crate::providers::UsageProvider for CodexProvider {
     fn definition(&self) -> ProviderDefinition {
-        definition()
+        self.profile
+            .as_ref()
+            .map_or_else(definition, profiles::Profile::definition)
     }
 
     fn has_local_credentials(&self) -> bool {
-        CodexAuthState::has_local_credentials()
+        match &self.profile {
+            Some(profile) if profile.browser => profile.home.is_dir(),
+            Some(profile) => profile.login(self.account_identity.as_deref()).is_ok(),
+            None => CodexAuthState::has_local_credentials(),
+        }
     }
 
     fn cache_identity(&self) -> crate::providers::CacheIdentity<'_> {
         self.account_identity
             .as_deref()
             .map(crate::providers::CacheIdentity::Resolved)
-            .unwrap_or(crate::providers::CacheIdentity::Unresolved)
+            .unwrap_or(crate::providers::CacheIdentity::Unavailable)
     }
 
     fn supports_account_names(&self) -> bool {
         true
     }
 
+    fn is_connected_profile(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    fn joins_active_refresh(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    fn is_browser_profile(&self) -> bool {
+        self.profile.as_ref().is_some_and(|p| p.browser)
+    }
+
+    fn shared_history(&self, enabled: &[String]) -> Option<crate::models::UsageHistory> {
+        let homes = profiles::connected(&self.storage)
+            .ok()?
+            .into_iter()
+            .filter_map(|(key, source)| match source {
+                profiles::Connection::Folder(p) => Some((key, p)),
+                profiles::Connection::Browser { .. } => None,
+            })
+            .filter(|(identity, profile)| {
+                enabled.contains(&profile.id) && profile.login(Some(identity)).is_ok()
+            })
+            .map(|(_, profile)| (profile.id, profile.home))
+            .collect::<Vec<_>>();
+        local_usage::scan_history(
+            &self.storage,
+            Utc::now(),
+            &self.pricing.current(),
+            enabled.iter().any(|id| id == "codex"),
+            &homes,
+        )
+        .ok()
+    }
+
     fn account_identity(&self) -> Option<&str> {
         self.account_identity.as_deref()
     }
 
-    fn refresh(&self) -> Result<ProviderSnapshot, crate::providers::ProviderError> {
-        CodexProvider::refresh(self).map_err(provider_error)
+    fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
+        self.refresh_with_identity().map(|reading| reading.snapshot)
     }
 
-    fn refresh_for_service(
-        &self,
-    ) -> Result<crate::providers::ProviderRefresh, crate::providers::ProviderError> {
-        let (snapshot, identity) = self.refresh_with_identity().map_err(provider_error)?;
-        Ok(crate::providers::ProviderRefresh {
-            snapshot,
-            source: crate::models::SnapshotSource::Live,
-            cache_identity: identity.clone(),
-            account: identity.map(|identity| crate::providers::AccountRefresh {
-                family: "codex",
-                provider_id: "codex",
-                identity,
-            }),
-        })
+    fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
+        self.refresh_with_identity()
     }
 }
 
@@ -365,6 +526,19 @@ mod account_tests {
         providers::{CacheIdentity, UsageProvider},
         storage::Storage,
     };
+
+    #[test]
+    fn a_missing_or_unverifiable_login_discards_the_last_reading() {
+        for error in [
+            CodexError::NotLoggedIn,
+            CodexError::ApiKeyOnly,
+            CodexError::InvalidAuth,
+            CodexError::UnverifiedAccount,
+        ] {
+            assert!(super::ProviderError::from(error).discards_snapshot());
+        }
+        assert!(!super::ProviderError::from(CodexError::Busy).discards_snapshot());
+    }
 
     #[test]
     fn pinned_account_rejects_a_different_or_unreadable_login() {
@@ -390,12 +564,16 @@ mod account_tests {
         let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
         let pricing = Arc::new(PricingStore::new(directory.path().join("pricing")).unwrap());
         let provider = CodexProvider {
+            limits: Default::default(),
+            profile: None,
             account_identity: Some("account-a".into()),
             storage: storage.clone(),
             pricing: pricing.clone(),
             client: CodexClient::new().unwrap(),
         };
         let unresolved = CodexProvider {
+            limits: Default::default(),
+            profile: None,
             account_identity: None,
             storage,
             pricing,
@@ -408,7 +586,7 @@ mod account_tests {
         );
         assert_eq!(
             UsageProvider::cache_identity(&unresolved),
-            CacheIdentity::Unresolved
+            CacheIdentity::Unavailable
         );
     }
 }

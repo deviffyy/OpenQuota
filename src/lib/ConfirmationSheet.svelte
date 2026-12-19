@@ -125,6 +125,7 @@
   }
 
   .confirmation-sheet h1 {
+    overflow-wrap: anywhere;
     margin: 0 0 5px;
     font-size: 13px;
     font-weight: 650;

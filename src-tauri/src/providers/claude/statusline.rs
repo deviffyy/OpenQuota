@@ -1,0 +1,327 @@
+//! Local, opt-in Claude Code status line. No application startup or network requests.
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+
+use super::{accounts, mapper, ClaudeError};
+use crate::models::QuotaWindow;
+
+const FILE: &str = ".openquota-statusline.json";
+
+#[derive(Deserialize)]
+struct Input {
+    rate_limits: Option<Limits>,
+}
+
+#[derive(Deserialize, Serialize, Default, PartialEq)]
+struct Limits {
+    five_hour: Option<Limit>,
+    seven_day: Option<Limit>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+struct Limit {
+    used_percentage: f64,
+    resets_at: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Reading {
+    identity: String,
+    captured_at: DateTime<Utc>,
+    limits: Limits,
+}
+
+pub(crate) fn setup_command(executable: &str, windows: bool) -> Option<String> {
+    if executable.is_empty() || executable.contains(char::is_control) {
+        return None;
+    }
+    if !windows {
+        let path = executable.replace('\'', "'\\''");
+        return Some(format!("'{path}' claude-statusline"));
+    }
+    // Claude Code can use either Git Bash or PowerShell. Both accept an
+    // unquoted drive path with forward slashes when it contains no shell syntax.
+    let path = executable
+        .strip_prefix(r"\\?\")
+        .unwrap_or(executable)
+        .replace('\\', "/");
+    if path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b":/_.-".contains(&b))
+    {
+        return Some(format!("{path} claude-statusline"));
+    }
+    // Avoid interpolating an install path in the outer shell.
+    if path.contains(['$', '`', '"']) {
+        return None;
+    }
+    let quoted = path.replace('\'', "''");
+    Some(format!(
+        r#"powershell.exe -NoProfile -NonInteractive -Command "& '{quoted}' claude-statusline""#
+    ))
+}
+
+pub(crate) fn run() -> bool {
+    let Some(root) = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from) else {
+        return false;
+    };
+    match capture(&root, io::stdin().lock(), Utc::now()) {
+        Ok(text) => text.is_empty() || writeln!(io::stdout().lock(), "{text}").is_ok(),
+        Err(_) => false,
+    }
+}
+
+pub(super) fn enabled(root: &Path) -> bool {
+    // An unreadable file must never cause a switch to credential-based refresh.
+    !matches!(root.join(FILE).symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
+}
+
+fn load(root: &Path, identity: &str, now: DateTime<Utc>) -> Result<Reading, ClaudeError> {
+    let path = root.join(FILE);
+    let metadata = path
+        .symlink_metadata()
+        .map_err(|_| ClaudeError::StatusLine)?;
+    if !metadata.is_file() || metadata.len() > 4096 {
+        return Err(ClaudeError::StatusLine);
+    }
+    let reading: Reading = serde_json::from_reader(
+        fs::File::open(path)
+            .map_err(|_| ClaudeError::StatusLine)?
+            .take(4096),
+    )
+    .map_err(|_| ClaudeError::StatusLine)?;
+    if reading.identity != identity || accounts::profile_identity(root).as_deref() != Some(identity)
+    {
+        return Err(ClaudeError::AccountChanged);
+    }
+    if reading.captured_at > now + Duration::seconds(5) {
+        return Err(ClaudeError::StatusLine);
+    }
+    Ok(reading)
+}
+
+impl Limits {
+    fn windows(
+        &self,
+        observed: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<QuotaWindow>, ClaudeError> {
+        let mut windows = Vec::new();
+        for (limit, id, label, seconds) in [
+            (&self.five_hour, "session", "Session", 5 * 3600),
+            (&self.seven_day, "weekly", "Weekly", 7 * 86400),
+        ] {
+            let Some(limit) = limit else {
+                continue;
+            };
+            let reset =
+                DateTime::from_timestamp(limit.resets_at, 0).ok_or(ClaudeError::StatusLine)?;
+            if !(0.0..=100.0).contains(&limit.used_percentage)
+                || reset > observed + Duration::seconds(seconds + 60)
+            {
+                return Err(ClaudeError::StatusLine);
+            }
+            if reset <= now {
+                continue;
+            }
+            mapper::append_percent(
+                &mut windows,
+                id,
+                label,
+                Some(limit.used_percentage),
+                Some(reset),
+                seconds as u64,
+            );
+        }
+        for window in &mut windows {
+            window.source_note = Some("Last reported by Claude Code".into());
+        }
+        Ok(windows)
+    }
+}
+
+pub(super) fn read(
+    root: &Path,
+    identity: &str,
+    now: DateTime<Utc>,
+) -> Result<(DateTime<Utc>, Vec<QuotaWindow>), ClaudeError> {
+    let reading = load(root, identity, now)?;
+    let windows = reading.limits.windows(reading.captured_at, now)?;
+    Ok((reading.captured_at, windows))
+}
+
+pub(super) fn capture(
+    root: &Path,
+    input: impl Read,
+    now: DateTime<Utc>,
+) -> Result<String, ClaudeError> {
+    const MAX: u64 = 1024 * 1024;
+    if !root.is_absolute() {
+        return Err(ClaudeError::StatusLine);
+    }
+    let identity = accounts::profile_identity(root).ok_or(ClaudeError::AccountChanged)?;
+    let mut bytes = Vec::new();
+    input
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ClaudeError::StatusLine)?;
+    if bytes.len() > MAX as usize {
+        return Err(ClaudeError::StatusLine);
+    }
+    let payload: Input = serde_json::from_slice(&bytes).map_err(|_| ClaudeError::StatusLine)?;
+    let limits = payload.rate_limits.unwrap_or_default();
+    let windows = limits.windows(now, now)?;
+    let text = windows
+        .iter()
+        .map(|w| {
+            let period = if w.id == "session" { "5h" } else { "7d" };
+            format!("{period} {}%", w.used_percent)
+        })
+        .collect::<Vec<_>>()
+        .join("  ");
+    let exists = enabled(root);
+    if exists {
+        let saved = load(root, &identity, now)?;
+        // The status line also runs on UI changes before new limits arrive.
+        if windows.is_empty() || saved.limits == limits || saved.captured_at > now {
+            return Ok(text);
+        }
+    }
+    let reading = Reading {
+        identity,
+        captured_at: now,
+        limits,
+    };
+    let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(|_| ClaudeError::StatusLine)?;
+    serde_json::to_writer(tmp.as_file_mut(), &reading).map_err(|_| ClaudeError::StatusLine)?;
+    if accounts::profile_identity(root).as_deref() != Some(&reading.identity) {
+        return Err(ClaudeError::AccountChanged);
+    }
+    let path = root.join(FILE);
+    if exists {
+        tmp.persist(path)
+    } else {
+        tmp.persist_noclobber(path)
+    }
+    .map_err(|_| ClaudeError::StatusLine)?;
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    fn login(path: &Path, org: &str) -> String {
+        fs::write(path.join(".claude.json"), json!({
+            "oauthAccount":{"accountUuid":"user","organizationUuid":org,"emailAddress":"private@example.invalid"}
+        }).to_string()).unwrap();
+        accounts::profile_identity(path).unwrap()
+    }
+
+    #[test]
+    fn setup_command_preserves_paths_without_evaluating_shell_syntax() {
+        assert_eq!(
+            setup_command(r"C:\Apps\OpenQuota.exe", true).unwrap(),
+            "C:/Apps/OpenQuota.exe claude-statusline"
+        );
+        assert_eq!(
+            setup_command(r"C:\Apps & Tools\O'Connor\openquota.exe", true).unwrap(),
+            r#"powershell.exe -NoProfile -NonInteractive -Command "& 'C:/Apps & Tools/O''Connor/openquota.exe' claude-statusline""#
+        );
+        assert_eq!(
+            setup_command("/Apps/O'Connor $home/app", false).unwrap(),
+            r#"'/Apps/O'\''Connor $home/app' claude-statusline"#
+        );
+        assert!(setup_command("C:/Apps/$name", true).is_none());
+        assert!(setup_command("C:/Apps/`name", true).is_none());
+        assert!(setup_command("/Apps/\napp", false).is_none());
+    }
+
+    #[test]
+    fn only_the_two_quota_windows_survive_the_read_and_expire_independently() {
+        let home = tempdir().unwrap();
+        let path = home.path();
+        let key = login(path, "first");
+        let now = Utc::now();
+        let input = json!({
+            "session_id":"private-id","transcript_path":"private-path","cwd":"private-work",
+            "rate_limits":{
+                "five_hour":{"used_percentage":0,"resets_at":now.timestamp()+30},
+                "seven_day":{"used_percentage":41.5,"resets_at":now.timestamp()+86400},
+                "spend_limit":{"used_usd":999}
+            }
+        });
+        let output = capture(path, input.to_string().as_bytes(), now).unwrap();
+        assert!(output.contains("5h") && output.contains("7d"));
+        let saved = fs::read_to_string(path.join(FILE)).unwrap();
+        for private in [
+            "user",
+            "private",
+            "first",
+            "session_id",
+            "spend_limit",
+            "transcript_path",
+        ] {
+            assert!(!saved.contains(private));
+        }
+        let (_, windows) = read(path, &key, now).unwrap();
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].id, "session");
+        assert_eq!(windows[0].used_percent, 0.0);
+        assert_eq!(windows[1].used_percent, 41.5);
+        let (_, remaining) = read(path, &key, now + Duration::minutes(1)).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "weekly");
+        assert!(read(path, &key, now + Duration::days(2))
+            .unwrap()
+            .1
+            .is_empty());
+        assert!(read(path, &key, now - Duration::hours(1)).is_err());
+    }
+
+    #[test]
+    fn missing_updates_preserve_a_reading_but_never_move_it_to_another_organization() {
+        let home = tempdir().unwrap();
+        let path = home.path();
+        let key = login(path, "first");
+        let now = Utc::now();
+        let input = json!({"rate_limits":{"five_hour":{"used_percentage":35,"resets_at":now.timestamp()+60}}});
+        capture(path, input.to_string().as_bytes(), now).unwrap();
+        let saved = fs::read(path.join(FILE)).unwrap();
+        capture(path, b"{}".as_slice(), now + Duration::seconds(1)).unwrap();
+        assert_eq!(fs::read(path.join(FILE)).unwrap(), saved);
+        let other = login(path, "second");
+        assert!(read(path, &key, now).is_err());
+        assert!(read(path, &other, now).is_err());
+        assert!(capture(path, input.to_string().as_bytes(), now).is_err());
+        assert_eq!(fs::read(path.join(FILE)).unwrap(), saved);
+    }
+
+    #[test]
+    fn rejects_invalid_data_and_leaves_unrelated_files_intact() {
+        let home = tempdir().unwrap();
+        let path = home.path();
+        let now = Utc::now();
+        assert!(capture(path, b"{}".as_slice(), now).is_err());
+        login(path, "first");
+        for percent in [-1, 101] {
+            let input = json!({"rate_limits":{"five_hour":{"used_percentage":percent,"resets_at":now.timestamp()+60}}});
+            assert!(capture(path, input.to_string().as_bytes(), now).is_err());
+        }
+        assert!(capture(path, b"{".as_slice(), now).is_err());
+        assert!(capture(path, vec![b' '; 1024 * 1024 + 1].as_slice(), now).is_err());
+        assert!(!path.join(FILE).exists());
+        fs::write(path.join(FILE), "another file").unwrap();
+        assert!(capture(path, b"{}".as_slice(), now).is_err());
+        assert_eq!(fs::read_to_string(path.join(FILE)).unwrap(), "another file");
+    }
+}

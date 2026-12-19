@@ -1,23 +1,50 @@
+import { providerFamily } from './providerIconPaths';
 import type {
+  AppSettings,
   MetricDefinition,
   ProviderCatalog,
   ProviderDefinition,
+  ProviderLayout,
   ProviderSnapshot,
+  UsageViewState,
 } from './types';
 
 export class ProviderCatalogIndex {
   readonly providers: ProviderDefinition[];
+  readonly combinableFamilies: readonly string[];
+  readonly activityFamilies: readonly string[];
   readonly #providersById: Map<string, ProviderDefinition>;
+  readonly #profileIds: Set<string>;
+  readonly #localIds: Set<string>;
+  readonly #browserIds: Set<string>;
+  readonly #keyIds: Set<string>;
+  readonly sharedFamilies: ReadonlySet<string>;
+  readonly #sharedMetrics = new Set<string>();
   readonly #metricsById: Map<string, MetricDefinition>;
   readonly #apiKeyProviderIds: Set<string>;
 
-  constructor(catalog: ProviderCatalog) {
-    this.providers = catalog.providers;
+  readonly hideAccountNames: boolean;
+
+  constructor(catalog: ProviderCatalog, hideAccountNames = false) {
+    this.hideAccountNames = hideAccountNames;
+    this.combinableFamilies = catalog.combinableFamilies ?? [];
+    this.activityFamilies = catalog.activityFamilies ?? [];
+    this.providers = hideAccountNames
+      ? catalog.providers.map((provider) => {
+          const alias = catalog.accountAliases?.[provider.id];
+          return alias ? { ...provider, displayName: alias } : provider;
+        })
+      : catalog.providers;
+    this.#profileIds = new Set(catalog.profileProviderIds);
+    this.#localIds = new Set(catalog.localProfileIds);
+    this.#browserIds = new Set(catalog.browserProfileIds);
+    this.#keyIds = new Set(catalog.keyProfileIds);
+    this.sharedFamilies = new Set([...this.#profileIds].map(providerFamily));
     this.#providersById = new Map();
     this.#metricsById = new Map();
     this.#apiKeyProviderIds = new Set(catalog.apiKeyProviderIds ?? []);
 
-    for (const provider of catalog.providers) {
+    for (const provider of this.providers) {
       if (this.#providersById.has(provider.id)) {
         throw new Error(`Duplicate provider definition: ${provider.id}`);
       }
@@ -27,6 +54,11 @@ export class ProviderCatalogIndex {
           throw new Error(`Duplicate metric definition: ${metric.id}`);
         }
         this.#metricsById.set(metric.id, metric);
+        if (
+          this.sharedFamilies.has(providerFamily(provider.id)) &&
+          (metric.source.kind === 'usage' || metric.source.kind === 'trend')
+        )
+          this.#sharedMetrics.add(metric.id);
       }
     }
   }
@@ -35,17 +67,149 @@ export class ProviderCatalogIndex {
     return this.#providersById.get(id);
   }
 
+  isConnectedProfile(id: string) {
+    return this.#profileIds.has(id) || this.isLocalProfile(id);
+  }
+
+  isLocalProfile(id: string) {
+    return this.#localIds.has(id);
+  }
+
+  groupId(id: string) {
+    const family = providerFamily(id);
+    return this.provider(family) ? family : id;
+  }
+
+  groupAccounts<T extends { provider: { id: string } }>(accounts: T[]) {
+    const groups = new Map<string, T[]>();
+    for (const account of accounts) {
+      const id = this.groupId(account.provider.id);
+      const group = groups.get(id);
+      if (group) group.push(account);
+      else groups.set(id, [account]);
+    }
+    return [...groups];
+  }
+
+  isBrowserProfile(id: string) {
+    return this.#browserIds.has(id);
+  }
+
+  isKeyProfile(id: string) {
+    return this.#keyIds.has(id);
+  }
+
+  isApiKeyProfile(id: string) {
+    return this.isKeyProfile(id) && this.supportsApiKeyConfiguration(this.groupId(id));
+  }
+
   metric(id: string) {
     return this.#metricsById.get(id);
   }
 
+  isSharedMetric(id: string) {
+    return this.#sharedMetrics.has(id);
+  }
+
+  hasLocalSource(family: string, settings: AppSettings) {
+    // A matching profile can hide the CLI card while its logs still contribute.
+    return (
+      this.sharedFamilies.has(family) &&
+      settings.providers.some(
+        (p) =>
+          p.enabled &&
+          this.provider(p.id) &&
+          this.groupId(p.id) === family &&
+          !this.isBrowserProfile(p.id) &&
+          !this.isKeyProfile(p.id),
+      )
+    );
+  }
+
+  customizableMetrics(provider: ProviderLayout, settings: AppSettings) {
+    const family = this.groupId(provider.id);
+    if (!this.sharedFamilies.has(family)) return provider.metrics;
+    // Every account edits the same history layout, including profiles without local metrics.
+    const owner = this.hasLocalSource(family, settings)
+      ? settings.providers.find((item) => item.id === family)
+      : undefined;
+    return [
+      ...provider.metrics.filter((metric) => !this.isSharedMetric(metric.id)),
+      ...(owner?.metrics.filter((metric) => this.isSharedMetric(metric.id)) ?? []),
+    ];
+  }
+
+  showsAccountMetric(id: string, snapshot: ProviderSnapshot) {
+    if (this.isSharedMetric(id)) return false;
+    const metric = this.metric(id);
+    if (metric?.hideWhenMissing && metric.source.kind === 'value') {
+      const { sourceId } = metric.source;
+      return snapshot.valueMetrics.some((value) => value.id === sourceId);
+    }
+    return true;
+  }
+
   displayName(id: string, providerNames?: Record<string, string>) {
-    const customName = providerNames?.[id]?.trim();
+    if (id.endsWith('@shared')) {
+      const family = providerFamily(id);
+      return this.provider(family)?.displayName ?? family;
+    }
+    const customName = !this.hideAccountNames && providerNames?.[id]?.trim();
     if (customName) return customName;
     return this.provider(id)?.displayName ?? id;
   }
 
+  connectionLabel(id: string, state?: UsageViewState['providers'][string]) {
+    const usesKey = this.isApiKeyProfile(id) || this.supportsApiKeyConfiguration(id);
+    if (state?.errorKind === 'authentication') {
+      if (usesKey || (this.isKeyProfile(id) && !this.isBrowserProfile(id))) return 'Check API key';
+      return 'Sign-in required';
+    }
+    if (state?.error) return 'Needs attention';
+    if (usesKey) return this.isApiKeyProfile(id) ? 'Saved API key' : 'Default API key';
+    if (this.isLocalProfile(id)) return 'Claude Code status line';
+    if (this.isKeyProfile(id)) return this.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
+    if (this.isBrowserProfile(id)) return 'ChatGPT sign-in';
+    return this.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
+  }
+
+  // Session labels are for the local UI. Share cards use displayName directly.
+  accountTitle(id: string, view: UsageViewState, names?: Record<string, string>, grouped = false) {
+    const family = providerFamily(id);
+    const state = view.providers[id];
+    const plan = state?.snapshot?.plan ?? null;
+    const email = !this.hideAccountNames && state?.accountLabel?.trim();
+    const base = this.displayName(family);
+    const name = this.displayName(id, names);
+    if (!this.hideAccountNames && names?.[id]?.trim()) return { name, plan };
+    if (!email || !this.sharedFamilies.has(family)) {
+      if (!grouped) return { name, plan };
+      if (id === family) return { name: 'Default', plan };
+      return { name: name.replace(`${base} — `, '').replace(`${base} `, ''), plan };
+    }
+    const matches = this.providers.filter(
+      ({ id: key }) =>
+        providerFamily(key) === family &&
+        !view.providers[key]?.covered &&
+        view.providers[key]?.accountLabel?.trim().toLowerCase() === email.toLowerCase(),
+    );
+    const prefix = grouped ? '' : base + ' ';
+    if (matches.length < 2) return { name: grouped ? email : `${base} · ${email}`, plan };
+
+    // Personal and work logins can share an email. Show the plan once, up
+    // front, so the distinction survives truncation in the narrow panel.
+    if (
+      plan &&
+      !matches.some(({ id: key }) => key !== id && view.providers[key]?.snapshot?.plan === plan)
+    ) {
+      return { name: `${prefix}${plan} · ${email}`, plan: null };
+    }
+    const position = matches.findIndex((provider) => provider.id === id) + 1;
+    return { name: `${prefix}Account ${position} · ${email}`, plan };
+  }
+
   supportsSpend(id: string) {
+    if (this.sharedFamilies.has(providerFamily(id))) return false;
     return this.provider(id)?.metrics.some((metric) => metric.source.kind === 'usage') ?? false;
   }
 
@@ -69,5 +233,3 @@ export function usageSourceNote(catalog: ProviderCatalogIndex, snapshot: Provide
     catalog.localUsageSourceNote(snapshot.providerId)
   );
 }
-
-export const emptyProviderCatalog = new ProviderCatalogIndex({ providers: [] });

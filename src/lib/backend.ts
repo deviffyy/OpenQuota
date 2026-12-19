@@ -6,6 +6,9 @@ import type {
   BootstrapState,
   ProviderApiKeyState,
   ResetClaimOutcome,
+  ResetTarget,
+  ProfileActivity,
+  ActivityBreakdown,
   SettingsViewState,
   UpdateProgress,
   UpdateStatus,
@@ -25,16 +28,99 @@ export function getBootstrapState() {
   return invoke<BootstrapState>('get_bootstrap_state');
 }
 
-export function refreshUsage() {
-  return invoke<UsageViewState>('refresh_usage');
+export function signInCodex(providerId?: string) {
+  return invoke<BootstrapState | null>('sign_in_codex', { providerId: providerId ?? null });
+}
+
+export function onAccountDeviceCode(handler: PayloadHandler<string>) {
+  return listen<string>('account-device-code', (event) => handler(event.payload), {
+    target: 'main',
+  });
+}
+
+export function signInCodexWithDevice(providerId?: string) {
+  return invoke<BootstrapState | null>('sign_in_codex', {
+    providerId: providerId ?? null,
+    deviceCode: true,
+  });
+}
+
+export function cancelAccountSignIn() {
+  return invoke<void>('cancel_account_sign_in');
+}
+
+export function addCodexProfile() {
+  return invoke<BootstrapState | null>('add_codex_profile');
+}
+
+export function claudeStatuslineSettings() {
+  return invoke<string>('claude_statusline_settings');
+}
+
+export function linkClaudeProfile(providerId?: string) {
+  return invoke<BootstrapState | null>('link_claude_profile', { providerId: providerId ?? null });
+}
+
+export function removeClaudeProfile(providerId: string) {
+  return invoke<BootstrapState>('remove_claude_profile', { providerId });
+}
+
+export function saveOpenCodeWorkspace(key: string, providerId?: string) {
+  return invoke<BootstrapState>(
+    'add_opencode_workspace',
+    providerId ? { key, providerId } : { key },
+  );
+}
+
+export function signInOpenCode(providerId?: string) {
+  return invoke<BootstrapState | null>('add_opencode_workspace', {
+    key: null,
+    providerId: providerId ?? null,
+  });
+}
+
+export function saveKeyProfile(family: string, key: string, providerId: string | null) {
+  return invoke<BootstrapState>('save_key_profile', { family, providerId, key });
+}
+
+export function removeKeyProfile(providerId: string) {
+  return invoke<BootstrapState>('remove_key_profile', { providerId });
+}
+
+export function removeCodexProfile(providerId: string) {
+  return invoke<BootstrapState>('remove_codex_profile', { providerId });
+}
+
+export function refreshUsage(family?: string) {
+  return family
+    ? invoke<UsageViewState>('refresh_usage', { family })
+    : invoke<UsageViewState>('refresh_usage');
 }
 
 export function refreshProviderUsage(providerId: string) {
   return invoke<UsageViewState>('refresh_provider_usage', { providerId });
 }
 
-export function claimCodexResetCredit(expiresAt: string, redeemRequestId: string) {
-  return invoke<ResetClaimOutcome>('claim_codex_reset_credit', { expiresAt, redeemRequestId });
+export function profileActivity(providerId: string, refreshedAt: string) {
+  return invoke<ProfileActivity>('codex_profile_activity', { providerId, refreshedAt });
+}
+
+export function activityBreakdown(
+  providerId: string,
+  refreshedAt: string,
+  kind: 'models' | 'credits',
+) {
+  return invoke<ActivityBreakdown>('codex_profile_activity', { providerId, refreshedAt, kind });
+}
+
+export function claimCodexResetCredit(
+  { providerId, refreshedAt }: ResetTarget,
+  expiresAt: string,
+  redeemRequestId: string,
+) {
+  return invoke<ResetClaimOutcome>('claim_codex_reset_credit', {
+    request: { providerId, refreshedAt, expiresAt, redeemRequestId },
+  });
 }
 
 export function openProviderLink(providerId: string, linkIndex: number) {

@@ -34,6 +34,30 @@ export interface StatusMetric {
   subtitle?: string | null;
 }
 
+export interface ProfileActivity {
+  lifetimeTokens: number | null;
+  daily: Record<string, number>;
+}
+
+export interface ActivityBreakdown {
+  start: string;
+  end: string;
+  group: 'product' | 'model';
+  days: Record<
+    string,
+    {
+      total: number;
+      values: Record<string, number>;
+      tokens: Record<string, number>;
+    }
+  >;
+}
+
+export interface ResetTarget {
+  providerId: string;
+  refreshedAt: string;
+  name: string;
+}
 export type ResetClaimOutcome = 'success' | 'nothingToReset' | 'noCredit' | 'failed';
 
 export interface ProviderNotice {
@@ -109,6 +133,8 @@ export type ProviderErrorKind =
   | 'internal';
 
 export interface ProviderViewState {
+  accountLabel?: string | null;
+  covered?: boolean;
   snapshot: ProviderSnapshot | null;
   source: 'none' | 'cache' | 'live';
   refreshing: boolean;
@@ -120,6 +146,7 @@ export interface ProviderViewState {
 
 export interface UsageViewState {
   providers: Record<string, ProviderViewState>;
+  sharedUsage?: Record<string, UsageHistory>;
   lastFullRefreshAt?: string | null;
 }
 
@@ -142,6 +169,7 @@ export interface MetricDefinition {
   id: string;
   label: string;
   source: MetricSource;
+  hideWhenMissing?: boolean;
   pinnable: boolean;
   defaultEnabled: boolean;
   defaultSection: MetricSection;
@@ -177,7 +205,14 @@ export interface ProviderDefinition {
 
 export interface ProviderCatalog {
   providers: ProviderDefinition[];
+  combinableFamilies?: string[];
+  activityFamilies?: string[];
+  accountAliases?: Record<string, string>;
   apiKeyProviderIds?: string[];
+  profileProviderIds?: string[];
+  localProfileIds?: string[];
+  browserProfileIds?: string[];
+  keyProfileIds?: string[];
 }
 
 export interface MetricLayout {
@@ -206,6 +241,8 @@ export interface AppSettings {
   providers: ProviderLayout[];
   knownProviderIds: string[];
   providerNames: Record<string, string>;
+  hideAccountNames: boolean;
+  combinedAccounts?: string[];
   showTotalSpend: boolean;
   theme: 'system' | 'light' | 'dark';
   density: 'default' | 'compact';
@@ -263,6 +300,7 @@ export interface SettingsViewState {
 }
 
 export interface BootstrapState {
+  accountWarning?: string;
   usage: UsageViewState;
   settings: SettingsViewState;
   catalog: ProviderCatalog;

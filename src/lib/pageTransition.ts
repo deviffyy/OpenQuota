@@ -6,7 +6,7 @@ interface PageTransitionOptions {
   easing: EasingFunction;
 }
 
-type AppScreen = 'dashboard' | 'customize' | 'settings' | `provider:${string}`;
+import type { AppScreen } from './windowController';
 
 export function shouldSlideBetweenScreens(from: AppScreen, to: AppScreen) {
   return from !== to;
