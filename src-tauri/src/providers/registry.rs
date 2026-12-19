@@ -39,6 +39,7 @@ impl ProviderRegistry {
         let mut metric_owners = BTreeMap::<String, String>::new();
         let mut api_key_provider_ids = Vec::new();
         let mut profile_provider_ids = Vec::new();
+        let mut local_profile_ids = Vec::new();
         let mut browser_profile_ids = Vec::new();
         let mut key_profile_ids = Vec::new();
 
@@ -67,6 +68,9 @@ impl ProviderRegistry {
             }
             if provider.is_connected_profile() {
                 profile_provider_ids.push(definition.id.clone());
+            }
+            if provider.is_local_profile() {
+                local_profile_ids.push(definition.id.clone());
             }
             if provider.is_browser_profile() {
                 browser_profile_ids.push(definition.id.clone());
@@ -128,6 +132,7 @@ impl ProviderRegistry {
                 account_aliases,
                 api_key_provider_ids,
                 profile_provider_ids,
+                local_profile_ids,
                 browser_profile_ids,
                 key_profile_ids,
             },

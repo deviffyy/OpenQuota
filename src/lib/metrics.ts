@@ -15,6 +15,7 @@ export class ProviderCatalogIndex {
   readonly activityFamilies: readonly string[];
   readonly #providersById: Map<string, ProviderDefinition>;
   readonly #profileIds: Set<string>;
+  readonly #localIds: Set<string>;
   readonly #browserIds: Set<string>;
   readonly #keyIds: Set<string>;
   readonly sharedFamilies: ReadonlySet<string>;
@@ -35,6 +36,7 @@ export class ProviderCatalogIndex {
         })
       : catalog.providers;
     this.#profileIds = new Set(catalog.profileProviderIds);
+    this.#localIds = new Set(catalog.localProfileIds);
     this.#browserIds = new Set(catalog.browserProfileIds);
     this.#keyIds = new Set(catalog.keyProfileIds);
     this.sharedFamilies = new Set([...this.#profileIds].map(providerFamily));
@@ -66,7 +68,11 @@ export class ProviderCatalogIndex {
   }
 
   isConnectedProfile(id: string) {
-    return this.#profileIds.has(id);
+    return this.#profileIds.has(id) || this.isLocalProfile(id);
+  }
+
+  isLocalProfile(id: string) {
+    return this.#localIds.has(id);
   }
 
   groupId(id: string) {

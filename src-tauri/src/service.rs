@@ -197,6 +197,11 @@ impl ProviderService {
                             && runtime.is_browser_profile()
                             && previous.account_identity() == Some(identity)
                     }
+                    crate::settings::ProfileSource::Folder(_) => {
+                        previous.is_local_profile()
+                            && runtime.is_local_profile()
+                            && previous.account_identity() == Some(identity)
+                    }
                     _ => false,
                 };
                 if !replace {
@@ -223,7 +228,7 @@ impl ProviderService {
             Some(source)
         } else {
             let runtime = catalog.runtime(id).ok_or("Unknown account.")?;
-            if !runtime.is_connected_profile()
+            if !(runtime.is_connected_profile() || runtime.is_local_profile())
                 || !crate::providers::is_account_provider_id(id)
                 || runtime.account_identity() != Some(identity)
             {

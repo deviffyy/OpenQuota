@@ -24,6 +24,7 @@
     onConsole?: () => void;
     pending?: boolean;
     onReconnect?: () => void;
+    onRelink?: () => void;
     onDevice?: () => void;
     cancelSignIn?: () => void;
     onReorderStart: () => void;
@@ -43,6 +44,7 @@
     onConsole,
     pending = false,
     onReconnect,
+    onRelink,
     onDevice,
     cancelSignIn,
     onReorderStart,
@@ -153,7 +155,11 @@
     {/if}
     {#if onRemove}
       <div class="profile-connection">
-        {#if onReconnect}
+        {#if onRelink}
+          <button class="reconnect" type="button" onclick={onRelink} disabled={pending}
+            >Relink folder…</button
+          >
+        {:else if onReconnect}
           <button class="reconnect" type="button" onclick={cancelSignIn ?? onReconnect}
             >{cancelSignIn ? 'Cancel sign-in' : 'Sign in again'}</button
           >
@@ -181,6 +187,12 @@
           >Remove account…</button
         >
       </div>
+      {#if onRelink}
+        <p class="local-help">
+          To renew access, sign in again in Claude Code. Relink a folder only for the same account
+          and organization.
+        </p>
+      {/if}
       {#if editingKey && onReplaceKey && !cancelSignIn}
         <WorkspaceKeyForm
           {pending}
@@ -316,6 +328,12 @@
 {/if}
 
 <style>
+  .local-help {
+    margin: 0 10px 10px;
+    color: var(--secondary);
+    font-size: 11px;
+    line-height: 1.4;
+  }
   .metric-list:has(.history-info) {
     overflow: visible;
   }

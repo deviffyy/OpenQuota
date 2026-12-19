@@ -53,6 +53,18 @@ export function addCodexProfile() {
   return invoke<BootstrapState | null>('add_codex_profile');
 }
 
+export function claudeStatuslineSettings() {
+  return invoke<string>('claude_statusline_settings');
+}
+
+export function linkClaudeProfile(providerId?: string) {
+  return invoke<BootstrapState | null>('link_claude_profile', { providerId: providerId ?? null });
+}
+
+export function removeClaudeProfile(providerId: string) {
+  return invoke<BootstrapState>('remove_claude_profile', { providerId });
+}
+
 export function saveOpenCodeWorkspace(key: string, providerId?: string) {
   return invoke<BootstrapState>(
     'add_opencode_workspace',

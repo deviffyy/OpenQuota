@@ -46,10 +46,17 @@ struct DiscoveredClaudeAccount {
     log_roots: Vec<PathBuf>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct StoredClaudeAccountPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile_home: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    status_line_hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,12 +89,12 @@ struct Finding {
     identity: String,
     label: Option<String>,
     root: PathBuf,
-    keychain_literal: String,
+    keychain_literal: Option<String>,
 }
 
 struct StoredAccountRecord {
     provider_id: String,
-    label: Option<String>,
+    payload: StoredClaudeAccountPayload,
 }
 
 pub(super) fn discover(storage: &Storage) -> Result<ClaudeAccountDiscovery, StorageError> {
@@ -104,10 +111,27 @@ pub(super) fn discover(storage: &Storage) -> Result<ClaudeAccountDiscovery, Stor
     let home = home_directory();
     let config = env_text("CLAUDE_CONFIG_DIR");
     let xdg = env_text("XDG_CONFIG_HOME");
-    reconcile_accounts(
-        storage,
-        discover_in(&home, config.as_deref(), xdg.as_deref(), DISCOVERY_BUDGET),
-    )
+    let Some(found) = discover_in(&home, config.as_deref(), xdg.as_deref(), DISCOVERY_BUDGET)
+    else {
+        return Ok(ClaudeAccountDiscovery {
+            default_account: None,
+            accounts: Vec::new(),
+        });
+    };
+    reconcile_accounts(storage, found)
+}
+
+pub(super) fn separate_from_default(identity: &str) -> bool {
+    if !crate::provider_environment::claude_identity_facts_reliable() {
+        return false;
+    }
+    match observe_default(&home_directory(), env_text("CLAUDE_CONFIG_DIR").as_deref()) {
+        DefaultAccount::Resolved {
+            identity: current, ..
+        } => identity_stamp(&current) != identity,
+        DefaultAccount::Absent => true,
+        DefaultAccount::Unresolved => false,
+    }
 }
 
 pub(super) fn identity_for_scope(scope: &ClaudeCredentialScope) -> Option<String> {
@@ -119,7 +143,8 @@ pub(super) fn identity_for_scope(scope: &ClaudeCredentialScope) -> Option<String
                 DefaultAccount::Unresolved | DefaultAccount::Absent => None,
             }
         }
-        ClaudeCredentialScope::ConfigDir { path, .. } => fs::read(path.join(".claude.json"))
+        ClaudeCredentialScope::ConfigDir { path, .. }
+        | ClaudeCredentialScope::StatusLine { path } => fs::read(path.join(".claude.json"))
             .ok()
             .and_then(|bytes| parse_identity(&bytes))
             .map(|(identity, _)| identity),
@@ -129,18 +154,61 @@ pub(super) fn identity_for_scope(scope: &ClaudeCredentialScope) -> Option<String
 
 fn reconcile_accounts(
     storage: &Storage,
-    discovery: DiscoveredClaudeAccounts,
+    mut discovery: DiscoveredClaudeAccounts,
 ) -> Result<ClaudeAccountDiscovery, StorageError> {
     let stored = storage.load_provider_account_records("claude")?;
     let records = stored
         .into_iter()
         .map(|(identity, provider_id, payload)| {
-            let label = serde_json::from_str::<StoredClaudeAccountPayload>(&payload)
-                .ok()
-                .and_then(|account| account.label);
-            (identity, StoredAccountRecord { provider_id, label })
+            let payload =
+                serde_json::from_str::<StoredClaudeAccountPayload>(&payload).unwrap_or_default();
+            (
+                identity,
+                StoredAccountRecord {
+                    provider_id,
+                    payload,
+                },
+            )
         })
         .collect::<BTreeMap<_, _>>();
+    // A saved location is bound to the original member and organization. Never
+    // revive a removed profile or switch to credentials from another folder.
+    for (identity, record) in &records {
+        if !crate::providers::is_account_provider_id(&record.provider_id) {
+            continue;
+        }
+        let source = &record.payload;
+        if !source.status_line_hidden && source.profile_home.is_none() {
+            continue;
+        }
+        discovery
+            .accounts
+            .retain(|account| account.identity != *identity);
+        if source.status_line_hidden
+            || discovery
+                .default_account
+                .as_ref()
+                .is_some_and(|account| account.identity == *identity)
+        {
+            continue;
+        }
+        if let Some(path) = source
+            .profile_home
+            .as_ref()
+            .filter(|path| path.is_absolute())
+        {
+            discovery.accounts.push(DiscoveredClaudeAccount {
+                identity: identity.clone(),
+                label: if profile_identity(path).as_deref() == Some(identity) {
+                    profile_label(path)
+                } else {
+                    None
+                },
+                credential_scope: ClaudeCredentialScope::StatusLine { path: path.clone() },
+                log_roots: vec![path.clone()],
+            });
+        }
+    }
     let mut occupied = records
         .values()
         .map(|record| record.provider_id.clone())
@@ -181,7 +249,7 @@ fn reconcile_account(
     let record = records.get(&account.identity);
     let label = account
         .label
-        .or_else(|| record.and_then(|record| record.label.clone()));
+        .or_else(|| record.and_then(|record| record.payload.label.clone()));
     let id = record
         .map(|record| record.provider_id.clone())
         .unwrap_or_else(|| {
@@ -202,6 +270,9 @@ fn reconcile_account(
     };
     let payload = serde_json::to_string(&StoredClaudeAccountPayload {
         label: reconciled.label.clone(),
+        ..record
+            .map(|record| record.payload.clone())
+            .unwrap_or_default()
     })?;
     storage.save_provider_account_record(
         "claude",
@@ -232,7 +303,7 @@ fn discover_in(
     config: Option<&str>,
     xdg: Option<&str>,
     budget: Duration,
-) -> DiscoveredClaudeAccounts {
+) -> Option<DiscoveredClaudeAccounts> {
     let default = observe_default(home, config);
     let default_identity = match &default {
         DefaultAccount::Resolved { identity, .. } => Some(identity.clone()),
@@ -243,10 +314,7 @@ fn discover_in(
             "config",
             "claude extra-account discovery skipped because the default login identity is unreadable"
         );
-        return DiscoveredClaudeAccounts {
-            default_account: None,
-            accounts: Vec::new(),
-        };
+        return None;
     }
 
     let started = Instant::now();
@@ -283,7 +351,8 @@ fn discover_in(
     let mut default_extra_log_roots = Vec::new();
     let mut accounts = Vec::new();
     for (identity, mut findings) in grouped {
-        findings.sort_by(|left, right| left.root.cmp(&right.root));
+        // Prefer the explicitly configured local source when two named profiles match.
+        findings.sort_by_key(|item| (item.keychain_literal.is_some(), item.root.clone()));
         if default_identity.as_deref() == Some(identity.as_str()) {
             default_extra_log_roots.extend(findings.into_iter().map(|finding| finding.root));
             continue;
@@ -294,9 +363,14 @@ fn discover_in(
         accounts.push(DiscoveredClaudeAccount {
             label: primary.label.clone(),
             identity: identity_stamp(&identity),
-            credential_scope: ClaudeCredentialScope::ConfigDir {
-                path: primary.root.clone(),
-                keychain_literal: primary.keychain_literal.clone(),
+            credential_scope: match &primary.keychain_literal {
+                None => ClaudeCredentialScope::StatusLine {
+                    path: primary.root.clone(),
+                },
+                Some(literal) => ClaudeCredentialScope::ConfigDir {
+                    path: primary.root.clone(),
+                    keychain_literal: literal.clone(),
+                },
             },
             log_roots: findings.into_iter().map(|finding| finding.root).collect(),
         });
@@ -321,10 +395,10 @@ fn discover_in(
         }),
         DefaultAccount::Unresolved | DefaultAccount::Absent => None,
     };
-    DiscoveredClaudeAccounts {
+    Some(DiscoveredClaudeAccounts {
         default_account,
         accounts,
-    }
+    })
 }
 
 fn observe_default(home: &Path, config: Option<&str>) -> DefaultAccount {
@@ -356,9 +430,28 @@ fn observe_default(home: &Path, config: Option<&str>) -> DefaultAccount {
         .unwrap_or(DefaultAccount::Unresolved)
 }
 
+pub(super) fn profile_identity(root: &Path) -> Option<String> {
+    let state = fs::read(root.join(".claude.json")).ok()?;
+    let (identity, _) = parse_identity(&state)?;
+    identity.contains('|').then(|| identity_stamp(&identity))
+}
+
+pub(super) fn profile_label(root: &Path) -> Option<String> {
+    parse_identity(&fs::read(root.join(".claude.json")).ok()?)?.1
+}
+
 fn inspect_candidate(home: &Path, root: &Path, deadline: Instant) -> Option<Finding> {
     let state = fs::read(root.join(".claude.json")).ok()?;
     let (identity, label) = parse_identity(&state)?;
+    if super::statusline::enabled(root) {
+        super::statusline::read(root, &identity_stamp(&identity), chrono::Utc::now()).ok()?;
+        return Some(Finding {
+            identity,
+            label,
+            root: canonical(root),
+            keychain_literal: None,
+        });
+    }
     let file_backed = fs::read(root.join(".credentials.json"))
         .ok()
         .is_some_and(|bytes| auth::credentials_have_access_token(&bytes));
@@ -385,7 +478,9 @@ fn inspect_candidate(home: &Path, root: &Path, deadline: Instant) -> Option<Find
         identity,
         label,
         root: canonical(root),
-        keychain_literal: matched_literal.unwrap_or_else(|| root.to_string_lossy().into_owned()),
+        keychain_literal: Some(
+            matched_literal.unwrap_or_else(|| root.to_string_lossy().into_owned()),
+        ),
     })
 }
 
@@ -404,6 +499,13 @@ fn parse_identity(bytes: &[u8]) -> Option<(String, Option<String>)> {
         .organization_uuid
         .and_then(nonempty)
         .map(|value| value.to_ascii_lowercase());
+    if account_uuid.contains('|')
+        || organization_uuid
+            .as_deref()
+            .is_some_and(|org| org.contains('|'))
+    {
+        return None;
+    }
     let identity = organization_uuid
         .map(|organization| format!("{account_uuid}|{organization}"))
         .unwrap_or(account_uuid);
@@ -418,7 +520,7 @@ fn parse_identity(bytes: &[u8]) -> Option<(String, Option<String>)> {
     Some((identity, label))
 }
 
-fn account_display_name(label: Option<&str>) -> String {
+pub(super) fn account_display_name(label: Option<&str>) -> String {
     let Some(label) = label.map(str::trim).filter(|value| !value.is_empty()) else {
         return "Claude Account".into();
     };
@@ -584,6 +686,84 @@ mod tests {
     }
 
     #[test]
+    fn manual_statusline_bindings_survive_restart_and_removal_stays_local() {
+        let dir = tempdir().unwrap();
+        let db = Storage::open(&dir.path().join("openquota.db")).unwrap();
+        let root = dir.path().join("outside discovery");
+        write_account(&root, "one", "team", "user@example.invalid");
+        super::super::statusline::capture(&root, b"{}".as_slice(), chrono::Utc::now()).unwrap();
+        let key = identity_stamp("one|team");
+        let id = "claude@01020304";
+        db.save_provider_account_record(
+            "claude",
+            &key,
+            id,
+            &serde_json::json!({
+                "profileHome":root,"customName":"Personal"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let discover = || discover_in(dir.path(), None, None, Duration::from_secs(2)).unwrap();
+        for _ in 0..2 {
+            let found = reconcile_accounts(&db, discover()).unwrap();
+            assert_eq!(found.accounts.len(), 1);
+            assert_eq!(found.accounts[0].id, id);
+            assert_eq!(found.accounts[0].log_roots, vec![root.clone()]);
+            assert!(matches!(
+                found.accounts[0].credential_scope,
+                ClaudeCredentialScope::StatusLine { .. }
+            ));
+            let stored = db.load_provider_account_records("claude").unwrap();
+            let payload: serde_json::Value = serde_json::from_str(&stored[0].2).unwrap();
+            assert_eq!(payload["customName"], "Personal");
+        }
+        write_account(
+            &dir.path().join(".duplicate"),
+            "one",
+            "team",
+            "user@example.invalid",
+        );
+        assert_eq!(
+            reconcile_accounts(&db, discover()).unwrap().accounts.len(),
+            1
+        );
+        db.save_provider_account_record("claude", &key, id, r#"{"statusLineHidden":true}"#)
+            .unwrap();
+        let hidden = reconcile_accounts(&db, discover()).unwrap();
+        assert!(hidden.accounts.is_empty());
+        assert!(root.join(".claude.json").is_file());
+        assert!(root.join(".openquota-statusline.json").is_file());
+    }
+
+    #[test]
+    fn statusline_profile_can_be_found_without_cli_credentials() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join(".claude-local");
+        write_account(&root, "user", "team", "user@example.invalid");
+        fs::remove_file(root.join(".credentials.json")).unwrap();
+        super::super::statusline::capture(&root, b"{}".as_slice(), chrono::Utc::now()).unwrap();
+        let found = discover_in(directory.path(), None, None, Duration::from_secs(2)).unwrap();
+        assert_eq!(found.accounts.len(), 1);
+        assert_eq!(found.accounts[0].identity, identity_stamp("user|team"));
+        write_account(
+            &directory.path().join(".a-copy"),
+            "user",
+            "team",
+            "user@example.invalid",
+        );
+        let found = discover_in(directory.path(), None, None, Duration::from_secs(2)).unwrap();
+        assert_eq!(found.accounts.len(), 1);
+        assert_eq!(found.accounts[0].log_roots.len(), 2);
+        assert_eq!(
+            found.accounts[0].credential_scope,
+            ClaudeCredentialScope::StatusLine {
+                path: canonical(&root)
+            }
+        );
+    }
+
+    #[test]
     fn discovers_distinct_config_accounts_and_folds_the_default_identity() {
         let directory = tempdir().unwrap();
         let home = directory.path();
@@ -605,7 +785,7 @@ mod tests {
         )
         .unwrap();
 
-        let discovery = discover_in(home, None, None, Duration::from_secs(5));
+        let discovery = discover_in(home, None, None, Duration::from_secs(5)).unwrap();
 
         let default = discovery.default_account.as_ref().unwrap();
         assert_eq!(default.log_roots, [canonical(&home.join(".claude-copy"))]);
@@ -637,10 +817,7 @@ mod tests {
             "b@example.com",
         );
 
-        let discovery = discover_in(home, None, None, Duration::from_secs(5));
-
-        assert!(discovery.default_account.is_none());
-        assert!(discovery.accounts.is_empty());
+        assert!(discover_in(home, None, None, Duration::from_secs(5)).is_none());
     }
 
     #[test]
@@ -668,7 +845,7 @@ mod tests {
         )
         .unwrap();
 
-        let discovery = discover_in(home, None, None, Duration::from_millis(100));
+        let discovery = discover_in(home, None, None, Duration::from_millis(100)).unwrap();
 
         assert!(discovery.accounts.is_empty());
     }

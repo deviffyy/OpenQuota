@@ -216,6 +216,11 @@ pub trait UsageProvider: Send + Sync {
         false
     }
 
+    // Local profiles own their log history. Keep them out of shared-history groups.
+    fn is_local_profile(&self) -> bool {
+        false
+    }
+
     fn is_browser_profile(&self) -> bool {
         false
     }
