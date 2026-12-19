@@ -203,6 +203,11 @@ impl ProviderService {
                             && runtime.is_local_profile()
                             && previous.account_identity() == Some(identity)
                     }
+                    crate::settings::ProfileSource::File(_) => {
+                        previous.is_connected_profile()
+                            && runtime.is_connected_profile()
+                            && previous.account_identity() == Some(identity)
+                    }
                     _ => false,
                 };
                 if !replace {
@@ -305,7 +310,7 @@ impl ProviderService {
             .iter()
             .filter(|id| !catalog.catalog().key_profile_ids.contains(id))
             .map(|id| provider_family(id))
-            .filter(|family| !catalog.uses_github_cli(family))
+            .filter(|family| !catalog.identifies_login_remotely(family))
             .filter(|family| {
                 selected.is_none_or(|ids| ids.iter().any(|id| provider_family(id) == *family))
             })
@@ -375,9 +380,9 @@ impl ProviderService {
         for profile in &catalog.catalog().profile_provider_ids {
             let family = provider_family(profile);
             if let Some(state) = providers.get_mut(family) {
-                // A pre-connection Copilot refresh could still be in flight. Its unscoped
-                // reading must not duplicate or be attributed to a named GitHub account.
-                if catalog.uses_github_cli(family) && state.snapshot_identity.is_none() {
+                // An automatic request started before the first connection may still
+                // finish without an identity. Do not attribute it to a named login.
+                if catalog.identifies_login_remotely(family) && state.snapshot_identity.is_none() {
                     state.snapshot = None;
                     state.account_label = None;
                 }

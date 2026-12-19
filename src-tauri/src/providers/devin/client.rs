@@ -23,7 +23,10 @@ impl DevinClient {
     }
 
     fn with_timeout(timeout: Duration) -> Result<Self, DevinError> {
-        let client = Client::builder()
+        let builder = Client::builder().redirect(reqwest::redirect::Policy::none());
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let client = builder
             .connect_timeout(Duration::from_secs(8))
             .timeout(timeout)
             .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))
@@ -34,6 +37,10 @@ impl DevinClient {
 
     pub fn fetch_user_status(&self, auth: &DevinAuth) -> Result<DevinResponse, DevinError> {
         let url = user_status_url(auth.effective_api_server_url())?;
+        #[cfg(test)]
+        if url.host_str() != Some("127.0.0.1") {
+            return Err(DevinError::ConnectionFailed);
+        }
         let started = std::time::Instant::now();
         let response = self
             .client

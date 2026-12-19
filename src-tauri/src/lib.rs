@@ -410,6 +410,7 @@ pub fn run() {
             ]);
             providers.extend(providers::opencode::workspaces::saved(&storage)?);
             providers.extend(providers::copilot::accounts::Profile::saved(&storage)?);
+            providers.extend(providers::devin::accounts::Profile::saved(&storage)?);
             app.manage(storage.clone());
             providers.extend(vec![
                 Arc::new(OpenRouterProvider::new()?) as Arc<dyn UsageProvider>,
@@ -519,7 +520,8 @@ pub fn run() {
             commands::bootstrap::get_bootstrap_state,
             commands::accounts::add_codex_profile,
             commands::accounts::add_copilot_account,
-            commands::accounts::remove_copilot_account,
+            commands::accounts::link_devin_profile,
+            commands::accounts::remove_linked_account,
             commands::accounts::link_claude_profile,
             commands::accounts::claude_statusline_settings,
             commands::accounts::remove_claude_profile,

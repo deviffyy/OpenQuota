@@ -1,3 +1,4 @@
+pub(crate) mod accounts;
 mod auth;
 mod client;
 mod mapper;
@@ -17,7 +18,7 @@ use self::{
     mapper::map_user_status_response,
 };
 
-use super::{ProviderError, UsageProvider};
+use super::{ProviderError, ProviderRefresh, RegistrySnapshot, UsageProvider};
 
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
@@ -121,10 +122,6 @@ impl DevinProvider {
         }
     }
 
-    fn refresh_inner(&self) -> Result<ProviderSnapshot, DevinError> {
-        self.refresh_auth_candidates(self.auth.load_candidates())
-    }
-
     #[cfg(test)]
     fn refresh_candidates(
         &self,
@@ -132,12 +129,13 @@ impl DevinProvider {
         app_auth: Option<DevinAuth>,
     ) -> Result<ProviderSnapshot, DevinError> {
         self.refresh_auth_candidates(credentials.into_iter().chain(app_auth))
+            .map(|r| r.snapshot)
     }
 
     fn refresh_auth_candidates(
         &self,
         candidates: impl IntoIterator<Item = DevinAuth>,
-    ) -> Result<ProviderSnapshot, DevinError> {
+    ) -> Result<ProviderRefresh, DevinError> {
         let candidates = deduplicate_candidates(candidates);
         if candidates.is_empty() {
             return Err(DevinError::NotLoggedIn);
@@ -153,11 +151,11 @@ impl DevinProvider {
         Err(select_failure(failures))
     }
 
-    fn refresh_candidate(&self, auth: &DevinAuth) -> Result<ProviderSnapshot, DevinError> {
+    fn refresh_candidate(&self, auth: &DevinAuth) -> Result<ProviderRefresh, DevinError> {
         let response = self.client.fetch_user_status(auth)?;
         require_success(&response)?;
         let mapped = map_user_status_response(&response.body)?;
-        Ok(ProviderSnapshot {
+        let snapshot = ProviderSnapshot {
             provider_id: "devin".into(),
             plan: mapped.plan,
             quotas: mapped.quotas,
@@ -167,6 +165,14 @@ impl DevinProvider {
             usage: UsageHistory::default(),
             warnings: Vec::new(),
             refreshed_at: (self.now)(),
+        };
+        let account = accounts::identify(&response.body, auth.effective_api_server_url());
+        Ok(ProviderRefresh {
+            snapshot,
+            source: crate::models::SnapshotSource::Live,
+            cache_identity: account.as_ref().map(|(identity, _)| identity.clone()),
+            account_label: account.map(|(_, label)| label),
+            account: None,
         })
     }
 }
@@ -181,7 +187,22 @@ impl UsageProvider for DevinProvider {
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        self.refresh_inner().map_err(ProviderError::from)
+        Ok(self
+            .refresh_auth_candidates(self.auth.load_candidates())?
+            .snapshot)
+    }
+
+    fn refresh_for_catalog(
+        &self,
+        catalog: &RegistrySnapshot,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        if !catalog.has_profiles("devin") {
+            return self.refresh_for_service();
+        }
+        let reading = self
+            .refresh_auth_candidates(self.auth.load_candidates())
+            .map_err(|error| ProviderError::from(error).without_snapshot())?;
+        accounts::verified(reading)
     }
 }
 

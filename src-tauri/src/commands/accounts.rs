@@ -8,6 +8,7 @@ use crate::{
         api_key::ApiKeyStore,
         codex::{browser, profiles::CodexProfiles},
         copilot::{accounts::Profile as CopilotProfile, CopilotProvider},
+        devin::accounts::Profile as DevinProfile,
         is_account_provider_id,
         key_profiles::KeyProfile,
         opencode::{login, workspaces::Workspace},
@@ -63,14 +64,84 @@ pub async fn add_copilot_account(
 }
 
 #[tauri::command]
-pub async fn remove_copilot_account(
+pub async fn link_devin_profile(
+    app: AppHandle,
+    storage: State<'_, Arc<Storage>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    provider_id: Option<String>,
+) -> Result<Option<BootstrapState>, String> {
+    let previous = provider_id
+        .as_deref()
+        .map(|id| {
+            settings
+                .registry()
+                .runtime(id)
+                .filter(|p| p.is_connected_profile() && provider_family(id) == "devin")
+                .ok_or("Unknown Devin account.")
+        })
+        .transpose()?;
+    let popup = app.state::<crate::popup::PopupDismissGuard>();
+    let guard = popup.native_dialog();
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Choose a Devin CLI credentials.toml file")
+        .add_filter("Devin CLI", &["toml"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    drop(guard);
+    let db = storage.inner().clone();
+    let expected = previous
+        .as_ref()
+        .and_then(|p| p.account_identity())
+        .map(str::to_owned);
+    let (profile, reading) = tauri::async_runtime::spawn_blocking(move || {
+        DevinProfile::connect(
+            &db,
+            file.path(),
+            provider_id.as_deref().zip(expected.as_deref()),
+        )
+    })
+    .await
+    .map_err(|_| "Could not verify the Devin login.")??;
+    let profile = Arc::new(profile);
+    {
+        let _guard = settings.lock_command_mutation().await;
+        match (&previous, settings.registry().runtime(&profile.id)) {
+            (None, None) => {}
+            (Some(old), Some(current)) if Arc::ptr_eq(old, &current) => {}
+            _ => return Err("Account changed. Try again.".into()),
+        }
+        service.change_profile(
+            &profile.id,
+            &profile.identity,
+            Some((profile.clone(), ProfileSource::File(&profile.path), reading)),
+        )?;
+    }
+    if previous.is_none()
+        && settings
+            .enabled_provider_ids()
+            .iter()
+            .any(|id| id == "devin")
+    {
+        service.refresh("devin", true).await;
+    }
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(Some(get_bootstrap_state(app, service, settings)))
+}
+
+#[tauri::command]
+pub async fn remove_linked_account(
     app: AppHandle,
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
     provider_id: String,
 ) -> Result<BootstrapState, String> {
-    if provider_family(&provider_id) != "copilot" || !is_account_provider_id(&provider_id) {
-        return Err("Unknown Copilot account.".into());
+    let family = provider_family(&provider_id);
+    if !matches!(family, "copilot" | "devin") || !is_account_provider_id(&provider_id) {
+        return Err("Unknown linked account.".into());
     }
     {
         let _guard = settings.lock_command_mutation().await;
@@ -79,7 +150,7 @@ pub async fn remove_copilot_account(
             .ok_or("Unknown account.")?;
         service.change_profile(&provider_id, &identity, None)?;
     }
-    refresh_covered_default(&service, &settings, "copilot").await;
+    refresh_covered_default(&service, &settings, family).await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(get_bootstrap_state(app, service, settings))
 }

@@ -14,6 +14,7 @@ export class ProviderCatalogIndex {
   readonly combinableFamilies: readonly string[];
   readonly activityFamilies: readonly string[];
   readonly githubCliFamilies: readonly string[];
+  readonly credentialFileFamilies: readonly string[];
   readonly #providersById: Map<string, ProviderDefinition>;
   readonly #profileIds: Set<string>;
   readonly #localIds: Set<string>;
@@ -31,6 +32,7 @@ export class ProviderCatalogIndex {
     this.combinableFamilies = catalog.combinableFamilies ?? [];
     this.activityFamilies = catalog.activityFamilies ?? [];
     this.githubCliFamilies = catalog.githubCliFamilies ?? [];
+    this.credentialFileFamilies = catalog.credentialFileFamilies ?? [];
     this.providers = hideAccountNames
       ? catalog.providers.map((provider) => {
           const alias = catalog.accountAliases?.[provider.id];
@@ -75,6 +77,10 @@ export class ProviderCatalogIndex {
 
   usesGitHubCli(id: string) {
     return this.githubCliFamilies.includes(this.groupId(id));
+  }
+
+  usesCredentialFile(id: string) {
+    return this.credentialFileFamilies.includes(this.groupId(id));
   }
 
   isLocalProfile(id: string) {
@@ -178,6 +184,7 @@ export class ProviderCatalogIndex {
     if (this.isKeyProfile(id)) return this.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
     if (this.isBrowserProfile(id)) return 'ChatGPT sign-in';
     if (this.isConnectedProfile(id) && this.usesGitHubCli(id)) return 'GitHub CLI';
+    if (this.isConnectedProfile(id) && this.usesCredentialFile(id)) return 'CLI credentials file';
     return this.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
   }
 

@@ -4,6 +4,7 @@
     | 'device'
     | 'folder'
     | 'localProfile'
+    | 'credentialFile'
     | 'workspace'
     | 'apiKey'
     | 'console'
@@ -45,6 +46,11 @@
       id,
       name: catalog.displayName(id),
       hint: 'GitHub CLI',
+    })),
+    ...catalog.credentialFileFamilies.map((id) => ({
+      id,
+      name: catalog.displayName(id),
+      hint: 'CLI credentials file',
     })),
     ...catalog.providers
       .filter((p) => catalog.supportsApiKeyConfiguration(p.id))
@@ -100,6 +106,18 @@
       </div>
     {:else if selected.id === 'claude'}
       <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile')} />
+    {:else if catalog.usesCredentialFile(selected.id)}
+      <p>
+        Choose the credentials.toml file for another {selected.name} CLI login. OpenQuota reads it in
+        place and leaves your current login unchanged.
+      </p>
+      <button
+        class="action primary"
+        type="button"
+        disabled={pending}
+        onclick={() => onConnect('credentialFile')}
+        >{pending ? 'Checking…' : 'Choose credentials file…'}</button
+      >
     {:else if catalog.usesGitHubCli(selected.id)}
       <p>Enter a username already signed in with GitHub CLI. Your active login stays the same.</p>
       <form

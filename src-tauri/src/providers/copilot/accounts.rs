@@ -11,14 +11,6 @@ use crate::{
     storage::Storage,
 };
 
-pub(crate) fn has_profiles(catalog: &RegistrySnapshot) -> bool {
-    catalog
-        .catalog()
-        .profile_provider_ids
-        .iter()
-        .any(|id| provider_family(id) == "copilot")
-}
-
 fn valid_login(login: &str) -> bool {
     !login.is_empty()
         && login.len() <= 100

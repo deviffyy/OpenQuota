@@ -1,6 +1,6 @@
 # Devin
 
-OpenQuota tracks quota and balance information for the Devin account signed in on your computer.
+OpenQuota tracks quota and balance information for your Devin accounts.
 
 ## What it tracks
 
@@ -19,6 +19,20 @@ remaining daily value for the Weekly row.
 Sign in through the Devin app or run `devin auth login`. OpenQuota checks the local credentials
 created by the Devin CLI and the signed-in state maintained by the desktop app. The correct
 platform-specific locations are selected automatically.
+
+## Additional CLI accounts
+
+If you already have a separate [Devin CLI credentials file](https://docs.devin.ai/cli/enterprise/devin-auth)
+for another login, open **Options → Accounts → + → Devin** and choose that account's
+`credentials.toml`. Keep the file on your device. OpenQuota saves its location and reads it
+when refreshing the account. It does not copy the token or switch the active CLI login.
+
+OpenQuota checks the server, email and team reported for each login. If the automatic card
+matches a linked account, only the linked card appears. A new token for the same account
+works without reconnecting. If you move the file, choose **Relink file…** on the original
+card. For a different account or team, add a separate card.
+
+**Remove account…** stops tracking the file. It leaves the file and CLI login intact.
 
 ## Troubleshooting
 

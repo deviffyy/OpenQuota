@@ -57,8 +57,12 @@ export function addCopilotAccount(login: string) {
   return invoke<BootstrapState>('add_copilot_account', { login });
 }
 
-export function removeCopilotAccount(providerId: string) {
-  return invoke<BootstrapState>('remove_copilot_account', { providerId });
+export function linkDevinProfile(providerId?: string) {
+  return invoke<BootstrapState | null>('link_devin_profile', { providerId: providerId ?? null });
+}
+
+export function removeLinkedAccount(providerId: string) {
+  return invoke<BootstrapState>('remove_linked_account', { providerId });
 }
 
 export function claudeStatuslineSettings() {

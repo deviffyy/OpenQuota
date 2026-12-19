@@ -395,7 +395,8 @@ fn authentication_failure_falls_through_every_ordered_candidate() {
             auth("valid-file-token", &valid_base),
             auth("unused-app-token", &unused_base),
         ])
-        .unwrap();
+        .unwrap()
+        .snapshot;
 
     assert_eq!(snapshot.plan.as_deref(), Some("Max"));
     assert!(expired_request
@@ -549,42 +550,245 @@ fn definition_matches_the_provider_neutral_layout_contract() {
         .any(|metric| metric.default_pinned));
 }
 
+#[test]
+fn invalid_explicit_servers_cannot_fall_back_to_the_default_host() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("credentials.toml");
+    for server in [
+        "http://server.example.invalid",
+        "invalid",
+        "https://",
+        "https://user@host.test",
+        "https://host.test/?query",
+    ] {
+        write_credentials(&path, "fixture", Some(server));
+        assert!(super::auth::load_credentials_file(&path).is_none());
+    }
+    fs::write(
+        &path,
+        "windsurf_api_key = 'fixture'\napi_server_url = 'incomplete",
+    )
+    .unwrap();
+    assert!(super::auth::load_credentials_file(&path).is_none());
+}
+
+#[test]
+fn identity_requires_a_verified_user_and_keeps_team_and_server_separate() {
+    let account = |email: &str, team: Value, server: &str| {
+        super::accounts::identify(&json!({"userStatus":{"email":email,"teamId":team}}), server)
+            .map(|(id, _)| id)
+    };
+    let personal = account(" member@example.test ", Value::Null, "https://one");
+    assert!(personal.is_some());
+    assert_eq!(
+        personal,
+        account("Member@example.test", Value::Null, "https://one")
+    );
+    assert_ne!(
+        personal,
+        account("member@example.test", json!("work"), "https://one")
+    );
+    assert_ne!(
+        personal,
+        account("member@example.test", Value::Null, "https://two")
+    );
+    assert!(account("", Value::Null, "https://one").is_none());
+    assert!(account("member@example.test", json!({}), "https://one").is_none());
+}
+
+#[test]
+fn a_login_replaced_during_verification_is_not_connected() {
+    let dir = tempdir().unwrap();
+    let db = crate::storage::Storage::open(&dir.path().join("test.db")).unwrap();
+    let path = dir.path().join("credentials.toml");
+    let replaced = path.clone();
+    let (base, _) = capture_series(
+        200,
+        vec![include_str!("fixtures/user_status.json").to_owned()],
+        move || write_credentials(&replaced, "replacement", None),
+    );
+    write_credentials(&path, "first", Some(&base));
+    let error = super::accounts::Profile::connect(&db, &path, None)
+        .err()
+        .unwrap();
+    assert!(error.contains("changed during verification"));
+    assert!(db
+        .load_provider_account_records("devin")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn linked_login_is_read_only_and_rechecks_both_member_and_team() {
+    use super::accounts::Profile;
+    use crate::{
+        providers::ProviderRegistry,
+        service::ProviderService,
+        settings::{ProfileSource, SettingsService},
+        storage::Storage,
+    };
+    use std::sync::Arc;
+
+    let dir = tempdir().unwrap();
+    let db = Arc::new(Storage::open(&dir.path().join("devin.db")).unwrap());
+    let path = dir.path().join("credentials.toml");
+    let moved = dir.path().join("moved.toml");
+    let automatic_path = dir.path().join("automatic.toml");
+    let body = include_str!("fixtures/user_status.json").to_owned();
+    let mut other: Value = serde_json::from_str(&body).unwrap();
+    other["userStatus"]["teamId"] = json!("another-team");
+    let other = other.to_string();
+    let (base, requests) = capture_series(
+        200,
+        vec![
+            body.clone(),  // initial connection
+            body.clone(),  // the automatic login is covered
+            other.clone(), // another team becomes active
+            body.clone(),  // duplicate connection
+            body.clone(),  // renewal
+            other.clone(), // changed login
+            other.clone(), // failed relink
+            other,         // valid new account
+            body.clone(),  // moved file
+            body.clone(),  // restored profile
+            body,          // reconnect after removal
+        ],
+        || {},
+    );
+    write_credentials(&path, "linked-one", Some(&base));
+    write_credentials(&automatic_path, "automatic-two", Some(&base));
+    let auto = provider(
+        DevinAuthStore::with_paths(vec![automatic_path], vec![]),
+        Duration::from_secs(2),
+    );
+    let mut fallback = crate::providers::opencode::definition();
+    fallback.fallback_enabled = true;
+    let mut runtimes = ProviderRegistry::from_definitions(vec![fallback])
+        .unwrap()
+        .snapshot()
+        .runtimes();
+    runtimes.push(Arc::new(auto));
+    let registry = Arc::new(ProviderRegistry::new(runtimes).unwrap());
+    let (settings, _) = SettingsService::new_deferred(db.clone(), registry.clone()).unwrap();
+    let settings = Arc::new(settings);
+    settings
+        .reconcile_provider_credential_state("devin", true, true)
+        .unwrap();
+    let service = Arc::new(ProviderService::new_with_settings(
+        registry.clone(),
+        db.clone(),
+        settings.clone(),
+    ));
+    let (linked, initial) = Profile::connect(&db, &path, None).unwrap();
+    let linked = Arc::new(linked);
+    let id = &linked.id;
+    let identity = &linked.identity;
+    assert_eq!(initial.account_label.as_deref(), Some("user@example.test"));
+    service
+        .change_profile(
+            id,
+            identity,
+            Some((linked.clone(), ProfileSource::File(&linked.path), initial)),
+        )
+        .unwrap();
+    assert!(settings.enabled_provider_ids().contains(id));
+    let records = format!("{:?}", db.load_provider_account_records("devin").unwrap());
+    assert!(!records.contains("linked-one") && !records.contains("user@example.test"));
+    let refresh = || tauri::async_runtime::block_on(service.refresh("devin", true));
+    assert!(refresh().covered);
+    assert!(service.state().providers["devin"].snapshot.is_none());
+    assert!(service.state().providers[id].snapshot.is_some());
+    assert!(!refresh().covered);
+    assert!(service.state().providers["devin"].snapshot.is_some());
+    assert!(service.state().providers[id].snapshot.is_some());
+    assert!(Profile::connect(&db, &path, None)
+        .err()
+        .unwrap()
+        .contains("already connected"));
+    let restored = Profile::saved(&db).unwrap().pop().unwrap();
+    assert_eq!(restored.account_identity(), Some(identity.as_str()));
+    write_credentials(&path, "renewed-three", Some(&base));
+    assert_eq!(restored.refresh().unwrap().provider_id, *id);
+    let changed = restored.refresh().unwrap_err();
+    assert!(changed.discards_snapshot());
+    assert_eq!(changed.kind(), ProviderErrorKind::Authentication);
+    let expected = Some((id.as_str(), identity.as_str()));
+    assert!(Profile::connect(&db, &path, expected).is_err());
+    let (different, _) = Profile::connect(&db, &path, None).unwrap();
+    assert_ne!(different.id, *id);
+    fs::rename(&path, &moved).unwrap();
+    assert!(restored.refresh().unwrap_err().discards_snapshot());
+    let (replacement, reading) = Profile::connect(&db, &moved, expected).unwrap();
+    let replacement = Arc::new(replacement);
+    service
+        .change_profile(
+            id,
+            identity,
+            Some((
+                replacement.clone(),
+                ProfileSource::File(&replacement.path),
+                reading,
+            )),
+        )
+        .unwrap();
+    let restored = Profile::saved(&db).unwrap().pop().unwrap();
+    assert_eq!(restored.refresh().unwrap().provider_id, *id);
+    let before = fs::read(&moved).unwrap();
+    service.change_profile(id, identity, None).unwrap();
+    assert!(Profile::saved(&db).unwrap().is_empty());
+    assert_eq!(before, fs::read(&moved).unwrap());
+    assert_eq!(Profile::connect(&db, &moved, None).unwrap().0.id, *id);
+    let requests = requests.try_iter().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 11);
+    assert!(requests[1..3].iter().all(|r| r.contains("automatic-two")));
+    assert!(requests[4..].iter().all(|r| r.contains("renewed-three")));
+}
+
 fn capture_once(status: u16, body: &str, delay: Duration) -> (String, Receiver<String>) {
+    capture_series(status, vec![body.to_owned()], move || thread::sleep(delay))
+}
+
+fn capture_series(
+    status: u16,
+    bodies: Vec<String>,
+    before_reply: impl Fn() + Send + 'static,
+) -> (String, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let body = body.to_owned();
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let mut request = Vec::new();
-        loop {
-            let mut chunk = [0_u8; 4096];
-            let read = stream.read(&mut chunk).unwrap_or_default();
-            if read == 0 {
-                break;
+        for body in bodies {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 4096];
+                let read = stream.read(&mut chunk).unwrap_or_default();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                if request_is_complete(&request) {
+                    break;
+                }
             }
-            request.extend_from_slice(&chunk[..read]);
-            if request_is_complete(&request) {
-                break;
-            }
+            let _ = sender.send(String::from_utf8_lossy(&request).into_owned());
+            before_reply();
+            let reason = match status {
+                200 => "OK",
+                401 => "Unauthorized",
+                403 => "Forbidden",
+                429 => "Too Many Requests",
+                _ => "Test Response",
+            };
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
         }
-        let _ = sender.send(String::from_utf8_lossy(&request).into_owned());
-        thread::sleep(delay);
-        let reason = match status {
-            200 => "OK",
-            401 => "Unauthorized",
-            403 => "Forbidden",
-            429 => "Too Many Requests",
-            _ => "Test Response",
-        };
-        let response = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = stream.write_all(response.as_bytes());
     });
     (format!("http://{address}"), receiver)
 }

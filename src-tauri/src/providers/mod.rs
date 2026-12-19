@@ -63,8 +63,10 @@ pub fn provider_family(provider_id: &str) -> &str {
 
 pub fn is_account_provider_id(provider_id: &str) -> bool {
     provider_id.split_once('@').is_some_and(|(family, suffix)| {
-        (matches!(family, "claude" | "codex" | "copilot" | "opencode")
-            || key_profiles::resolver(family).is_some())
+        (matches!(
+            family,
+            "claude" | "codex" | "copilot" | "devin" | "opencode"
+        ) || key_profiles::resolver(family).is_some())
             && suffix.len() == 8
             && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     })

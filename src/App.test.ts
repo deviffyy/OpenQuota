@@ -901,6 +901,70 @@ describe('OpenQuota dashboard', () => {
     },
   );
 
+  it('links a Devin file, preserves the account after a failed relink and only removes its link', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const initial = structuredClone(providerCatalog);
+    const base = { ...initial.providers[0], id: 'devin', displayName: 'Devin', metrics: [] };
+    initial.providers.push(base);
+    initial.credentialFileFamilies = ['devin'];
+    const id = 'devin@1234abcd';
+    const saved = structuredClone(settingsState);
+    saved.settings.providers.push({
+      id,
+      enabled: true,
+      detected: true,
+      expanded: false,
+      metrics: [],
+    });
+    saved.renamableProviderIds.push(id);
+    const linked = structuredClone(initial);
+    linked.providers.push({ ...base, id, displayName: 'Devin Account' });
+    linked.profileProviderIds = [id];
+    let cancelled = true;
+    mockInvoke((command, args) => {
+      if (command === 'link_devin_profile') {
+        if (args?.providerId) return Promise.reject('Choose the same account and team.');
+        if (cancelled) return Promise.resolve(null);
+        return Promise.resolve({
+          settings: saved,
+          catalog: linked,
+          usage: { providers: { [id]: { accountLabel: 'member@example.invalid' } } },
+        });
+      }
+      if (command === 'remove_linked_account')
+        return Promise.resolve({ settings: settingsState, catalog: initial, usage: liveState });
+      return fallback(command, args);
+    }, initial);
+    render(App);
+    const click = async (name: string) =>
+      fireEvent.click(await screen.findByRole('button', { name }));
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await click('Accounts');
+    await click('Add account');
+    await click('Devin');
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    await click('Choose credentials file…');
+    expect(mocks.invoke).toHaveBeenCalledWith('link_devin_profile', { providerId: null });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    cancelled = false;
+    await click('Choose credentials file…');
+    expect(await screen.findByText('CLI credentials file')).toBeVisible();
+    await click('Relink file…');
+    expect(mocks.invoke).toHaveBeenCalledWith('link_devin_profile', { providerId: id });
+    expect(await screen.findByRole('alert')).toHaveTextContent('same account and team');
+    expect(screen.getByRole('heading', { name: 'Devin · member@example.invalid' })).toBeVisible();
+    await click('Remove account…');
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+      'credentials file and CLI login will stay in place',
+    );
+    await click('Remove');
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith('remove_linked_account', { providerId: id }),
+    );
+    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeVisible();
+    expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
+  });
+
   it('connects and removes a named Copilot login without a key or a Codex sign-in', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const initial = structuredClone(providerCatalog);
@@ -927,7 +991,7 @@ describe('OpenQuota dashboard', () => {
           catalog: linked,
           usage: { providers: { [id]: { accountLabel: 'tester' } } },
         });
-      if (command === 'remove_copilot_account')
+      if (command === 'remove_linked_account')
         return Promise.resolve({
           settings: settingsState,
           catalog: initial,
@@ -949,7 +1013,7 @@ describe('OpenQuota dashboard', () => {
     expect(screen.getByText(/GitHub CLI and your editor/)).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith('remove_copilot_account', { providerId: id }),
+      expect(mocks.invoke).toHaveBeenCalledWith('remove_linked_account', { providerId: id }),
     );
     expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
   });

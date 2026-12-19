@@ -123,6 +123,11 @@ impl ProviderRegistry {
         Ok(Self(RwLock::new(Arc::new(RegistrySnapshot {
             runtimes,
             catalog: ProviderCatalog {
+                credential_file_families: definitions
+                    .iter()
+                    .filter(|d| d.id == "devin")
+                    .map(|d| d.id.clone())
+                    .collect(),
                 github_cli_families: definitions
                     .iter()
                     .filter(|d| d.id == "copilot")
@@ -218,16 +223,24 @@ impl RegistrySnapshot {
             .and_then(|index| self.catalog.providers.get(*index))
     }
 
-    pub(crate) fn uses_github_cli(&self, family: &str) -> bool {
+    pub(crate) fn identifies_login_remotely(&self, family: &str) -> bool {
         self.catalog
             .github_cli_families
             .iter()
+            .chain(&self.catalog.credential_file_families)
             .any(|id| id == family)
     }
 
+    pub(crate) fn has_profiles(&self, family: &str) -> bool {
+        self.catalog
+            .profile_provider_ids
+            .iter()
+            .any(|id| super::provider_family(id) == family)
+    }
+
     pub fn cache_identity(&self, id: &str) -> CacheIdentity<'_> {
-        if self.uses_github_cli(id) && super::copilot::accounts::has_profiles(self) {
-            // Only GitHub can identify the current editor or CLI session.
+        if self.identifies_login_remotely(id) && self.has_profiles(id) {
+            // The current automatic login cannot be confirmed before the first response.
             return CacheIdentity::Unavailable;
         }
         self.runtimes

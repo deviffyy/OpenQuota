@@ -341,7 +341,7 @@ impl UsageProvider for CopilotProvider {
         &self,
         catalog: &RegistrySnapshot,
     ) -> Result<ProviderRefresh, ProviderError> {
-        self.automatic(accounts::has_profiles(catalog).then_some(catalog))
+        self.automatic(catalog.has_profiles("copilot").then_some(catalog))
     }
 }
 

@@ -200,7 +200,7 @@
           <span>Disabled</span>
         {:else if onRelink}
           <button class="reconnect" type="button" onclick={onRelink} disabled={pending}
-            >Relink folder…</button
+            >{catalog.usesCredentialFile(provider.id) ? 'Relink file…' : 'Relink folder…'}</button
           >
         {:else if onReconnect}
           <button class="reconnect" type="button" onclick={cancelSignIn ?? onReconnect}
@@ -232,8 +232,12 @@
       </div>
       {#if onRelink && (!accountView || provider.enabled)}
         <p class="local-help">
-          To renew access, sign in again in Claude Code. Relink a folder only for the same account
-          and organization.
+          {#if catalog.usesCredentialFile(provider.id)}
+            Choose a credentials file for the same account and team.
+          {:else}
+            To renew access, sign in again in Claude Code. Relink a folder only for the same account
+            and organization.
+          {/if}
         </p>
       {/if}
       {#if editingKey && onReplaceKey && !cancelSignIn && (!accountView || provider.enabled)}

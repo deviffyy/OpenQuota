@@ -208,6 +208,7 @@ export interface ProviderCatalog {
   combinableFamilies?: string[];
   activityFamilies?: string[];
   githubCliFamilies?: string[];
+  credentialFileFamilies?: string[];
   accountAliases?: Record<string, string>;
   apiKeyProviderIds?: string[];
   profileProviderIds?: string[];

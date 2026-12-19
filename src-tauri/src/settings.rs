@@ -43,6 +43,7 @@ pub struct CredentialDetectionOutcome {
 #[derive(Clone, Copy)]
 pub(crate) enum ProfileSource<'a> {
     GitHub(&'a str),
+    File(&'a str),
     Folder(&'a str),
     Browser(&'a str),
     SavedKey(Option<&'a str>),
@@ -240,6 +241,9 @@ impl SettingsService {
         let mut retained = persisted_account_provider_ids(&self.storage)?;
         if let Some(source) = source {
             match source {
+                ProfileSource::File(path) => {
+                    payload["profileFile"] = Value::String(path.to_owned())
+                }
                 ProfileSource::GitHub(login) => {
                     payload["githubLogin"] = Value::String(login.to_owned())
                 }
@@ -275,6 +279,7 @@ impl SettingsService {
             if let Some(data) = payload.as_object_mut() {
                 data.remove("profileHome");
                 data.remove("githubLogin");
+                data.remove("profileFile");
                 data.remove("codexLogin");
                 data.remove("savedKey");
                 data.remove("console");
