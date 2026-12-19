@@ -14,9 +14,11 @@ export interface AccountReading {
   demandMetrics: MetricLayout[];
 }
 
-type Limit = { kind: 'quota'; data: QuotaWindow } | { kind: 'value'; data: ValueMetric };
-
-type Row = Limit & { key: string; count: number; always: boolean };
+type Member<T> = { providerId: string; data: T };
+type Group = { always: boolean } & (
+  | { kind: 'quota'; members: Member<QuotaWindow>[] }
+  | { kind: 'value'; members: Member<ValueMetric>[] }
+);
 
 export function combinedPlan(accounts: AccountReading[]) {
   const plans = new Set(accounts.map((a) => a.snapshot.plan).filter(Boolean));
@@ -89,10 +91,7 @@ export function combinedLimits(
   accounts: AccountReading[],
   catalog: ProviderCatalogIndex,
   now: number,
-): Row[] {
-  type Group = { always: boolean } & (
-    { kind: 'quota'; items: QuotaWindow[] } | { kind: 'value'; items: ValueMetric[] }
-  );
+) {
   const groups = new Map<string, Group>();
   for (const { snapshot, alwaysMetrics, demandMetrics } of accounts) {
     for (const layout of [...alwaysMetrics, ...demandMetrics]) {
@@ -106,26 +105,28 @@ export function combinedLimits(
         // Never pool different periods, currencies or count units.
         const key = JSON.stringify([quota.id, quota.format, quota.unit, quota.periodSeconds]);
         const group = groups.get(key);
+        const member = { providerId: snapshot.providerId, data: quota };
         if (group?.kind === 'quota') {
           group.always ||= always;
-          group.items.push(quota);
-        } else groups.set(key, { kind: 'quota', always, items: [quota] });
+          group.members.push(member);
+        } else groups.set(key, { kind: 'quota', always, members: [member] });
       } else if (source.kind !== 'quota') {
         const metric = snapshot.valueMetrics.find((m) => m.id === source.sourceId);
         if (!metric?.values.length) continue;
         const key = 'value:' + metric.id;
         const group = groups.get(key);
+        const member = { providerId: snapshot.providerId, data: metric };
         if (group?.kind === 'value') {
           group.always ||= always;
-          group.items.push(metric);
-        } else groups.set(key, { kind: 'value', always, items: [metric] });
+          group.members.push(member);
+        } else groups.set(key, { kind: 'value', always, members: [member] });
       }
     }
   }
   return [...groups].map(([key, group]) => {
-    const common = { key, always: group.always, count: group.items.length };
+    const common = { key, count: group.members.length };
     return group.kind === 'quota'
-      ? { ...common, kind: 'quota', data: combineQuotas(group.items) }
-      : { ...common, kind: 'value', data: combineValues(group.items) };
+      ? { ...common, ...group, data: combineQuotas(group.members.map((m) => m.data)) }
+      : { ...common, ...group, data: combineValues(group.members.map((m) => m.data)) };
   });
 }

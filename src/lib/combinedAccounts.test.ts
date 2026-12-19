@@ -26,7 +26,12 @@ describe('combined account limits', () => {
     expect(limits(first, second)).toMatchObject([
       { count: 2, data: { usedPercent: 60, resetsAt: '2026-08-10T10:00:00Z', estimated: true } },
     ]);
-    expect(limits(second, first)).toEqual(limits(first, second));
+    const reversed = limits(second, first)[0];
+    expect(reversed.data).toEqual(limits(first, second)[0].data);
+    expect(reversed.members.map((m) => m.data)).toEqual([
+      second.snapshot.quotas[0],
+      first.snapshot.quotas[0],
+    ]);
     expect(first.snapshot.quotas[0].usedPercent).toBe(130);
   });
 

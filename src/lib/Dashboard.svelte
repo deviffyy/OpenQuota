@@ -519,6 +519,8 @@
         <CombinedLimits
           {label}
           {accounts}
+          accountName={(providerId) =>
+            catalog.accountTitle(providerId, viewState, settings.providerNames, true).name}
           {settings}
           {catalog}
           {now}

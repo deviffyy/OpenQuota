@@ -277,10 +277,26 @@ describe('OpenQuota dashboard', () => {
     expect(summary.getByText('Weekly · 1/2')).toBeVisible();
     expect(summary.queryByText('Limit reached')).not.toBeInTheDocument();
     expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
+    const expandLimit = async (name: string) => {
+      await fireEvent.click(summary.getByRole('button', { name }));
+      return within(summary.getByRole('group', { name }));
+    };
+    const session = await expandLimit('Session by account');
+    expect(session.getAllByRole('progressbar')).toHaveLength(2);
+    expect(session.getByText('work@example.invalid')).toBeVisible();
+    const weekly = await expandLimit('Weekly · 1/2 by account');
+    expect(weekly.getAllByRole('progressbar')).toHaveLength(1);
+    expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
     await fireEvent.click(summary.getByRole('button', { name: 'More Codex limits' }));
     expect(summary.getByText('4 available')).toBeVisible();
+    const resets = await expandLimit('Rate Limit Resets by account');
+    expect(resets.getAllByText('2 available')).toHaveLength(2);
+    expect(resets.getByText('work@example.invalid')).toBeVisible();
     expect(summary.queryByRole('button', { name: /reset.*credit|claim/i })).not.toBeInTheDocument();
     await fireEvent.click(summary.getByRole('button', { name: 'Show Codex accounts' }));
+    expect(
+      summary.queryByRole('group', { name: 'Rate Limit Resets by account' }),
+    ).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'work@example.invalid' })).toBeVisible();
     await fireEvent.click(summary.getByRole('button', { name: 'Hide Codex accounts' }));
     expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();

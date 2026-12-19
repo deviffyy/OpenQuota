@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import {
     formatLimit,
@@ -12,6 +13,7 @@
 
   interface Props {
     quota: QuotaWindow;
+    heading?: Snippet;
     now: number;
     usageDisplay: 'used' | 'left';
     resetDisplay: 'countdown' | 'exact';
@@ -25,6 +27,7 @@
 
   let {
     quota,
+    heading,
     now,
     usageDisplay,
     resetDisplay,
@@ -149,7 +152,7 @@
 <section class="metric" aria-label={`${quota.label} quota`}>
   <div class="metric__heading">
     <h2>
-      {quota.label}
+      {#if heading}{@render heading()}{:else}{quota.label}{/if}
       {#if quota.estimated}
         <span
           class="metric-estimate"

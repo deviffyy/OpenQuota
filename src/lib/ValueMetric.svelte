@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, type Snippet } from 'svelte';
   import { formatMetricValue } from './metricFormat';
   import { formatReset } from './pacing';
   import Icon from './Icon.svelte';
@@ -8,6 +8,7 @@
 
   interface Props {
     label: string;
+    heading?: Snippet;
     resetTarget?: ResetTarget;
     metric: ValueMetric | null;
     now: number;
@@ -15,7 +16,7 @@
     timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
   }
 
-  let { label, metric, now, resetDisplay, timeFormat, resetTarget }: Props = $props();
+  let { label, heading, metric, now, resetDisplay, timeFormat, resetTarget }: Props = $props();
   let detailOpen = $state(false);
   let detailTop = $state(8);
   let showTimer: ReturnType<typeof setTimeout> | undefined;
@@ -119,7 +120,9 @@
 </script>
 
 <div class="value-row">
-  <span>{label}</span>
+  <span
+    >{#if heading}{@render heading()}{:else}{label}{/if}</span
+  >
   {#if showsResetDetail}
     <button
       bind:this={detailTrigger}
