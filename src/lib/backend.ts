@@ -57,6 +57,14 @@ export function addCodexProfile() {
   return invoke<BootstrapState | null>('add_codex_profile');
 }
 
+export function saveCopilotOrganization(token: string, organization?: string, providerId?: string) {
+  return invoke<BootstrapState>('save_copilot_organization', {
+    token,
+    organization: organization ?? null,
+    providerId: providerId ?? null,
+  });
+}
+
 export function addCopilotAccount(login: string) {
   return invoke<BootstrapState>('add_copilot_account', { login });
 }

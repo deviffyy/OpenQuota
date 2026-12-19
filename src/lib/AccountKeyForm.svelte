@@ -4,6 +4,7 @@
     replace = false,
     provider,
     allowName = false,
+    organization = false,
     onEdit,
     onSave,
   }: {
@@ -11,6 +12,7 @@
     replace?: boolean;
     provider?: string;
     allowName?: boolean;
+    organization?: boolean;
     onEdit?: () => void;
     onSave: (key: string, name?: string) => void;
   } = $props();
@@ -31,7 +33,20 @@
     onSave(key, name || undefined);
   }}
 >
-  {#if allowName && !replace}
+  {#if organization && !replace}
+    <input
+      name="name"
+      type="text"
+      autocomplete="off"
+      autocapitalize="none"
+      spellcheck="false"
+      required
+      maxlength="39"
+      aria-label="GitHub organization"
+      placeholder="GitHub organization"
+      disabled={pending}
+    />
+  {:else if allowName && !replace}
     <input
       name="name"
       type="text"
@@ -48,27 +63,33 @@
     autocomplete="off"
     required
     maxlength="4096"
-    aria-label={`${provider ?? 'OpenCode Go'} API key`}
-    placeholder={provider
-      ? replace
-        ? 'New API key'
-        : 'API key'
-      : replace
-        ? 'New Go API key'
-        : 'Go API key'}
+    aria-label={organization ? 'GitHub token' : `${provider ?? 'OpenCode Go'} API key`}
+    placeholder={organization
+      ? 'GitHub token'
+      : provider
+        ? replace
+          ? 'New API key'
+          : 'API key'
+        : replace
+          ? 'New Go API key'
+          : 'Go API key'}
     disabled={pending}
   />
   <button type="submit" disabled={pending}
     >{pending ? 'Checking…' : replace ? 'Replace' : 'Connect'}</button
   >
   <small
-    >{provider
+    >{organization
       ? replace
-        ? 'The current key stays active until the new one is verified.'
-        : 'Saved in your system keyring. Keys on the same plan may share a balance.'
-      : replace
-        ? 'Use a new key for this workspace. Your current key stays active until the new one is verified.'
-        : 'Use one key per workspace. Saved in your system keyring.'}</small
+        ? 'The current token stays active until the new one is verified.'
+        : 'Use a fine-grained token with Administration read access for this organization. Saved in your system keyring.'
+      : provider
+        ? replace
+          ? 'The current key stays active until the new one is verified.'
+          : 'Saved in your system keyring. Keys on the same plan may share a balance.'
+        : replace
+          ? 'Use a new key for this workspace. Your current key stays active until the new one is verified.'
+          : 'Use one key per workspace. Saved in your system keyring.'}</small
   >
 </form>
 

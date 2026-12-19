@@ -63,6 +63,7 @@
   }: Props = $props();
   const metricDefinition = (id: string) => catalog.metric(id);
   const defaultName = $derived(suggestedName ?? catalog.displayName(providerId));
+  const organization = $derived(catalog.isOrganizationProfile(providerId));
   const keyProvider = $derived(
     catalog.isApiKeyProfile(providerId)
       ? catalog.displayName(catalog.groupId(providerId))
@@ -221,7 +222,13 @@
             aria-expanded={editingKey}
             onclick={() => (editingKey = !editingKey)}
           >
-            {editingKey ? 'Cancel' : keyProvider ? 'Replace API key…' : 'Replace Go key…'}
+            {editingKey
+              ? 'Cancel'
+              : organization
+                ? 'Replace token…'
+                : keyProvider
+                  ? 'Replace API key…'
+                  : 'Replace Go key…'}
           </button>
         {:else}
           <span>Connected profile</span>
@@ -245,12 +252,16 @@
       {#if editingKey && onReplaceKey && !cancelSignIn && (!accountView || provider.enabled)}
         <AccountKeyForm
           provider={keyProvider}
+          {organization}
           {pending}
           replace
           onSave={async (key) => {
             if (await onReplaceKey?.(key)) {
               editingKey = false;
-              showMessage(keyProvider ? 'API key updated' : 'Go key updated', 'success');
+              showMessage(
+                organization ? 'Token updated' : keyProvider ? 'API key updated' : 'Go key updated',
+                'success',
+              );
             }
           }}
         />

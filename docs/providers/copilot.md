@@ -33,11 +33,27 @@ OpenQuota keeps your active CLI and editor logins in place.
 
 OpenQuota stores the username and GitHub user ID locally. It asks GitHub CLI for that
 user's credentials at refresh time and verifies the account with GitHub. When the editor
-or default CLI login matches a connected account, its quota appears once. Two users in
-the same organization may see the same organization totals.
+or default CLI login matches a connected account, its quota appears once. If multiple
+personal accounts report the same organization's totals, one enabled card shows them.
 
 Removing a connection leaves GitHub CLI signed in. If your username changes, remove the
 connection and add the new username after signing in to GitHub CLI.
+
+## Organization billing
+
+In **Options → Accounts → + → Copilot → Organization billing**, enter the organization
+name from its GitHub.com URL and a fine-grained token for that organization. GitHub
+requires [organization billing access and Administration read permission](https://docs.github.com/en/rest/billing/usage#get-billing-ai-credit-usage-report-for-an-organization).
+Use the minimum permissions required. OpenQuota keeps the token in your system keyring.
+
+The organization card shows Copilot credits used and net spend for the current UTC month.
+The report has no total allowance, so this card has no percentage. Personal cards keep
+their own quotas and stop showing that organization's billing while it is connected.
+
+Use **Replace token…** to renew access for the same organization. OpenQuota verifies the
+[organization ID](https://docs.github.com/en/rest/orgs/orgs#get-an-organization) and reads
+the report before saving a replacement. Removing the card deletes the stored token from
+this device. You can revoke the token separately on GitHub.
 
 ## Troubleshooting
 

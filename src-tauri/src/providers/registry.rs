@@ -250,6 +250,16 @@ impl RegistrySnapshot {
             .any(|id| id == family)
     }
 
+    pub(crate) fn has_login_profiles(&self, family: &str) -> bool {
+        self.catalog
+            .profile_provider_ids
+            .iter()
+            .chain(&self.catalog.local_profile_ids)
+            .any(|id| {
+                super::provider_family(id) == family && !self.catalog.key_profile_ids.contains(id)
+            })
+    }
+
     pub(crate) fn has_profiles(&self, family: &str) -> bool {
         self.catalog
             .profile_provider_ids
@@ -259,7 +269,7 @@ impl RegistrySnapshot {
     }
 
     pub fn cache_identity(&self, id: &str) -> CacheIdentity<'_> {
-        if self.identifies_login_remotely(id) && self.has_profiles(id) {
+        if self.identifies_login_remotely(id) && self.has_login_profiles(id) {
             // The current automatic login cannot be confirmed before the first response.
             return CacheIdentity::Unavailable;
         }

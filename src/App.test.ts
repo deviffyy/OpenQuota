@@ -39,6 +39,7 @@ vi.mock('@tauri-apps/api/window', () => ({
 }));
 
 type InvokeArgs = {
+  token?: string;
   settings?: SettingsViewState['settings'];
   key?: string;
   providerId?: string;
@@ -1044,6 +1045,86 @@ describe('OpenQuota dashboard', () => {
       expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
     },
   );
+
+  it('keeps Copilot organization tokens separate from personal logins and workspace keys', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const initial = structuredClone(providerCatalog);
+    const base = { ...initial.providers[0], id: 'copilot', displayName: 'Copilot', metrics: [] };
+    initial.providers.push(base);
+    initial.githubCliFamilies = ['copilot'];
+    const id = 'copilot@1234abcd';
+    const saved = structuredClone(settingsState);
+    saved.settings.providers.push({
+      id,
+      enabled: true,
+      detected: true,
+      expanded: false,
+      metrics: [],
+    });
+    saved.renamableProviderIds.push(id);
+    const linked = structuredClone(initial);
+    linked.providers.push({ ...base, id, displayName: 'Copilot Organization' });
+    linked.profileProviderIds = linked.keyProfileIds = [id];
+    mockInvoke((command, args) => {
+      if (command === 'save_copilot_organization' && args?.token === 'rejected')
+        return Promise.reject('Check the token.');
+      if (command === 'save_copilot_organization')
+        return Promise.resolve({
+          settings: saved,
+          catalog: linked,
+          usage: { providers: { [id]: { accountLabel: 'example' } } },
+        });
+      if (command === 'remove_key_profile')
+        return Promise.resolve({
+          settings: settingsState,
+          catalog: initial,
+          usage: liveState,
+        });
+      return fallback(command, args);
+    }, initial);
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Copilot' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Organization billing' }));
+    expect(screen.queryByLabelText('GitHub username')).not.toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText('GitHub organization'), {
+      target: { value: ' example ' },
+    });
+    const token = screen.getByLabelText('GitHub token');
+    expect(token).toHaveAttribute('type', 'password');
+    await fireEvent.input(token, { target: { value: ' first ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('save_copilot_organization', {
+      organization: 'example',
+      token: 'first',
+      providerId: null,
+    });
+    expect(await screen.findByText('Organization token')).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace token…' }));
+    expect(screen.queryByText(/OpenCode/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('GitHub organization')).not.toBeInTheDocument();
+    const replacement = screen.getByLabelText('GitHub token');
+    await fireEvent.input(replacement, { target: { value: 'rejected' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check the token.');
+    expect(replacement).toHaveValue('');
+    await fireEvent.input(replacement, { target: { value: 'second' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('save_copilot_organization', {
+      organization: null,
+      token: 'second',
+      providerId: id,
+    });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Remove account…' }));
+    expect(screen.getByText(/organization’s saved token/)).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith('remove_key_profile', { providerId: id }),
+    );
+    expect(mocks.invoke).not.toHaveBeenCalledWith('remove_linked_account', expect.anything());
+  });
 
   it('connects and removes a named Copilot login without a key or a Codex sign-in', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;

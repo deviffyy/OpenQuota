@@ -43,6 +43,7 @@ pub struct CredentialDetectionOutcome {
 #[derive(Clone, Copy)]
 pub(crate) enum ProfileSource<'a> {
     GitHub(&'a str),
+    GitHubOrganization(&'a str),
     File(&'a str),
     Folder(&'a str),
     Browser(&'a str),
@@ -245,6 +246,9 @@ impl SettingsService {
                 ProfileSource::File(path) => {
                     payload["profileFile"] = Value::String(path.to_owned())
                 }
+                ProfileSource::GitHubOrganization(login) => {
+                    payload["githubOrganization"] = Value::String(login.to_owned())
+                }
                 ProfileSource::GitHub(login) => {
                     payload["githubLogin"] = Value::String(login.to_owned())
                 }
@@ -281,6 +285,7 @@ impl SettingsService {
             if let Some(data) = payload.as_object_mut() {
                 data.remove("profileHome");
                 data.remove("githubLogin");
+                data.remove("githubOrganization");
                 data.remove("profileFile");
                 data.remove("codexLogin");
                 data.remove("antigravityLogin");

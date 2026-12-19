@@ -8,7 +8,9 @@ use crate::{
         antigravity::{accounts::Profile as AntigravityProfile, session as antigravity_session},
         api_key::ApiKeyStore,
         codex::{browser, profiles::CodexProfiles},
-        copilot::{accounts::Profile as CopilotProfile, CopilotProvider},
+        copilot::{
+            accounts::Profile as CopilotProfile, organization::Organization, CopilotProvider,
+        },
         devin::accounts::Profile as DevinProfile,
         is_account_provider_id,
         key_profiles::KeyProfile,
@@ -22,6 +24,68 @@ use crate::{
 };
 
 #[tauri::command]
+pub async fn save_copilot_organization(
+    app: AppHandle,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    organization: Option<String>,
+    token: String,
+    provider_id: Option<String>,
+) -> Result<BootstrapState, String> {
+    let token = zeroize::Zeroizing::new(token);
+    let registry = settings.registry();
+    let previous = provider_id
+        .as_deref()
+        .map(|id| {
+            registry
+                .runtime(id)
+                .filter(|p| provider_family(id) == "copilot" && p.is_key_profile())
+                .ok_or("Unknown organization.")
+        })
+        .transpose()?;
+    let login = match (&previous, organization) {
+        (None, Some(login)) => login,
+        (Some(p), None) => p.billing_organization().ok_or("Unknown organization.")?,
+        _ => return Err("Check the organization.".into()),
+    };
+    let db = app.state::<Arc<Storage>>().inner().clone();
+    let (org, reading, token) = tauri::async_runtime::spawn_blocking(move || {
+        let (org, reading) =
+            Organization::connect(&db, &login, token.trim(), provider_id.as_deref())?;
+        Ok::<_, String>((Arc::new(org), reading, token))
+    })
+    .await
+    .map_err(|_| "Could not verify the GitHub token.")??;
+    {
+        let _credential = settings.lock_credential_mutation().await;
+        let _guard = settings.lock_command_mutation().await;
+        match (&previous, registry.runtime(&org.id)) {
+            (None, None) if !registry.snapshot().has_profile("copilot", &org.identity) => {}
+            (Some(old), Some(current)) if Arc::ptr_eq(old, &current) => {}
+            _ => return Err("Organization changed. Try again.".into()),
+        }
+        let service = service.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            org.save_token(token.trim(), || {
+                service.change_profile(
+                    &org.id,
+                    &org.identity,
+                    Some((
+                        org.clone(),
+                        ProfileSource::GitHubOrganization(&org.login),
+                        reading,
+                    )),
+                )
+            })
+        })
+        .await
+        .map_err(|_| "Could not save the GitHub token.")??;
+    }
+    tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
+    Ok(get_bootstrap_state(app, service, settings))
+}
+
+#[tauri::command]
 pub async fn add_copilot_account(
     app: AppHandle,
     storage: State<'_, Arc<Storage>>,
@@ -30,11 +94,13 @@ pub async fn add_copilot_account(
     login: String,
 ) -> Result<BootstrapState, String> {
     let db = storage.inner().clone();
+    let catalog = settings.registry().snapshot();
     let (profile, reading) = tauri::async_runtime::spawn_blocking(move || {
         CopilotProfile::connect(
             &db,
             &login,
             CopilotProvider::new().map_err(|e| e.to_string())?,
+            Some(&catalog),
         )
     })
     .await
@@ -217,6 +283,9 @@ pub async fn remove_linked_account(
     }
     {
         let _guard = settings.lock_command_mutation().await;
+        if settings.catalog().key_profile_ids.contains(&provider_id) {
+            return Err("Unknown linked account.".into());
+        }
         let identity = settings
             .active_account_identity(&provider_id)
             .ok_or("Unknown account.")?;
@@ -507,7 +576,10 @@ pub async fn remove_key_profile(
         .await
         .map_err(|_| "Could not remove the account.")??;
     }
-    refresh_covered_default(&service, &settings, &family).await;
+    // A billing token never covers a personal GitHub login.
+    if family != "copilot" {
+        refresh_covered_default(&service, &settings, &family).await;
+    }
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(get_bootstrap_state(app, service, settings))
 }

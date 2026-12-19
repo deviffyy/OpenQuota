@@ -529,6 +529,7 @@ pub fn run() {
             commands::bootstrap::get_bootstrap_state,
             commands::accounts::add_codex_profile,
             commands::accounts::add_copilot_account,
+            commands::accounts::save_copilot_organization,
             commands::accounts::link_devin_profile,
             commands::accounts::remove_linked_account,
             commands::accounts::link_local_profile,

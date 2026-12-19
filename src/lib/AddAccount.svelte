@@ -9,6 +9,7 @@
     | 'workspace'
     | 'apiKey'
     | 'console'
+    | 'organization'
     | 'github';
 </script>
 
@@ -39,6 +40,7 @@
     onCancel: () => void;
   } = $props();
 
+  let organization = $state(false);
   const choices = $derived([
     { id: 'codex', name: 'Codex', hint: 'ChatGPT, device code or folder' },
     { id: 'claude', name: 'Claude Code', hint: 'Local status line' },
@@ -56,7 +58,7 @@
     ...catalog.githubCliFamilies.map((id) => ({
       id,
       name: catalog.displayName(id),
-      hint: 'GitHub CLI',
+      hint: 'GitHub CLI or organization billing',
     })),
     ...catalog.credentialFileFamilies.map((id) => ({
       id,
@@ -82,7 +84,10 @@
           disabled={pending}
           aria-label={choice.name}
           aria-describedby={`method-${choice.id}`}
-          onclick={() => onSelect(choice.id)}
+          onclick={() => {
+            organization = false;
+            onSelect(choice.id);
+          }}
         >
           <ProviderIcon providerId={choice.id} size={19} />
           <span><b>{choice.name}</b><small id={`method-${choice.id}`}>{choice.hint}</small></span>
@@ -158,30 +163,49 @@
         >{pending ? 'Checking…' : 'Choose credentials file…'}</button
       >
     {:else if catalog.usesGitHubCli(selected.id)}
-      <p>Enter a username already signed in with GitHub CLI. Your active login stays the same.</p>
-      <form
-        oninput={onEdit}
-        onsubmit={(event) => {
-          event.preventDefault();
-          const login = String(new FormData(event.currentTarget).get('login') ?? '').trim();
-          if (login && !pending) onConnect('github', login);
-        }}
-      >
-        <input
-          name="login"
-          placeholder="GitHub username"
-          aria-label="GitHub username"
-          autocomplete="off"
-          autocapitalize="none"
-          spellcheck="false"
-          maxlength="100"
-          required
-          disabled={pending}
+      {#if organization}
+        <p>See monthly Copilot credits and spend for your organization.</p>
+        <AccountKeyForm
+          {pending}
+          {onEdit}
+          organization
+          onSave={(token, login) => onConnect('organization', undefined, token, login)}
         />
-        <button class="action primary" type="submit" disabled={pending}
-          >{pending ? 'Checking…' : 'Connect'}</button
+      {:else}
+        <p>Enter a username already signed in with GitHub CLI. Your active login stays the same.</p>
+        <form
+          oninput={onEdit}
+          onsubmit={(event) => {
+            event.preventDefault();
+            const login = String(new FormData(event.currentTarget).get('login') ?? '').trim();
+            if (login && !pending) onConnect('github', login);
+          }}
         >
-      </form>
+          <input
+            name="login"
+            placeholder="GitHub username"
+            aria-label="GitHub username"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            maxlength="100"
+            required
+            disabled={pending}
+          />
+          <button class="action primary" type="submit" disabled={pending}
+            >{pending ? 'Checking…' : 'Connect'}</button
+          >
+        </form>
+      {/if}
+      <button
+        type="button"
+        class="action"
+        disabled={pending}
+        onclick={() => {
+          organization = !organization;
+          onEdit();
+        }}>{organization ? 'Use GitHub CLI' : 'Organization billing'}</button
+      >
     {:else if selected.id === 'opencode'}
       <p>Choose one workspace per connection.</p>
       <button

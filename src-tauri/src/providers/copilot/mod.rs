@@ -2,6 +2,7 @@ pub(crate) mod accounts;
 mod auth;
 mod client;
 mod mapper;
+pub(crate) mod organization;
 
 use std::{
     ops::ControlFlow,
@@ -108,6 +109,8 @@ pub(crate) fn definition() -> ProviderDefinition {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub(super) enum CopilotError {
+    #[error(transparent)]
+    RateLimited(#[from] super::rate_limit::RateLimited),
     #[error("Already tracked by a connected account.")]
     Covered(String),
     #[error("Sign in to GitHub Copilot in your editor, or run `gh auth login`, and try again.")]
@@ -140,7 +143,9 @@ impl From<CopilotError> for ProviderError {
                 ProviderErrorKind::Authentication
             }
             CopilotError::ConnectionFailed => ProviderErrorKind::Network,
-            CopilotError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            CopilotError::RequestFailed(429) | CopilotError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             CopilotError::RequestFailed(401 | 403) => ProviderErrorKind::Authentication,
             CopilotError::RequestFailed(status) if status >= 500 => ProviderErrorKind::Network,
             CopilotError::InvalidResponse | CopilotError::RequestFailed(_) => {
@@ -181,12 +186,13 @@ impl CopilotProvider {
         token: &str,
         id: &str,
         account: &str,
+        catalog: Option<&RegistrySnapshot>,
     ) -> Result<ProviderSnapshot, CopilotError> {
         let response = self.client.fetch_usage(token)?;
         require_usage_success(&response)?;
         let mut mapped = map_usage(&response.body)?;
         if mapped.is_org_managed_seat {
-            mapped.value_metrics = self.org_billing_metrics(token, account);
+            mapped.value_metrics = self.org_billing_metrics(token, account, catalog);
         }
         Ok(ProviderSnapshot {
             provider_id: id.into(),
@@ -235,9 +241,18 @@ impl CopilotProvider {
             .map(|(_, org)| org.clone())
     }
 
-    fn org_billing_metrics(&self, token: &str, account: &str) -> Vec<ValueMetric> {
+    fn org_billing_metrics(
+        &self,
+        token: &str,
+        account: &str,
+        catalog: Option<&RegistrySnapshot>,
+    ) -> Vec<ValueMetric> {
+        let connected = |org: &str| catalog.is_some_and(|c| organization::connected(c, org));
         let started = Instant::now();
         if let Some(org) = self.cached_org_for(account) {
+            if connected(&org) {
+                return Vec::new();
+            }
             let Some(timeout) = org_request_timeout(started) else {
                 return Vec::new();
             };
@@ -281,6 +296,9 @@ impl CopilotProvider {
         }
 
         for org in org_logins(&response.body) {
+            if connected(&org) {
+                continue;
+            }
             let Some(timeout) = org_request_timeout(started) else {
                 crate::app_warn!(
                     "provider:copilot",
@@ -333,6 +351,14 @@ impl UsageProvider for CopilotProvider {
         self.auth.has_local_credentials()
     }
 
+    fn billing_organization(&self) -> Option<String> {
+        self.cached_org
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|(_, org)| org.clone())
+    }
+
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
         self.automatic(None).map(|r| r.snapshot)
     }
@@ -373,6 +399,7 @@ fn require_usage_success(response: &CopilotResponse) -> Result<(), CopilotError>
 
 #[cfg(test)]
 mod tests {
+    mod organization;
     use std::{
         io::{Read, Write},
         net::{Shutdown, TcpListener, TcpStream},
@@ -675,7 +702,7 @@ mod tests {
             2,
         );
         provider.auth = CopilotAuthStore::for_test_login("Work");
-        let (profile, initial) = Profile::connect(&db, " @Work ", provider).unwrap();
+        let (profile, initial) = Profile::connect(&db, " @Work ", provider, None).unwrap();
         let profile = Arc::new(profile);
         assert_eq!(initial.account_label.as_deref(), Some("Work"));
         assert_eq!(initial.snapshot.provider_id, profile.id);
@@ -726,7 +753,7 @@ mod tests {
         assert_eq!(server.finish().lock().unwrap().as_slice(), ["/user"]);
         let (mut another, server) = routed_provider(None, vec![route("/user", 200, user)], 1);
         another.auth = CopilotAuthStore::for_test_login("work");
-        assert!(Profile::connect(&db, "work", another)
+        assert!(Profile::connect(&db, "work", another, None)
             .err()
             .unwrap()
             .contains("already connected"));
@@ -961,7 +988,7 @@ mod tests {
         );
         *provider.cached_org.lock().unwrap() = Some(("github:1".into(), "old".into()));
         let snapshot = provider
-            .read_usage("next-session", "copilot", "github:2")
+            .read_usage("next-session", "copilot", "github:2", None)
             .unwrap();
         let requests = server.finish();
         assert!(!requests

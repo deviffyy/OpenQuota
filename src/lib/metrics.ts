@@ -83,6 +83,10 @@ export class ProviderCatalogIndex {
     return this.githubCliFamilies.includes(this.groupId(id));
   }
 
+  isOrganizationProfile(id: string) {
+    return this.usesGitHubCli(id) && this.isKeyProfile(id);
+  }
+
   usesCredentialFile(id: string) {
     return this.credentialFileFamilies.includes(this.groupId(id));
   }
@@ -187,10 +191,12 @@ export class ProviderCatalogIndex {
   connectionLabel(id: string, state?: UsageViewState['providers'][string]) {
     const usesKey = this.isApiKeyProfile(id) || this.supportsApiKeyConfiguration(id);
     if (state?.errorKind === 'authentication') {
+      if (this.isOrganizationProfile(id)) return 'Check GitHub token';
       if (usesKey || (this.isKeyProfile(id) && !this.isBrowserProfile(id))) return 'Check API key';
       return 'Sign-in required';
     }
     if (state?.error) return 'Needs attention';
+    if (this.isOrganizationProfile(id)) return 'Organization token';
     if (usesKey) return this.isApiKeyProfile(id) ? 'Saved API key' : 'Default API key';
     if (this.isLocalProfile(id))
       return this.usesProfileFolder(id) ? 'Profile folder' : 'Claude Code status line';

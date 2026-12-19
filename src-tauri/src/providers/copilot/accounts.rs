@@ -53,7 +53,7 @@ impl CopilotProvider {
         catalog: Option<&RegistrySnapshot>,
     ) -> Result<ProviderRefresh, CopilotError> {
         // The editor and CLI may use different credentials for the same GitHub user.
-        let account = if let Some(catalog) = catalog {
+        let account = if let Some(catalog) = catalog.filter(|c| c.has_login_profiles("copilot")) {
             let account = self.identify(token)?;
             if catalog.has_profile("copilot", &account.identity) {
                 return Err(CopilotError::Covered(account.identity));
@@ -67,6 +67,7 @@ impl CopilotProvider {
                 token,
                 "copilot",
                 account.as_ref().map_or("copilot", |a| a.identity.as_str()),
+                catalog,
             )?,
             source: SnapshotSource::Live,
             cache_identity: account.as_ref().map(|a| a.identity.clone()),
@@ -108,6 +109,16 @@ impl Profile {
             let Ok(payload) = serde_json::from_str::<serde_json::Value>(&data) else {
                 continue;
             };
+            if let Some(login) = payload["githubOrganization"].as_str() {
+                if valid_id(&id) {
+                    if let Some(org) =
+                        super::organization::Organization::saved(&id, &identity, login)?
+                    {
+                        profiles.push(Arc::new(org) as Arc<dyn UsageProvider>);
+                    }
+                }
+                continue;
+            }
             let Some(login) = payload["githubLogin"]
                 .as_str()
                 .filter(|login| valid_login(login))
@@ -130,6 +141,7 @@ impl Profile {
         storage: &Storage,
         login: &str,
         provider: CopilotProvider,
+        catalog: Option<&RegistrySnapshot>,
     ) -> Result<(Self, ProviderRefresh), String> {
         let login = login.trim().trim_start_matches('@');
         if !valid_login(login) {
@@ -159,15 +171,37 @@ impl Profile {
             login: account.login,
             provider,
         };
-        let reading = profile.read(&token).map_err(|e| e.to_string())?;
+        let reading = profile.read(&token, catalog).map_err(|e| e.to_string())?;
         Ok((profile, reading))
     }
 
-    fn read(&self, token: &CopilotToken) -> Result<ProviderRefresh, ProviderError> {
+    fn read_linked(
+        &self,
+        catalog: Option<&RegistrySnapshot>,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        let (account, token) = self.provider.named_login(&self.login)?;
+        if account.identity != self.identity {
+            return Err(ProviderError::new(
+                ProviderErrorKind::Authentication,
+                "The GitHub account has changed. Remove it and add the correct login.",
+            )
+            .without_snapshot());
+        }
+        self.read(&token, catalog)
+    }
+
+    fn read(
+        &self,
+        token: &CopilotToken,
+        catalog: Option<&RegistrySnapshot>,
+    ) -> Result<ProviderRefresh, ProviderError> {
         Ok(ProviderRefresh {
-            snapshot: self
-                .provider
-                .read_usage(token.as_str(), &self.id, &self.identity)?,
+            snapshot: self.provider.read_usage(
+                token.as_str(),
+                &self.id,
+                &self.identity,
+                catalog,
+            )?,
             source: SnapshotSource::Live,
             cache_identity: Some(self.identity.clone()),
             account_label: Some(self.login.clone()),
@@ -199,6 +233,9 @@ impl UsageProvider for Profile {
     fn joins_active_refresh(&self) -> bool {
         true
     }
+    fn billing_organization(&self) -> Option<String> {
+        self.provider.cached_org_for(&self.identity)
+    }
     fn account_identity(&self) -> Option<&str> {
         Some(&self.identity)
     }
@@ -209,14 +246,12 @@ impl UsageProvider for Profile {
         self.refresh_for_service().map(|r| r.snapshot)
     }
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
-        let (account, token) = self.provider.named_login(&self.login)?;
-        if account.identity != self.identity {
-            return Err(ProviderError::new(
-                ProviderErrorKind::Authentication,
-                "The GitHub account has changed. Remove it and add the correct login.",
-            )
-            .without_snapshot());
-        }
-        self.read(&token)
+        self.read_linked(None)
+    }
+    fn refresh_for_catalog(
+        &self,
+        catalog: &RegistrySnapshot,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        self.read_linked(Some(catalog))
     }
 }

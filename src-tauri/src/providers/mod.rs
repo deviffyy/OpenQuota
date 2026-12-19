@@ -261,6 +261,10 @@ pub trait UsageProvider: Send + Sync {
         false
     }
 
+    fn billing_organization(&self) -> Option<String> {
+        None
+    }
+
     fn is_key_profile(&self) -> bool {
         false
     }

@@ -8,6 +8,7 @@
     getBootstrapState,
     addCodexProfile,
     addCopilotAccount,
+    saveCopilotOrganization,
     linkDevinProfile,
     removeLinkedAccount,
     linkLocalProfile,
@@ -261,6 +262,8 @@
   function accountRemovalMessage(id: string) {
     if (catalog.usesGoogleSignIn(id))
       return 'OpenQuota will remove this saved Antigravity session from this device. Your usual CLI login will stay signed in.';
+    if (catalog.isOrganizationProfile(id))
+      return 'OpenQuota will remove this organization’s saved token from this device. Your personal GitHub login will stay signed in.';
     if (catalog.usesGitHubCli(id))
       return 'OpenQuota will stop tracking this account separately. GitHub CLI and your editor will stay signed in.';
     if (catalog.usesCredentialFile(id))
@@ -292,15 +295,17 @@
     try {
       let state;
       if (action === 'remove' && id) {
-        if (catalog.isLocalProfile(id)) state = await removeLocalProfile(id);
+        if (catalog.isKeyProfile(id)) state = await removeKeyProfile(id);
+        else if (catalog.isLocalProfile(id)) state = await removeLocalProfile(id);
         else if (
           catalog.usesGoogleSignIn(id) ||
           catalog.usesGitHubCli(id) ||
           catalog.usesCredentialFile(id)
         )
           state = await removeLinkedAccount(id);
-        else if (catalog.isKeyProfile(id)) state = await removeKeyProfile(id);
         else state = await removeCodexProfile(id);
+      } else if (action === 'organization') {
+        state = await saveCopilotOrganization(key, name, id);
       } else if (action === 'github') {
         if (!id) return false;
         state = await addCopilotAccount(id);
@@ -1133,15 +1138,21 @@
               />
             {:else if screen.startsWith('provider:')}
               {@const apiKey = catalog.isApiKeyProfile(screen.slice(9))}
+              {@const organization = catalog.isOrganizationProfile(screen.slice(9))}
               <CustomizeProviderDetail
                 accountView={detailOrigin !== 'customize'}
                 accountState={viewState.providers[screen.slice(9)]}
                 suggestedName={catalog.accountTitle(screen.slice(9), viewState).name}
                 onReplaceKey={catalog.isKeyProfile(screen.slice(9)) &&
                 !catalog.isBrowserProfile(screen.slice(9))
-                  ? (key) => changeAccount(apiKey ? 'apiKey' : 'workspace', screen.slice(9), key)
+                  ? (key) =>
+                      changeAccount(
+                        organization ? 'organization' : apiKey ? 'apiKey' : 'workspace',
+                        screen.slice(9),
+                        key,
+                      )
                   : undefined}
-                onConsole={!apiKey && catalog.isKeyProfile(screen.slice(9))
+                onConsole={!organization && !apiKey && catalog.isKeyProfile(screen.slice(9))
                   ? () => void changeAccount('console', screen.slice(9))
                   : undefined}
                 pending={accountPending !== null}

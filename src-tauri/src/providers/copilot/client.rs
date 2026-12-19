@@ -105,6 +105,49 @@ impl CopilotClient {
         self.fetch_api_endpoint(url.as_str(), token, "organization billing", timeout)
     }
 
+    // Only the explicit organization connection supplies a billing token.
+    // Never use it for personal usage or discovery of other organizations.
+    pub(super) fn organization_request(
+        &self,
+        login: &str,
+        token: &str,
+        report: bool,
+        waits: &crate::providers::rate_limit::RateLimits,
+    ) -> Result<CopilotResponse, CopilotError> {
+        use chrono::Datelike;
+        let mut url = Url::parse(&self.api_base_url).map_err(|_| CopilotError::InvalidResponse)?;
+        let mut path = url
+            .path_segments_mut()
+            .map_err(|_| CopilotError::InvalidResponse)?;
+        path.pop_if_empty()
+            .push(if report { "organizations" } else { "orgs" })
+            .push(login);
+        if report {
+            path.extend(["settings", "billing", "ai_credit", "usage"]);
+        }
+        drop(path);
+        if report {
+            let now = chrono::Utc::now();
+            url.query_pairs_mut()
+                .append_pair("year", &now.year().to_string())
+                .append_pair("month", &now.month().to_string());
+        }
+        let response = waits.send_for_key(token, "github-billing", || {
+            self.client
+                .get(url)
+                .bearer_auth(token)
+                .header("Accept", "application/vnd.github+json")
+                .header(
+                    "User-Agent",
+                    concat!("OpenQuota/", env!("CARGO_PKG_VERSION")),
+                )
+                .header("X-GitHub-Api-Version", "2026-03-10")
+                .send()
+                .map_err(|_| CopilotError::ConnectionFailed)
+        })?;
+        response_body(response)
+    }
+
     pub(super) fn fetch_user(&self, token: &str) -> Result<CopilotResponse, CopilotError> {
         let url = Url::parse(&self.api_base_url)
             .and_then(|url| url.join("user"))

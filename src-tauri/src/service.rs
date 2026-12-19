@@ -188,6 +188,11 @@ impl ProviderService {
             }
             if let Some(previous) = catalog.runtime(id) {
                 let replace = match source {
+                    crate::settings::ProfileSource::GitHubOrganization(_) => {
+                        previous.is_key_profile()
+                            && runtime.is_key_profile()
+                            && previous.account_identity() == Some(identity)
+                    }
                     crate::settings::ProfileSource::ReplaceKey(expected) => {
                         previous.is_key_profile()
                             && runtime.is_key_profile()
@@ -396,7 +401,10 @@ impl ProviderService {
             if let Some(state) = providers.get_mut(family) {
                 // An automatic request started before the first connection may still
                 // finish without an identity. Do not attribute it to a named login.
-                if catalog.identifies_login_remotely(family) && state.snapshot_identity.is_none() {
+                if catalog.identifies_login_remotely(family)
+                    && !catalog.catalog().key_profile_ids.contains(profile)
+                    && state.snapshot_identity.is_none()
+                {
                     state.snapshot = None;
                     state.account_label = None;
                 }
@@ -416,6 +424,11 @@ impl ProviderService {
                 }
             }
         }
+        crate::providers::copilot::organization::filter_billing(&catalog, &mut providers, |id| {
+            self.settings
+                .as_ref()
+                .is_none_or(|s| s.provider_enabled(id))
+        });
         let last_full_refresh_at = self
             .last_full_refresh_at
             .read()
