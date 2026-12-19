@@ -2,7 +2,13 @@
   import { onDestroy } from 'svelte';
   import { flip } from 'svelte/animate';
   import type { ProviderCatalogIndex } from './metrics';
-  import type { AppSettings, MetricLayout, MetricSection, ProviderLayout } from './types';
+  import type {
+    AppSettings,
+    MetricLayout,
+    MetricSection,
+    ProviderLayout,
+    ProviderViewState,
+  } from './types';
   import Icon from './Icon.svelte';
   import ProviderApiKeySection from './ProviderApiKeySection.svelte';
   import ProviderNameSection from './ProviderNameSection.svelte';
@@ -14,6 +20,8 @@
   interface Props {
     settings: AppSettings;
     providerId: string;
+    accountView?: boolean;
+    accountState?: ProviderViewState;
     suggestedName?: string;
     catalog: ProviderCatalogIndex;
     renamableProviderIds: string[];
@@ -34,6 +42,8 @@
   let {
     settings,
     providerId,
+    accountView = false,
+    accountState,
     suggestedName,
     catalog,
     renamableProviderIds,
@@ -155,12 +165,40 @@
 
 {#if provider}
   <section class="screen customize-detail" aria-label={`Customize ${displayName}`}>
+    {#if accountView}
+      <div class="account-state">
+        <div>
+          <b>Enabled</b>
+          <small
+            >{catalog.connectionLabel(
+              provider.id,
+              provider.enabled ? accountState : undefined,
+            )}</small
+          >
+        </div>
+        <label class="switch">
+          <input
+            type="checkbox"
+            disabled={pending}
+            aria-label={`Enable ${displayName}`}
+            checked={provider.enabled}
+            onchange={(event) =>
+              updateProvider({ ...provider, enabled: event.currentTarget.checked })}
+          /><span></span>
+        </label>
+      </div>
+      {#if provider.enabled && accountState?.error && !catalog.hideAccountNames}
+        <p class="account-error" role="status">{accountState.error}</p>
+      {/if}
+    {/if}
     {#if canRenameProvider(provider.id, renamableProviderIds)}
       <ProviderNameSection {settings} {provider} {defaultName} onChange={onNameChange} />
     {/if}
     {#if onRemove}
       <div class="profile-connection">
-        {#if onRelink}
+        {#if accountView && !provider.enabled}
+          <span>Disabled</span>
+        {:else if onRelink}
           <button class="reconnect" type="button" onclick={onRelink} disabled={pending}
             >Relink folder…</button
           >
@@ -192,13 +230,13 @@
           >Remove account…</button
         >
       </div>
-      {#if onRelink}
+      {#if onRelink && (!accountView || provider.enabled)}
         <p class="local-help">
           To renew access, sign in again in Claude Code. Relink a folder only for the same account
           and organization.
         </p>
       {/if}
-      {#if editingKey && onReplaceKey && !cancelSignIn}
+      {#if editingKey && onReplaceKey && !cancelSignIn && (!accountView || provider.enabled)}
         <AccountKeyForm
           provider={keyProvider}
           {pending}
@@ -334,6 +372,28 @@
 {/if}
 
 <style>
+  .account-state {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--card);
+    font-size: 13px;
+  }
+  .account-state small {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--secondary);
+  }
+  .account-error {
+    margin: 0 8px 12px;
+    overflow-wrap: anywhere;
+    color: var(--warning);
+    font-size: 12px;
+  }
   .local-help {
     margin: 0 10px 10px;
     color: var(--secondary);

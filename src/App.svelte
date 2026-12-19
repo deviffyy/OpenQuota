@@ -43,6 +43,7 @@
   } from './lib/backend';
   import CustomizeProviderDetail from './lib/CustomizeProviderDetail.svelte';
   import CustomizeProviderList from './lib/CustomizeProviderList.svelte';
+  import AddAccount, { type AccountMethod } from './lib/AddAccount.svelte';
   import ConfirmationSheet from './lib/ConfirmationSheet.svelte';
   import { restoreCustomization } from './lib/customizationHistory';
   import Dashboard from './lib/Dashboard.svelte';
@@ -75,15 +76,7 @@
   let viewState = $state<UsageViewState>(emptyView);
   let providerCatalog = $state.raw<ProviderCatalog>({ providers: [] });
   let screen = $state<Screen>('dashboard');
-  type AccountAction =
-    | 'browser'
-    | 'device'
-    | 'folder'
-    | 'localProfile'
-    | 'workspace'
-    | 'apiKey'
-    | 'console'
-    | 'remove';
+  type AccountAction = AccountMethod | 'remove';
   let accountPending = $state<AccountAction | null>(null);
   const signingIn = $derived(
     accountPending === 'browser' || accountPending === 'device' || accountPending === 'console',
@@ -212,25 +205,29 @@
     void quitApplication();
   }
   function screenRank(value: Screen) {
-    if (value.startsWith('provider:')) return 2;
+    if (value.startsWith('add:')) return 3;
+    if (value.startsWith('provider:') || value === 'add-account') return 2;
     return value === 'dashboard' ? 0 : 1;
   }
   function navigate(next: Screen) {
     if (next === screen) return;
     if (signingIn) cancelSignIn();
+    if (screen.startsWith('add:')) settingsError = null;
     slidePageTransition = shouldSlideBetweenScreens(screen, next);
     slideDirection = screenRank(next) >= screenRank(screen) ? 1 : -1;
     screen = next;
   }
   async function openProviderCustomization(providerId: string, focusBack = false) {
-    detailOrigin = screen === 'accounts' ? 'accounts' : 'customize';
+    detailOrigin = screen === 'accounts' || screen.startsWith('add:') ? 'accounts' : 'customize';
     navigate(`provider:${providerId}`);
     if (!focusBack) return;
     await tick();
     document.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Back"]')?.focus();
   }
   function back() {
-    if (screen.startsWith('provider:')) navigate(detailOrigin);
+    if (screen.startsWith('add:')) navigate('add-account');
+    else if (screen === 'add-account') navigate('accounts');
+    else if (screen.startsWith('provider:')) navigate(detailOrigin);
     else if (screen !== 'dashboard') navigate('dashboard');
     else closeMainWindow();
   }
@@ -269,7 +266,7 @@
       settingsController.acceptExternalState(state.settings);
       customizationHistory = [];
       if (action === 'remove' && screen === `provider:${id}`) navigate(detailOrigin);
-      if (added && screen === 'accounts') await openProviderCustomization(added, true);
+      if (added && screen.startsWith('add:')) await openProviderCustomization(added, true);
       if (state.accountWarning) settingsError = state.accountWarning;
       return true;
     } catch (error) {
@@ -567,6 +564,7 @@
   }
   function topBarTitle() {
     if (screen.startsWith('provider:')) return providerDisplayName(screen.slice(9));
+    if (screen === 'add-account' || screen.startsWith('add:')) return 'Add account';
     if (screen === 'accounts') return 'Accounts';
     return screen === 'settings' ? 'Settings' : 'Customize';
   }
@@ -916,7 +914,16 @@
           <Icon name="back" size={16} strokeWidth={2.2} />
         </button>
         <h1 title={topBarTitle()}>{topBarTitle()}</h1>
-        {#if screen === 'customize'}
+        {#if screen === 'accounts'}
+          <button
+            class="text-button"
+            type="button"
+            aria-label="Add account"
+            data-tooltip="Add account"
+            onclick={() => navigate('add-account')}
+            ><Icon name="add" size={17} strokeWidth={2.2} /></button
+          >
+        {:else if screen === 'customize'}
           <button
             class="text-button"
             type="button"
@@ -941,7 +948,7 @@
       </header>
     {/if}
     <div class="content" class:content--chrome={screen !== 'dashboard'}>
-      {#if deviceCode && signingIn && (screen === 'accounts' || screen.startsWith('provider:'))}
+      {#if deviceCode && signingIn && (screen.startsWith('add:') || screen.startsWith('provider:'))}
         <div class="notice device-code" role="status">
           Enter this code on the {accountPending === 'console' ? 'OpenCode' : 'OpenAI'} page. Keep it
           private.
@@ -1009,25 +1016,20 @@
                 onOpenLogFolder={openLogFolder}
                 onResetAllSettings={() => (settingsResetConfirmationOpen = true)}
               />
+            {:else if screen === 'add-account' || screen.startsWith('add:')}
+              <AddAccount
+                {catalog}
+                providerId={screen === 'add-account' ? null : screen.slice(4)}
+                onSelect={(id) => navigate(`add:${id}`)}
+                onConnect={changeAccount}
+                pending={accountPending !== null}
+                {signingIn}
+                onCancel={cancelSignIn}
+              />
             {:else if screen === 'customize' || screen === 'accounts'}
               <CustomizeProviderList
                 {viewState}
-                accounts={screen === 'accounts'
-                  ? {
-                      ids: settingsState.renamableProviderIds,
-                      add: () => void changeAccount('browser'),
-                      device: () => void changeAccount('device'),
-                      folder: () => void changeAccount('folder'),
-                      localProfile: () => void changeAccount('localProfile'),
-                      workspace: (key) => void changeAccount('workspace', undefined, key),
-                      apiKey: (family, key) => void changeAccount('apiKey', family, key),
-                      consoleLogin: () => void changeAccount('console'),
-                      waitingForConsole: accountPending === 'console',
-                      cancel: cancelSignIn,
-                      signingIn,
-                      pending: accountPending !== null,
-                    }
-                  : undefined}
+                accounts={screen === 'accounts' ? settingsState.renamableProviderIds : undefined}
                 settings={settingsState.settings}
                 {catalog}
                 onOpen={(id) => void openProviderCustomization(id)}
@@ -1040,6 +1042,8 @@
             {:else if screen.startsWith('provider:')}
               {@const apiKey = catalog.isApiKeyProfile(screen.slice(9))}
               <CustomizeProviderDetail
+                accountView={detailOrigin === 'accounts'}
+                accountState={viewState.providers[screen.slice(9)]}
                 suggestedName={catalog.accountTitle(screen.slice(9), viewState).name}
                 onReplaceKey={catalog.isKeyProfile(screen.slice(9)) &&
                 !catalog.isBrowserProfile(screen.slice(9))

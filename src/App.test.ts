@@ -151,6 +151,68 @@ describe('OpenQuota dashboard', () => {
     );
   });
 
+  it('keeps a disabled account manageable and retains its pins when enabled again', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const saved = structuredClone(settingsState);
+    const original = structuredClone(saved.settings.providers.find((p) => p.id === 'codex')!);
+    mockInvoke((command, args) => {
+      if (command === 'get_app_settings') return Promise.resolve(saved);
+      if (command === 'get_usage_state')
+        return Promise.resolve({
+          providers: {
+            codex: { ...codexState, errorKind: 'authentication', error: 'Renew this login.' },
+          },
+        });
+      if (command === 'save_app_settings') {
+        return Promise.resolve({
+          ...saved,
+          settings: args?.settings,
+          settingsRevision: ++saved.settingsRevision,
+        });
+      }
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    const open = () => fireEvent.click(screen.getByRole('button', { name: 'Manage Codex' }));
+    await open();
+    expect(screen.getByText('Renew this login.')).toBeVisible();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Enable Codex' }));
+    expect(screen.queryByText('Renew this login.')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('button', { name: 'Manage Codex' })).toHaveAccessibleDescription(
+      /Disabled/,
+    );
+    expect(screen.queryByText('Sign-in required')).not.toBeInTheDocument();
+    await open();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Enable Codex' }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        'save_app_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({ providers: expect.arrayContaining([original]) }),
+        }),
+      ),
+    );
+  });
+
+  it('chooses a provider and method before beginning a connection', async () => {
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    const codex = screen.getByRole('button', { name: 'Codex' });
+    expect(codex).toHaveAccessibleDescription('ChatGPT, device code or folder');
+    expect(screen.queryByRole('button', { name: 'Use device code' })).not.toBeInTheDocument();
+    await fireEvent.click(codex);
+    expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'OpenCode Go' })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('button', { name: 'OpenCode Go' })).toBeVisible();
+    expect(mocks.invoke).not.toHaveBeenCalledWith('sign_in_codex', expect.anything());
+  });
+
   it('opts into a combined view while preserving account details and individual pins', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const id = 'codex@1234abcd';
@@ -401,9 +463,10 @@ describe('OpenQuota dashboard', () => {
       const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back' }));
       await openAccounts();
       await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
       await fireEvent.click(
         screen.getByRole('button', {
-          name: source === 'browser' ? /Add Codex account/ : /Use existing folder/,
+          name: source === 'browser' ? 'Sign in with ChatGPT' : /Use existing folder/,
         }),
       );
       if (source === 'browser') {
@@ -541,13 +604,12 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(await screen.findByLabelText('Open options'));
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
-    await fireEvent.click(screen.getByRole('button', { name: /^API key/ }));
-    const providers = within(screen.getByRole('group', { name: 'API key provider' }));
-    await fireEvent.click(providers.getByRole('button', { name: 'Kimi' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Kimi' }));
     const draft = screen.getByLabelText('Kimi API key');
     expect(draft).toHaveAttribute('type', 'password');
     await fireEvent.input(draft, { target: { value: 'never-submit' } });
-    await fireEvent.click(providers.getByRole('button', { name: 'OpenRouter' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'OpenRouter' }));
     const field = screen.getByLabelText('OpenRouter API key');
     expect(field).toHaveValue('');
     await fireEvent.input(field, { target: { value: '  personal  ' } });
@@ -636,6 +698,9 @@ describe('OpenQuota dashboard', () => {
       key: 'fake-workspace-key',
     });
     expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
   });
 
@@ -720,9 +785,13 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
-    await fireEvent.click(screen.getByRole('button', { name: /Add Codex account/ }));
-    await fireEvent.click(await screen.findByRole('button', { name: /Add Codex account/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with ChatGPT' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Sign in with ChatGPT' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Already connected');
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
   });
 
@@ -749,6 +818,7 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
     const listener = mocks.listen.mock.calls.find(([event]) => event === 'account-device-code')!;
     expect(listener[2]).toEqual({ target: 'main' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Use device code' }));
     expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', {
       providerId: null,
@@ -765,7 +835,8 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
     await waitFor(() => expect(screen.queryByText('EXAM-PLE1')).not.toBeInTheDocument());
     listener[1]({ payload: 'LATE-CODE' });
-    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
     expect(screen.queryByText('LATE-CODE')).not.toBeInTheDocument();
   });
 
@@ -785,16 +856,18 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
-    await fireEvent.click(screen.getByRole('button', { name: /Add Codex account/ }));
-    expect(screen.getByRole('button', { name: /Waiting for sign-in/ })).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with ChatGPT' }));
+    expect(screen.getByText('Waiting for sign-in…')).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: action }));
     expect(mocks.invoke).toHaveBeenCalledWith('cancel_account_sign_in');
-    if (action === 'Back') {
-      expect(await screen.findByText('Plus')).toBeVisible();
-    } else {
-      expect(await screen.findByRole('button', { name: /Add Codex account/ })).toBeEnabled();
-      expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
+    if (action !== 'Back') {
+      expect(await screen.findByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled();
+      await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     }
+    expect(await screen.findByRole('group', { name: 'Providers' })).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('button', { name: 'Manage Codex' })).toBeEnabled();
   });
 
   it('renders quota, total spend, and the 30-day trend from backend data', async () => {
@@ -1149,7 +1222,7 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
-    await fireEvent.click(screen.getByRole('button', { name: /Link a local status line/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
     expect(writeText).not.toHaveBeenCalled();
     await fireEvent.click(await screen.findByRole('button', { name: 'Copy status line settings' }));
     expect(await screen.findByText('Settings copied')).toBeVisible();

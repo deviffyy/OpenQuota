@@ -1,0 +1,170 @@
+<script module lang="ts">
+  export type AccountMethod =
+    'browser' | 'device' | 'folder' | 'localProfile' | 'workspace' | 'apiKey' | 'console';
+</script>
+
+<script lang="ts">
+  import type { ProviderCatalogIndex } from './metrics';
+  import ProviderIcon from './ProviderIcon.svelte';
+  import Icon from './Icon.svelte';
+  import AccountKeyForm from './AccountKeyForm.svelte';
+  import ClaudeProfileSetup from './ClaudeProfileSetup.svelte';
+
+  let {
+    catalog,
+    providerId,
+    onSelect,
+    onConnect,
+    pending,
+    signingIn,
+    onCancel,
+  }: {
+    catalog: ProviderCatalogIndex;
+    providerId: string | null;
+    onSelect: (id: string) => void;
+    onConnect: (method: AccountMethod, id?: string, key?: string) => void;
+    pending: boolean;
+    signingIn: boolean;
+    onCancel: () => void;
+  } = $props();
+
+  const choices = $derived([
+    { id: 'codex', name: 'Codex', hint: 'ChatGPT, device code or folder' },
+    { id: 'claude', name: 'Claude Code', hint: 'Local status line' },
+    { id: 'opencode', name: 'OpenCode Go', hint: 'Console or workspace API key' },
+    ...catalog.providers
+      .filter((p) => catalog.supportsApiKeyConfiguration(p.id))
+      .map((p) => ({ id: p.id, name: p.displayName, hint: 'API key' })),
+  ]);
+  const selected = $derived(choices.find((choice) => choice.id === providerId));
+</script>
+
+<section class="screen add-account" aria-label="Add account">
+  {#if !selected}
+    <p>Choose a provider</p>
+    <div class="customize-list" role="group" aria-label="Providers">
+      {#each choices as choice (choice.id)}
+        <button
+          type="button"
+          class="choice"
+          disabled={pending}
+          aria-label={choice.name}
+          aria-describedby={`method-${choice.id}`}
+          onclick={() => onSelect(choice.id)}
+        >
+          <ProviderIcon providerId={choice.id} size={19} />
+          <span><b>{choice.name}</b><small id={`method-${choice.id}`}>{choice.hint}</small></span>
+          <Icon name="chevron-right" size={13} strokeWidth={2.2} />
+        </button>
+      {/each}
+    </div>
+  {:else}
+    <h2><ProviderIcon providerId={selected.id} size={22} />{selected.name}</h2>
+    {#if signingIn}
+      <p role="status" aria-live="polite">
+        {selected.id === 'opencode'
+          ? 'Choose a workspace in OpenCode Console.'
+          : 'Waiting for sign-in…'}
+      </p>
+      <button class="action" type="button" onclick={onCancel}>Cancel sign-in</button>
+    {:else if selected.id === 'codex'}
+      <p>Connect a separate login without changing the one in your terminal.</p>
+      <button
+        type="button"
+        class="action primary"
+        disabled={pending}
+        onclick={() => onConnect('browser')}>Sign in with ChatGPT</button
+      >
+      <div class="customize-list">
+        <button class="choice" type="button" disabled={pending} onclick={() => onConnect('device')}
+          >Use device code <Icon name="chevron-right" size={13} /></button
+        >
+        <button class="choice" type="button" disabled={pending} onclick={() => onConnect('folder')}
+          >Use existing folder <Icon name="chevron-right" size={13} /></button
+        >
+      </div>
+    {:else if selected.id === 'claude'}
+      <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile')} />
+    {:else if selected.id === 'opencode'}
+      <p>Choose one workspace per connection.</p>
+      <button
+        class="action primary"
+        type="button"
+        disabled={pending}
+        onclick={() => onConnect('console')}>Sign in with OpenCode CLI</button
+      >
+      <AccountKeyForm {pending} onSave={(key) => onConnect('workspace', undefined, key)} />
+    {:else}
+      <AccountKeyForm
+        {pending}
+        provider={selected.name}
+        onSave={(key) => onConnect('apiKey', selected?.id, key)}
+      />
+    {/if}
+  {/if}
+</section>
+
+<style>
+  .add-account p {
+    margin: 2px 6px 12px;
+    color: var(--secondary);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  h2 {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 15px;
+    margin: 8px 6px 10px;
+  }
+  .choice,
+  .action {
+    width: 100%;
+    padding: 10px 12px;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .choice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 11px;
+    text-align: left;
+  }
+  .choice + .choice {
+    border-top: 1px solid var(--separator);
+  }
+  .choice > span {
+    display: grid;
+    flex: 1;
+    gap: 2px;
+  }
+  .choice b {
+    font-weight: 600;
+  }
+  .choice small {
+    font-size: 11px;
+    color: var(--secondary);
+    font-weight: 400;
+  }
+  .action {
+    background: var(--card);
+    border-radius: 9px;
+    margin-bottom: 12px;
+  }
+  .action.primary {
+    color: var(--meter-fill);
+    font-weight: 600;
+    background: color-mix(in srgb, var(--meter-fill) 12%, var(--card));
+  }
+  button:not(:disabled):hover {
+    background: color-mix(in srgb, var(--text) 7%, var(--card));
+  }
+  button:disabled {
+    opacity: 0.6;
+  }
+</style>

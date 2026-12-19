@@ -159,6 +159,20 @@ export class ProviderCatalogIndex {
     return this.provider(id)?.displayName ?? id;
   }
 
+  connectionLabel(id: string, state?: UsageViewState['providers'][string]) {
+    const usesKey = this.isApiKeyProfile(id) || this.supportsApiKeyConfiguration(id);
+    if (state?.errorKind === 'authentication') {
+      if (usesKey || (this.isKeyProfile(id) && !this.isBrowserProfile(id))) return 'Check API key';
+      return 'Sign-in required';
+    }
+    if (state?.error) return 'Needs attention';
+    if (usesKey) return this.isApiKeyProfile(id) ? 'Saved API key' : 'Default API key';
+    if (this.isLocalProfile(id)) return 'Claude Code status line';
+    if (this.isKeyProfile(id)) return this.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
+    if (this.isBrowserProfile(id)) return 'ChatGPT sign-in';
+    return this.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';
+  }
+
   // Session labels are for the local UI. Share cards use displayName directly.
   accountTitle(id: string, view: UsageViewState, names?: Record<string, string>, grouped = false) {
     const family = providerFamily(id);

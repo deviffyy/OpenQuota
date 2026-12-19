@@ -97,10 +97,13 @@ Open **Options → Accounts** to manage [Codex profiles](docs/providers/codex.md
 Existing logins are still detected automatically. Codex and Claude accounts can be shown
 separately or combined. You can expand a combined card to inspect each account.
 
-Use **Accounts → Add account → API key** to track another OpenRouter, Z.ai, Kimi or MiniMax
-key. Choose the provider, enter the key and select **Connect**. OpenQuota checks usage before
+Select **+** in **Accounts**, then choose OpenRouter, Z.ai, Kimi or MiniMax to track another
+key. Enter the key and select **Connect**. OpenQuota checks usage before
 saving the key in a separate entry in your system keyring. The default card still uses your
 existing settings in **Customize**, configuration file or environment.
+
+Turn off **Enabled** on an account to pause refreshes and hide it from the dashboard and
+tray. Its connection, name and pinned metrics are kept for when you turn it back on.
 
 Open a saved card in **Accounts** to name it, replace its key or remove it. Replacing a key
 keeps the card's layout and pins. Removing the card deletes its local keyring entry.
