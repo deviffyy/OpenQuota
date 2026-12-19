@@ -42,7 +42,11 @@
   }: Props = $props();
   const metricDefinition = (id: string) => catalog.metric(id);
   const defaultName = $derived(suggestedName ?? catalog.displayName(providerId));
-  const displayName = $derived(settings.providerNames[providerId]?.trim() || defaultName);
+  const displayName = $derived(
+    catalog.hideAccountNames
+      ? defaultName
+      : settings.providerNames[providerId]?.trim() || defaultName,
+  );
   let message = $state('');
   let messageKind = $state<'success' | 'denied'>('success');
   let messageTimer: ReturnType<typeof setTimeout> | undefined;
@@ -50,6 +54,9 @@
     if (messageTimer) clearTimeout(messageTimer);
   });
   const provider = $derived(settings.providers.find((item) => item.id === providerId));
+  const historyOwner = $derived(
+    settings.providers.find((item) => item.id === catalog.groupId(providerId)),
+  );
 
   function updateProvider(next: ProviderLayout) {
     onChange({
@@ -143,9 +150,29 @@
         <button type="button" disabled={!!cancelSignIn} onclick={onRemove}>Remove account…</button>
       </div>
     {/if}
-    {#if provider.metrics.some((metric) => catalog.isSharedMetric(metric.id))}
+    {#if historyOwner && historyOwner.metrics.some((metric) => catalog.isSharedMetric(metric.id))}
+      {@const owner = historyOwner}
       <div class="shared-history">
-        Local history is grouped in Total Spend while profiles are connected.
+        <details>
+          <summary>Local usage</summary>
+          <p>These readings appear once for all accounts on this device.</p>
+          {#each owner.metrics.filter( (metric) => catalog.isSharedMetric(metric.id) ) as metric (metric.id)}
+            <label>
+              <input
+                type="checkbox"
+                checked={metric.enabled}
+                onchange={() =>
+                  updateProvider({
+                    ...owner,
+                    metrics: owner.metrics.map((m) =>
+                      m.id === metric.id ? { ...m, enabled: !m.enabled } : m,
+                    ),
+                  })}
+              />
+              {metricDefinition(metric.id)?.label}
+            </label>
+          {/each}
+        </details>
         {#each provider.metrics.filter((metric) => metric.pinned && catalog.isSharedMetric(metric.id)) as metric (metric.id)}
           <button type="button" onclick={(event) => togglePin(metric, event.currentTarget)}
             >Unpin {metricDefinition(metric.id)?.label}</button
@@ -271,6 +298,16 @@
     background: transparent;
     color: var(--meter-fill);
     font: inherit;
+  }
+  .shared-history summary {
+    cursor: pointer;
+    color: var(--text);
+  }
+  .shared-history label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
   }
   .profile-connection {
     display: flex;

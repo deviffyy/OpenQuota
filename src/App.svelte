@@ -40,7 +40,7 @@
   import Dashboard from './lib/Dashboard.svelte';
   import Icon from './lib/Icon.svelte';
   import { createListenerRegistry } from './lib/listenerRegistry';
-  import { emptyProviderCatalog, ProviderCatalogIndex } from './lib/metrics';
+  import { ProviderCatalogIndex } from './lib/metrics';
   import { springMotion } from './lib/motion';
   import OpenQuotaMark from './lib/OpenQuotaMark.svelte';
   import { horizontalPageTransition, shouldSlideBetweenScreens } from './lib/pageTransition';
@@ -55,7 +55,7 @@
   import SettingsScreen from './lib/SettingsScreen.svelte';
   import { SettingsController } from './lib/settingsController.svelte';
   import type { SpendProjection } from './lib/totalSpend';
-  import type { AppSettings, UsageViewState } from './lib/types';
+  import type { AppSettings, ProviderCatalog, UsageViewState } from './lib/types';
   import { nextUpdateLabel, UpdateController } from './lib/updateController.svelte';
   import { automaticUpdateDelay, UPDATE_CHECK_INTERVAL_MS } from './lib/updateSchedule';
   import { createWindowController, type AppScreen } from './lib/windowController';
@@ -65,7 +65,7 @@
   const emptyView: UsageViewState = { providers: {} };
 
   let viewState = $state<UsageViewState>(emptyView);
-  let catalog = $state<ProviderCatalogIndex>(emptyProviderCatalog);
+  let providerCatalog = $state.raw<ProviderCatalog>({ providers: [] });
   let screen = $state<Screen>('dashboard');
   type AccountAction = 'browser' | 'folder' | 'remove';
   let accountPending = $state<AccountAction | null>(null);
@@ -100,6 +100,8 @@
   const shortcuts = shortcutLabels(platform);
   const settingsController = new SettingsController((message) => (settingsError = message));
   const settingsState = $derived(settingsController.state);
+  const hideNames = $derived(settingsState?.settings.hideAccountNames ?? false);
+  const catalog = $derived(new ProviderCatalogIndex(providerCatalog, hideNames));
   const shareableProviders = $derived(
     settingsState?.settings.providers.filter(
       ({ id, enabled }) =>
@@ -230,7 +232,7 @@
       accountPending = null;
       if (!state) return;
       const added = state.catalog.profileProviderIds?.find((id) => !catalog.provider(id));
-      catalog = new ProviderCatalogIndex(state.catalog);
+      providerCatalog = state.catalog;
       viewState = state.usage;
       settingsController.acceptExternalState(state.settings);
       customizationHistory = [];
@@ -805,7 +807,7 @@
     );
     void getBootstrapState()
       .then((state) => {
-        catalog = new ProviderCatalogIndex(state.catalog);
+        providerCatalog = state.catalog;
         viewState = state.usage;
         settingsController.setState(state.settings);
         automaticUpdatesReady = true;
@@ -917,7 +919,7 @@
               <Dashboard
                 {viewState}
                 {catalog}
-                renamableProviderIds={settingsState.renamableProviderIds}
+                renamableProviderIds={hideNames ? [] : settingsState.renamableProviderIds}
                 settings={settingsState.settings}
                 {now}
                 onSettingsChange={saveSettings}
@@ -992,7 +994,7 @@
                 settings={settingsState.settings}
                 providerId={screen.slice(9)}
                 {catalog}
-                renamableProviderIds={settingsState.renamableProviderIds}
+                renamableProviderIds={hideNames ? [] : settingsState.renamableProviderIds}
                 onChange={saveCustomization}
                 onNameChange={saveSettings}
                 onReorderStart={beginCustomizationGesture}

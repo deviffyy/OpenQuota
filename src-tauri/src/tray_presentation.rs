@@ -226,7 +226,7 @@ fn resolved_groups(
                         tray_metric(metric_definition, snapshot, settings.usage_display)?;
                     resolved.detail = format!(
                         "{} {}",
-                        settings.provider_display_name(definition),
+                        settings.provider_display_name(definition, registry.catalog()),
                         resolved.detail
                     );
                     Some(resolved)

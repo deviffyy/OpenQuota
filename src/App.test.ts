@@ -115,6 +115,41 @@ describe('OpenQuota dashboard', () => {
   });
   afterEach(cleanup);
 
+  it('hides saved names across the dashboard and account details without clearing the name', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const saved = structuredClone(settingsState);
+    saved.settings.providerNames.codex = 'Personal';
+    saved.renamableProviderIds = ['codex'];
+    mockInvoke((command, args) => {
+      if (command === 'get_app_settings') return Promise.resolve(saved);
+      if (command === 'save_app_settings')
+        return Promise.resolve({ ...saved, settings: args?.settings });
+      return fallback(command, args);
+    });
+    render(App);
+    expect(await screen.findByRole('heading', { name: 'Personal' })).toBeVisible();
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: /Hide Account Names/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByRole('heading', { name: 'Codex' })).toBeVisible();
+    expect(screen.queryByText('Personal')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByLabelText('Open options'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Manage Codex' }));
+    expect(screen.queryByDisplayValue('Personal')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: /Name for/ })).not.toBeInTheDocument();
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      'save_app_settings',
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          hideAccountNames: true,
+          providerNames: { codex: 'Personal' },
+        }),
+      }),
+    );
+  });
+
   it('omits the covered CLI card from the share menu', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     mockInvoke((command, args) => {
@@ -202,7 +237,7 @@ describe('OpenQuota dashboard', () => {
       );
       expect(await screen.findByRole('heading', { name: label })).toBeVisible();
       expect(screen.getByPlaceholderText('Codex · work@example.invalid')).toBeVisible();
-      expect(screen.getByText(/Local history is grouped/)).toBeVisible();
+      expect(screen.getByText('Local usage')).toBeVisible();
       if (source === 'browser') {
         expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', { providerId: null });
         await fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
@@ -215,8 +250,12 @@ describe('OpenQuota dashboard', () => {
       await back();
       expect(await screen.findByText('Business')).toBeVisible();
       expect(screen.getByText('Plus')).toBeVisible();
-      expect(screen.getByRole('heading', { name: 'Codex · me@example.invalid' })).toBeVisible();
-      expect(screen.getByRole('heading', { name: label })).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Codex' })).toBeVisible();
+      expect(screen.getByText('2 accounts')).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'me@example.invalid' })).toBeVisible();
+      expect(
+        screen.getByRole('heading', { name: source === 'browser' ? email : label }),
+      ).toBeVisible();
       const spend = within(screen.getByRole('region', { name: 'Total Spend' }));
       expect(spend.getByText('Codex')).toBeVisible();
       expect(spend.queryByText(/Shared history|@example/)).not.toBeInTheDocument();
@@ -225,6 +264,12 @@ describe('OpenQuota dashboard', () => {
         expect.stringContaining('multiple accounts'),
       );
       expect(screen.queryByText('Usage Trend')).not.toBeInTheDocument();
+      const local = within(screen.getByRole('region', { name: 'Codex local usage' }));
+      await fireEvent.click(local.getByRole('button', { name: 'Local usage' }));
+      expect(screen.getAllByText('Usage Trend')).toHaveLength(1);
+      expect(local.getByText('Today')).toBeVisible();
+      expect(local.getByText('Last 30 Days')).toBeVisible();
+      expect(local.queryByText(/@example/)).not.toBeInTheDocument();
       await fireEvent.click(screen.getByText('Options').closest('summary')!);
       await fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
       expect(screen.getAllByText('6 metrics')).toHaveLength(2);
