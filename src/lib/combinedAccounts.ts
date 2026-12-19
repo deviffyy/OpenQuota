@@ -1,11 +1,17 @@
 import type { ProviderCatalogIndex } from './metrics';
 import type {
+  AppSettings,
   MetricLayout,
   ProviderSnapshot,
   ProviderViewState,
   QuotaWindow,
   ValueMetric,
 } from './types';
+
+export function withCombinedAccounts(settings: AppSettings, family: string, checked: boolean) {
+  const others = (settings.combinedAccounts ?? []).filter((id) => id !== family);
+  return { ...settings, combinedAccounts: checked ? [...others, family] : others };
+}
 
 export interface AccountReading {
   state?: ProviderViewState;

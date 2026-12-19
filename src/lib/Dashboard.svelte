@@ -11,7 +11,7 @@
   import Icon from './Icon.svelte';
   import MetricRenderer from './MetricRenderer.svelte';
   import CombinedLimits from './CombinedLimits.svelte';
-  import { combinedPlan } from './combinedAccounts';
+  import { combinedPlan, withCombinedAccounts } from './combinedAccounts';
   import LocalHistory from './LocalHistory.svelte';
   import TotalSpend from './TotalSpend.svelte';
   import type { SpendProjection } from './totalSpend';
@@ -40,6 +40,7 @@
     onReorderStart: () => void;
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     onCustomize: () => void;
+    onAccounts: () => void;
     onOpenProviderCustomize: (providerId: string) => void;
     onRenameProvider: (providerId: string) => void;
     onShare: (providerId: string) => void;
@@ -66,6 +67,7 @@
     onReorderStart,
     onReorderEnd,
     onCustomize,
+    onAccounts,
     onOpenProviderCustomize,
     onRenameProvider,
     onShare,
@@ -113,7 +115,12 @@
     await tick();
     if (!button.isConnected) providerSection?.focus({ preventScroll: true });
   }
-  let providerMenu = $state<{ id: string; x: number; y: number } | null>(null);
+  let providerMenu = $state<{
+    id: string;
+    x: number;
+    y: number;
+    groupTrigger?: HTMLButtonElement;
+  } | null>(null);
   let metricMenu = $state<{ providerId: string; metricId: string; x: number; y: number } | null>(
     null,
   );
@@ -277,6 +284,24 @@
     };
     queueMicrotask(() => focusContextMenu(focusFirstItem));
   }
+  function openGroupMenu(event: MouseEvent, id: string) {
+    event.stopPropagation();
+    event.preventDefault();
+    metricMenu = null;
+    if (providerMenu?.groupTrigger && providerMenu.id === id) {
+      providerMenu = null;
+      return;
+    }
+    const trigger = event.currentTarget as HTMLButtonElement;
+    const rect = trigger.getBoundingClientRect();
+    providerMenu = {
+      id,
+      groupTrigger: trigger,
+      x: Math.max(6, rect.right - 190),
+      y: rect.bottom + 90 > window.innerHeight ? Math.max(6, rect.top - 80) : rect.bottom + 4,
+    };
+    queueMicrotask(() => focusContextMenu(true));
+  }
   function openMetricMenu(event: MouseEvent, providerId: string, metricId: string) {
     event.preventDefault();
     event.stopPropagation();
@@ -301,6 +326,7 @@
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      providerMenu?.groupTrigger?.focus({ preventScroll: true });
       providerMenu = null;
       metricMenu = null;
       return;
@@ -506,7 +532,19 @@
         {:else}
           <span class="plan">{accounts.length} accounts</span>
         {/if}
-        <span class="provider-mark group-mark"><ProviderIcon providerId={id} size={17} /></span>
+        <button
+          type="button"
+          class="provider-mark group-mark"
+          aria-label={`${label} account options`}
+          aria-haspopup="menu"
+          aria-expanded={!!providerMenu?.groupTrigger && providerMenu.id === id}
+          onpointerdown={(event) => event.stopPropagation()}
+          onclick={(event) => openGroupMenu(event, id)}
+          oncontextmenu={(event) => openGroupMenu(event, id)}
+        >
+          <ProviderIcon providerId={id} size={17} />
+          <Icon name="chevron-down" size={10} />
+        </button>
       </header>
     {/if}
     <div class:account-group={grouped || hasLocalSource} class:multi-account={grouped}>
@@ -793,29 +831,55 @@
       tabindex="-1"
       onkeydown={handleContextMenuKey}
     >
-      <button
-        class="danger"
-        type="button"
-        role="menuitem"
-        onclick={() => hideProvider(menuProvider.id)}
-        ><Icon name="power" size={15} />Hide {providerDisplayName(menuProvider.id)}</button
-      >
-      <hr />
-      <button type="button" role="menuitem" onclick={() => onRefresh(menuProvider.id)}
-        ><Icon name="refresh" size={15} />Refresh {providerDisplayName(menuProvider.id)}</button
-      >
-      {#if canRenameProvider(menuProvider.id, renamableProviderIds)}
-        <button type="button" role="menuitem" onclick={() => onRenameProvider(menuProvider.id)}
-          ><Icon name="edit" size={15} />Rename…</button
+      {#if providerMenu.groupTrigger}
+        <button type="button" role="menuitem" onclick={onAccounts}>
+          <Icon name="accounts" size={15} />Manage accounts…
+        </button>
+        {#if catalog.combinableFamilies.includes(menuProvider.id)}
+          {@const checked = settings.combinedAccounts?.includes(menuProvider.id) ?? false}
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={checked}
+            onclick={() => {
+              providerMenu?.groupTrigger?.focus({ preventScroll: true });
+              onCustomizationChange(withCombinedAccounts(settings, menuProvider.id, !checked));
+            }}
+          >
+            <span class="menu-check"
+              >{#if checked}<Icon name="check" size={14} />{/if}</span
+            >
+            Combine {catalog.displayName(menuProvider.id)} accounts
+          </button>
+        {/if}
+      {:else}
+        <button
+          class="danger"
+          type="button"
+          role="menuitem"
+          onclick={() => hideProvider(menuProvider.id)}
+          ><Icon name="power" size={15} />Hide {providerDisplayName(menuProvider.id)}</button
+        >
+        <hr />
+        <button type="button" role="menuitem" onclick={() => onRefresh(menuProvider.id)}
+          ><Icon name="refresh" size={15} />Refresh {providerDisplayName(menuProvider.id)}</button
+        >
+        {#if canRenameProvider(menuProvider.id, renamableProviderIds)}
+          <button type="button" role="menuitem" onclick={() => onRenameProvider(menuProvider.id)}
+            ><Icon name="edit" size={15} />Rename…</button
+          >
+        {/if}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => onOpenProviderCustomize(menuProvider.id)}
+          ><Icon name="sliders" size={15} />Customize…</button
+        >
+        <hr />
+        <button type="button" role="menuitem" onclick={() => onShare(menuProvider.id)}
+          ><Icon name="share" size={15} />Share Screenshot</button
         >
       {/if}
-      <button type="button" role="menuitem" onclick={() => onOpenProviderCustomize(menuProvider.id)}
-        ><Icon name="sliders" size={15} />Customize…</button
-      >
-      <hr />
-      <button type="button" role="menuitem" onclick={() => onShare(menuProvider.id)}
-        ><Icon name="share" size={15} />Share Screenshot</button
-      >
     </div>
   {/if}
 {/if}
@@ -897,7 +961,25 @@
     font-size: 12px;
   }
   .provider-header .provider-mark.group-mark {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: auto;
+    height: 22px;
+    border: none;
+    background: transparent;
+    padding: 0 2px;
     margin-left: auto;
+  }
+  .group-mark:hover,
+  .group-mark[aria-expanded='true'] {
+    background: var(--button-hover);
+    border-radius: 5px;
+  }
+  .menu-check {
+    width: 15px;
+    display: grid;
+    place-items: center;
   }
   .provider-section:focus-visible {
     border-radius: 9px;

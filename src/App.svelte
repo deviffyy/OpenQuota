@@ -984,6 +984,7 @@
                 onReorderStart={beginCustomizationGesture}
                 onReorderEnd={endCustomizationGesture}
                 onCustomize={() => navigate('customize')}
+                onAccounts={() => navigate('accounts')}
                 onOpenProviderCustomize={(id) => void openProviderCustomization(id, true)}
                 onRenameProvider={openRenameProvider}
                 onShare={shareProvider}

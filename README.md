@@ -94,8 +94,9 @@ OpenQuota runs locally and has no account, cloud backend, analytics, or usage te
 
 Open **Options → Accounts** to manage [Codex profiles](docs/providers/codex.md),
 [Claude Code accounts](docs/providers/claude.md) and [OpenCode workspaces](docs/providers/opencode.md).
-Existing logins are still detected automatically. Codex and Claude accounts can be shown
-separately or combined. You can expand a combined card to inspect each account.
+Existing logins are still detected automatically. Select the provider icon beside a group
+of accounts to manage them or combine Codex or Claude limits. Select a combined limit to
+compare readings, or expand the card to inspect each account.
 
 Select **+** in **Accounts**, then choose OpenRouter, Z.ai, Kimi or MiniMax to track another
 key. Enter the key and select **Connect**. OpenQuota checks usage before

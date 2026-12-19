@@ -6,6 +6,7 @@
   import ProviderIcon from './ProviderIcon.svelte';
   import { reorderFlip } from './motion';
   import { pointerReorder } from './pointerReorder';
+  import { withCombinedAccounts } from './combinedAccounts';
 
   interface Props {
     settings: AppSettings;
@@ -42,10 +43,6 @@
             !viewState.providers[id]?.covered)),
     ),
   );
-  function setCombined(family: string, checked: boolean) {
-    const others = (settings.combinedAccounts ?? []).filter((id) => id !== family);
-    onChange({ ...settings, combinedAccounts: checked ? [...others, family] : others });
-  }
   function updateProvider(provider: ProviderLayout) {
     onChange({
       ...settings,
@@ -79,7 +76,8 @@
           <input
             type="checkbox"
             checked={settings.combinedAccounts?.includes(family) ?? false}
-            onchange={(event) => setCombined(family, event.currentTarget.checked)}
+            onchange={(event) =>
+              onChange(withCombinedAccounts(settings, family, event.currentTarget.checked))}
           />
         </label>
       {/if}

@@ -300,6 +300,27 @@ describe('OpenQuota dashboard', () => {
     expect(screen.getByRole('heading', { name: 'work@example.invalid' })).toBeVisible();
     await fireEvent.click(summary.getByRole('button', { name: 'Hide Codex accounts' }));
     expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
+    const options = screen.getByRole('button', { name: 'Codex account options' });
+    await fireEvent.click(options);
+    const manage = screen.getByRole('menuitem', { name: 'Manage accounts…' });
+    expect(manage).toHaveFocus();
+    await fireEvent.keyDown(manage, { key: 'ArrowDown' });
+    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Combine Codex accounts' });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveFocus();
+    await fireEvent.keyDown(toggle, { key: 'Escape' });
+    expect(options).toHaveFocus();
+    await fireEvent.contextMenu(options);
+    await fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Combine Codex accounts' }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('region', { name: 'Combined Codex limits' }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('heading', { name: 'work@example.invalid' })).toBeVisible();
+    await fireEvent.click(options);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Manage accounts…' }));
+    expect(screen.getByRole('checkbox', { name: 'Combine Codex accounts' })).not.toBeChecked();
   });
 
   it('keeps model reports independent of token and credit failures and uses only reported UTC days', async () => {
