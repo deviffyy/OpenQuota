@@ -15,6 +15,7 @@
     catalog: ProviderCatalogIndex;
     now: number;
     onSettingsChange: (settings: AppSettings) => void;
+    onMetricMenu: (event: MouseEvent, sourceId: string) => void;
     onToggle: () => void;
     children: Snippet;
   }
@@ -27,6 +28,7 @@
     catalog,
     now,
     onSettingsChange,
+    onMetricMenu,
     onToggle,
     children,
   }: Props = $props();
@@ -90,11 +92,17 @@
         <Icon name={expanded === row.key ? 'chevron-up' : 'chevron-down'} size={10} />
       </button>
     {/snippet}
-    {#if row.kind === 'quota'}
-      <QuotaMetric quota={{ ...row.data, label: title }} {heading} combined {...meter} />
-    {:else}
-      <ValueMetric label={title} metric={row.data} {heading} {...display} />
-    {/if}
+    <div
+      role="group"
+      aria-label={`${title} options`}
+      oncontextmenu={(event) => onMetricMenu(event, row.data.id)}
+    >
+      {#if row.kind === 'quota'}
+        <QuotaMetric quota={{ ...row.data, label: title }} {heading} combined {...meter} />
+      {:else}
+        <ValueMetric label={title} metric={row.data} {heading} {...display} />
+      {/if}
+    </div>
     {#if expanded === row.key}
       <div class="limit-members" role="group" aria-label={`${title} by account`}>
         {#if row.kind === 'quota'}

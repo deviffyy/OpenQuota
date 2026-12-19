@@ -213,6 +213,70 @@ describe('OpenQuota dashboard', () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith('sign_in_codex', expect.anything());
   });
 
+  it('applies combined limit actions together, including missing readings but not paused accounts', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const saved = structuredClone(settingsState);
+    const catalog = structuredClone(providerCatalog);
+    const active = 'codex@1234abcd';
+    const paused = 'codex@abcd1234';
+    for (const id of [active, paused]) {
+      const definition = structuredClone(catalog.providers.find((p) => p.id === 'codex')!);
+      const layout = structuredClone(saved.settings.providers.find((p) => p.id === 'codex')!);
+      for (const item of [definition, layout]) {
+        item.id = id;
+        for (const metric of item.metrics) metric.id = metric.id.replace('codex.', id + '.');
+      }
+      layout.enabled = id === active;
+      layout.metrics[1].pinned = id === paused;
+      catalog.providers.push(definition);
+      saved.settings.providers.push(layout);
+    }
+    catalog.profileProviderIds = [active, paused];
+    saved.settings.combinedAccounts = ['codex'];
+    const changes: AppSettings[] = [];
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_app_settings') return Promise.resolve(saved);
+      if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+        return Promise.resolve({ providers: { codex: codexState } });
+      if (cmd === 'save_app_settings') {
+        changes.push(args!.settings!);
+        return Promise.resolve({
+          ...saved,
+          settings: args!.settings,
+          settingsRevision: saved.settingsRevision + changes.length,
+        });
+      }
+      return fallback(cmd, args);
+    }, catalog);
+    render(App);
+    const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
+    const weekly = summary.getByRole('button', { name: 'Weekly · 1/2 by account' });
+    const choose = async (name: string) => {
+      const before = changes.length;
+      await fireEvent.contextMenu(weekly);
+      await fireEvent.click(screen.getByRole('menuitem', { name }));
+      await waitFor(() => expect(changes).toHaveLength(before + 1));
+      return changes[before].providers;
+    };
+    const expected = structuredClone(saved.settings.providers);
+    const weeklyMetrics = expected
+      .filter((p) => p.id === active || p.id === 'codex')
+      .map((p) => p.metrics.find((m) => m.id === p.id + '.weekly')!);
+    for (const metric of weeklyMetrics) metric.pinned = false;
+    expect(await choose('Unstar for all accounts')).toEqual(expected);
+    for (const metric of weeklyMetrics) metric.pinned = true;
+    expect(await choose('Star for all accounts')).toEqual(expected);
+    await fireEvent.click(summary.getByRole('button', { name: 'More Codex limits' }));
+    await fireEvent.contextMenu(summary.getByRole('button', { name: /Extra Usage.*by account/ }));
+    expect(screen.getByRole('menuitem', { name: 'Star for all accounts' })).toBeDisabled();
+    await fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Hide for all accounts' }), {
+      key: 'Escape',
+    });
+    for (const metric of weeklyMetrics) metric.enabled = false;
+    expect(await choose('Hide for all accounts')).toEqual(expected);
+    expect(weekly).not.toBeInTheDocument();
+  });
+
   it('opts into a combined view while preserving account details and individual pins', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const id = 'codex@1234abcd';

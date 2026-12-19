@@ -125,9 +125,14 @@
     y: number;
     groupTrigger?: HTMLButtonElement;
   } | null>(null);
-  let metricMenu = $state<{ providerId: string; metricId: string; x: number; y: number } | null>(
-    null,
-  );
+  type MetricTarget =
+    { providerId: string; metricId: string } | { family: string; sourceId: string };
+  let metricMenu = $state<{
+    target: MetricTarget;
+    x: number;
+    y: number;
+    trigger?: HTMLButtonElement;
+  } | null>(null);
   let demandMorphing = $state(false);
   let demandMorphTimer: ReturnType<typeof setTimeout> | undefined;
   const enabledProviders = $derived(
@@ -306,14 +311,14 @@
     };
     queueMicrotask(() => focusContextMenu(true));
   }
-  function openMetricMenu(event: MouseEvent, providerId: string, metricId: string) {
+  function openMetricMenu(event: MouseEvent, target: MetricTarget) {
     event.preventDefault();
     event.stopPropagation();
     providerMenu = null;
     const focusFirstItem = event.button !== 2;
     metricMenu = {
-      providerId,
-      metricId,
+      target,
+      trigger: event.target instanceof HTMLButtonElement ? event.target : undefined,
       x: Math.max(6, Math.min(event.clientX, window.innerWidth - 196)),
       y: Math.max(6, Math.min(event.clientY, window.innerHeight - 154)),
     };
@@ -331,6 +336,7 @@
       event.preventDefault();
       event.stopPropagation();
       providerMenu?.groupTrigger?.focus({ preventScroll: true });
+      metricMenu?.trigger?.focus({ preventScroll: true });
       providerMenu = null;
       metricMenu = null;
       return;
@@ -352,15 +358,40 @@
               : (current - 1 + items.length) % items.length;
     items[next].focus();
   }
-  function patchMetric(providerId: string, metricId: string, patch: Partial<MetricLayout>) {
-    const provider = settings.providers.find((item) => item.id === providerId);
-    if (!provider) return;
-    updateProvider({
-      ...provider,
-      metrics: provider.metrics.map((metric) =>
-        metric.id === metricId ? { ...metric, ...patch } : metric,
-      ),
+  function menuMetrics(target: MetricTarget) {
+    // Include configured copies even when an account has not reported this limit yet.
+    return enabledProviders.flatMap((provider) => {
+      const grouped = 'family' in target;
+      if (
+        grouped ? catalog.groupId(provider.id) !== target.family : provider.id !== target.providerId
+      )
+        return [];
+      const metric = provider.metrics.find(({ id }) => {
+        if (!grouped) return id === target.metricId;
+        const source = metricDefinition(id)?.source;
+        return (
+          source &&
+          'sourceId' in source &&
+          source.kind !== 'status' &&
+          source.sourceId === target.sourceId
+        );
+      });
+      return metric ? [{ provider, metric }] : [];
     });
+  }
+  function patchMetrics(items: ReturnType<typeof menuMetrics>, patch: Partial<MetricLayout>) {
+    const targets = new Map(items.map(({ provider, metric }) => [provider.id, metric.id]));
+    const providers = settings.providers.map((provider) => {
+      const id = targets.get(provider.id);
+      if (!id) return provider;
+      return {
+        ...provider,
+        metrics: provider.metrics.map((metric) =>
+          id === metric.id ? { ...metric, ...patch } : metric,
+        ),
+      };
+    });
+    onCustomizationChange({ ...settings, providers });
     metricMenu = null;
   }
   function hideProvider(providerId: string) {
@@ -567,6 +598,7 @@
           {catalog}
           {now}
           {onSettingsChange}
+          onMetricMenu={(event, sourceId) => openMetricMenu(event, { family: id, sourceId })}
           onToggle={beginDemandMorph}
           children={individualAccounts}
         />
@@ -720,7 +752,8 @@
             onEnd: onReorderEnd,
           }}
           animate:flip={reorderFlip(reducedMotion || demandMorphing)}
-          oncontextmenu={(event) => openMetricMenu(event, provider.id, metric.id)}
+          oncontextmenu={(event) =>
+            openMetricMenu(event, { providerId: provider.id, metricId: metric.id })}
         >
           <button
             class="metric-reorder-handle"
@@ -779,7 +812,8 @@
                   onEnd: onReorderEnd,
                 }}
                 animate:flip={reorderFlip(reducedMotion || demandMorphing)}
-                oncontextmenu={(event) => openMetricMenu(event, provider.id, metric.id)}
+                oncontextmenu={(event) =>
+                  openMetricMenu(event, { providerId: provider.id, metricId: metric.id })}
               >
                 <button
                   class="metric-reorder-handle"
@@ -825,6 +859,15 @@
   </section>
 {/snippet}
 
+{#snippet groupActions(id: string)}
+  <button type="button" role="menuitem" disabled={anyRefreshing} onclick={() => onRefreshGroup(id)}>
+    <Icon name="refresh" size={15} />Refresh {catalog.displayName(id)} accounts
+  </button>
+  <button type="button" role="menuitem" onclick={onAccounts}>
+    <Icon name="accounts" size={15} />Manage accounts…
+  </button>
+{/snippet}
+
 {#if providerMenu}
   {@const menuProvider = settings.providers.find((provider) => provider.id === providerMenu?.id)}
   {#if menuProvider}
@@ -836,17 +879,7 @@
       onkeydown={handleContextMenuKey}
     >
       {#if providerMenu.groupTrigger}
-        <button
-          type="button"
-          role="menuitem"
-          disabled={anyRefreshing}
-          onclick={() => onRefreshGroup(menuProvider.id)}
-        >
-          <Icon name="refresh" size={15} />Refresh {catalog.displayName(menuProvider.id)} accounts
-        </button>
-        <button type="button" role="menuitem" onclick={onAccounts}>
-          <Icon name="accounts" size={15} />Manage accounts…
-        </button>
+        {@render groupActions(menuProvider.id)}
         {#if catalog.combinableFamilies.includes(menuProvider.id)}
           {@const checked = settings.combinedAccounts?.includes(menuProvider.id) ?? false}
           <button
@@ -897,11 +930,11 @@
 {/if}
 
 {#if metricMenu}
-  {@const metricProvider = settings.providers.find(
-    (provider) => provider.id === metricMenu?.providerId,
-  )}
-  {@const menuMetric = metricProvider?.metrics.find((metric) => metric.id === metricMenu?.metricId)}
-  {#if metricProvider && menuMetric}
+  {@const target = metricMenu.target}
+  {@const items = menuMetrics(target)}
+  {@const combined = 'family' in target}
+  {@const pinned = items.some(({ metric }) => metric.pinned)}
+  {#if items.length}
     <div
       class="context-menu"
       style={`left:${metricMenu.x}px;top:${metricMenu.y}px`}
@@ -913,34 +946,42 @@
         class="danger"
         type="button"
         role="menuitem"
-        onclick={() => patchMetric(metricProvider.id, menuMetric.id, { enabled: false })}
-        ><Icon name="power" size={15} />Hide</button
+        onclick={() => patchMetrics(items, { enabled: false })}
+        ><Icon name="power" size={15} />{combined ? 'Hide for all accounts' : 'Hide'}</button
       >
-      {#if metricDefinition(menuMetric.id)?.pinnable}
+      {#if items.every(({ metric }) => metricDefinition(metric.id)?.pinnable)}
+        {@const full =
+          !pinned &&
+          items.some(({ provider }) => provider.metrics.filter((m) => m.pinned).length >= 2)}
         <button
           type="button"
           role="menuitem"
-          disabled={!menuMetric.pinned &&
-            metricProvider.metrics.filter((metric) => metric.pinned).length >= 2}
-          onclick={() =>
-            patchMetric(metricProvider.id, menuMetric.id, {
-              pinned: !menuMetric.pinned,
-            })}
-          ><Icon name={menuMetric.pinned ? 'star-filled' : 'star'} size={15} />{menuMetric.pinned
-            ? 'Unstar'
-            : 'Star for menu bar'}</button
+          disabled={full}
+          title={full ? 'Up to two stars per account' : undefined}
+          onclick={() => patchMetrics(items, { pinned: !pinned })}
         >
+          <Icon name={pinned ? 'star-filled' : 'star'} size={15} />
+          {#if combined}
+            {pinned ? 'Unstar for all accounts' : 'Star for all accounts'}
+          {:else}
+            {pinned ? 'Unstar' : 'Star for menu bar'}
+          {/if}
+        </button>
       {/if}
       <hr />
-      <button type="button" role="menuitem" onclick={() => onRefresh(metricProvider.id)}
-        ><Icon name="refresh" size={15} />Refresh {providerDisplayName(metricProvider.id)}</button
-      >
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => onOpenProviderCustomize(metricProvider.id)}
-        ><Icon name="sliders" size={15} />Customize…</button
-      >
+      {#if 'family' in target}
+        {@render groupActions(target.family)}
+      {:else}
+        <button type="button" role="menuitem" onclick={() => onRefresh(target.providerId)}
+          ><Icon name="refresh" size={15} />Refresh {providerDisplayName(target.providerId)}</button
+        >
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => onOpenProviderCustomize(target.providerId)}
+          ><Icon name="sliders" size={15} />Customize…</button
+        >
+      {/if}
     </div>
   {/if}
 {/if}
