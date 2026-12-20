@@ -87,9 +87,12 @@ pub fn label_accounts(groups: &mut [TextGroup], settings: &AppSettings, catalog:
             if id == family {
                 Some("D".into())
             } else {
-                siblings
-                    .filter(|p| p.id != family)
-                    .position(|p| p.id == *id)
+                // The alias map uses the same stable ID order as the registry labels.
+                catalog
+                    .account_aliases
+                    .keys()
+                    .filter(|key| provider_family(key) == family)
+                    .position(|key| key == id)
                     .map(|n| (n + 1).to_string())
             }
         });

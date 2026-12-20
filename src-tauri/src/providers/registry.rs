@@ -94,7 +94,11 @@ impl ProviderRegistry {
                 .push(definition_indices[id]);
         }
         let mut account_aliases = BTreeMap::new();
-        for (family, indices) in families {
+        for (family, mut indices) in families {
+            // A newly linked account is inserted next to the default, but
+            // persistent records load by ID. Number the same set consistently
+            // without changing the dashboard or registry order.
+            indices.sort_unstable_by_key(|&index| definitions[index].id.as_str());
             let kind = if api_key_provider_ids.contains(&family) {
                 "Key"
             } else {
@@ -530,6 +534,37 @@ mod tests {
 
     fn runtime(definition: ProviderDefinition) -> Arc<dyn UsageProvider> {
         Arc::new(StubProvider(definition))
+    }
+
+    #[test]
+    fn account_numbers_survive_a_restart_without_reordering_cards() {
+        use crate::menu_bar::{label_accounts, TextGroup};
+        let (first, second) = ("codex@10000000", "codex@20000000");
+        for order in [[second, first], [first, second]] {
+            let registry = ProviderRegistry::new(
+                ["codex", order[0], order[1]]
+                    .into_iter()
+                    .map(|id| runtime(definition(id)))
+                    .collect(),
+            )
+            .unwrap();
+            let catalog = registry.catalog();
+            assert_eq!(catalog.providers[1].id, order[0]);
+            assert_eq!(catalog.providers[2].id, order[1]);
+            assert_eq!(catalog.account_aliases[first], "Provider Account 1");
+            assert_eq!(catalog.account_aliases[second], "Provider Account 2");
+            let mut groups = [second, "codex", first].map(|id| TextGroup {
+                provider_id: id.into(),
+                account_badge: None,
+                values: vec![],
+            });
+            label_accounts(
+                &mut groups,
+                &crate::models::AppSettings::default(),
+                &catalog,
+            );
+            assert_eq!(groups.map(|g| g.account_badge.unwrap()), ["2", "D", "1"]);
+        }
     }
 
     #[test]

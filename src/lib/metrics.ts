@@ -19,6 +19,7 @@ export class ProviderCatalogIndex {
   readonly googleSignInFamilies: readonly string[];
   readonly #providersById: Map<string, ProviderDefinition>;
   readonly #profileIds: Set<string>;
+  readonly #accountAliases: Record<string, string>;
   readonly #localIds: Set<string>;
   readonly #browserIds: Set<string>;
   readonly #keyIds: Set<string>;
@@ -31,6 +32,7 @@ export class ProviderCatalogIndex {
 
   constructor(catalog: ProviderCatalog, hideAccountNames = false) {
     this.hideAccountNames = hideAccountNames;
+    this.#accountAliases = catalog.accountAliases ?? {};
     this.combinableFamilies = catalog.combinableFamilies ?? [];
     this.activityFamilies = catalog.activityFamilies ?? [];
     this.githubCliFamilies = catalog.githubCliFamilies ?? [];
@@ -39,7 +41,7 @@ export class ProviderCatalogIndex {
     this.googleSignInFamilies = catalog.googleSignInFamilies ?? [];
     this.providers = hideAccountNames
       ? catalog.providers.map((provider) => {
-          const alias = catalog.accountAliases?.[provider.id];
+          const alias = this.#accountAliases[provider.id];
           return alias ? { ...provider, displayName: alias } : provider;
         })
       : catalog.providers;
@@ -244,7 +246,17 @@ export class ProviderCatalogIndex {
     ) {
       return { name: `${prefix}${plan} · ${email}`, plan: null };
     }
-    const position = matches.findIndex((provider) => provider.id === id) + 1;
+    // Use the same account numbers as the menu bar, including when the
+    // automatic login moves between a linked account and a different member.
+    if (id === family) return { name: `${prefix}Default · ${email}`, plan };
+    const alias = this.#accountAliases[id];
+    if (alias)
+      return { name: `${grouped ? alias.replace(`${base} `, '') : alias} · ${email}`, plan };
+    const position =
+      matches
+        .map((p) => p.id)
+        .sort()
+        .indexOf(id) + 1;
     return { name: `${prefix}Account ${position} · ${email}`, plan };
   }
 

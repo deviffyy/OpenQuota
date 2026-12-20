@@ -109,6 +109,40 @@ describe('provider catalog index', () => {
       expect(single.accountTitle('codex', { providers: { codex: work } }).name).toBe('Codex');
     });
 
+    it('keeps account numbers consistent with private labels when equal plans load in a different order', () => {
+      const other = 'codex@9876abcd';
+      const accountAliases: Record<string, string> = {
+        [id]: 'Codex Account 1',
+        [other]: 'Codex Account 2',
+      };
+      const view = { providers: { codex: work, [other]: work, [id]: work } };
+      for (const ids of [
+        [other, id],
+        [id, other],
+      ]) {
+        const definitions = {
+          providers: [
+            main,
+            ...ids.map((key) => ({
+              ...main,
+              id: key,
+              displayName: accountAliases[key],
+              metrics: [],
+            })),
+          ],
+          profileProviderIds: ids,
+          accountAliases,
+        };
+        const open = new ProviderCatalogIndex(definitions);
+        const hidden = new ProviderCatalogIndex(definitions, true);
+        expect(open.accountTitle('codex', view, {}, true).name).toBe('Default · ' + email);
+        expect(open.accountTitle(id, view).name).toBe('Codex Account 1 · ' + email);
+        expect(open.accountTitle(other, view, {}, true).name).toBe('Account 2 · ' + email);
+        expect(hidden.accountTitle(other, view, {}, true).name).toBe('Account 2');
+        expect(open.accountTitle(id, view, { [id]: 'Team' }, true).name).toBe('Team');
+      }
+    });
+
     it('distinguishes workspaces sharing an email without displaying a plan twice', () => {
       const personal = { ...work, accountLabel: 'Work@example.invalid' };
       const business = { ...work, snapshot: { ...work.snapshot!, plan: 'Business' } };
