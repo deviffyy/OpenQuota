@@ -78,14 +78,24 @@ fn launch_command(path: &str, windows: bool) -> Option<String> {
             return None;
         }
         let path = path
-            .strip_prefix(r"\\?\")
-            .unwrap_or(path)
+            .strip_prefix(r"\\?\UNC\")
+            .map_or_else(
+                || path.strip_prefix(r"\\?\").unwrap_or(path).to_owned(),
+                |unc| format!(r"\\{unc}"),
+            )
             .replace('\'', "''");
         Some(format!("& {{ $previous = $env:CLAUDE_CONFIG_DIR; try {{ $env:CLAUDE_CONFIG_DIR = '{path}'; claude }} finally {{ $env:CLAUDE_CONFIG_DIR = $previous }} }}"))
     } else {
         let path = path.replace('\'', "'\\''");
         Some(format!("CLAUDE_CONFIG_DIR='{path}' claude"))
     }
+}
+
+pub(crate) fn profile_command(root: &Path) -> Result<String, &'static str> {
+    root.to_str()
+        .filter(|_| root.is_absolute())
+        .and_then(|path| launch_command(path, cfg!(windows)))
+        .ok_or("Choose a folder with a path supported by your terminal.")
 }
 
 pub(crate) fn initialize(root: &Path, settings: &str) -> Result<String, &'static str> {
@@ -95,11 +105,7 @@ pub(crate) fn initialize(root: &Path, settings: &str) -> Result<String, &'static
     if accounts::is_default_directory(&dir) {
         return Err("Choose a separate folder for the new Claude Code login.");
     }
-    let command = root
-        .to_str()
-        .filter(|_| root.is_absolute())
-        .and_then(|path| launch_command(path, cfg!(windows)))
-        .ok_or("Choose a folder with a path supported by your terminal.")?;
+    let command = profile_command(root)?;
     if fs::read_dir(&dir)
         .map_err(|_| "Cannot read that folder.")?
         .next()
@@ -113,6 +119,73 @@ pub(crate) fn initialize(root: &Path, settings: &str) -> Result<String, &'static
     temp.persist_noclobber(dir.join("settings.json"))
         .map_err(|_| error)?;
     Ok(command)
+}
+
+// Only the CLI status line can complete setup. A credentials file alone never
+// authorizes network access or links a partially initialized profile.
+pub(crate) async fn wait_for_report(
+    root: &Path,
+    cancel: &mut tokio::sync::oneshot::Receiver<()>,
+) -> Result<bool, String> {
+    let wait = async {
+        loop {
+            let dir = root.to_owned();
+            let ready = tauri::async_runtime::spawn_blocking(move || {
+                if !dir.is_dir() {
+                    return Err("The Claude Code folder is no longer available.");
+                }
+                Ok(enabled(&dir))
+            })
+            .await
+            .map_err(|_| "Cannot check the Claude Code folder.")??;
+            if ready {
+                return Ok(true);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = cancel => Ok(false),
+        result = wait => result,
+        _ = tokio::time::sleep(std::time::Duration::from_secs(600)) =>
+            Err("Still waiting for Claude Code. Once the status line runs, choose the existing folder.".into()),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn installed_cli() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .map(|home| home.join(".local/bin/claude.exe"))
+        .filter(|exe| exe.is_absolute() && exe.is_file())
+}
+
+#[cfg(windows)]
+pub(crate) fn open_new_profile(dir: &Path, settings: &str) -> Result<(), &'static str> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+    const ERROR: &str = "Could not open Claude Code. Copy the launch command instead.";
+    let exe = installed_cli().ok_or(ERROR)?;
+    // The user explicitly requested an interactive terminal. Never run a
+    // shell command or an executable supplied by the webview.
+    let file = dir.join("settings.json");
+    if !file
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == settings.len() as u64)
+        || fs::read_to_string(file).as_deref().ok() != Some(settings)
+        || accounts::is_default_directory(dir)
+        || fs::read_dir(dir).map_err(|_| ERROR)?.count() != 1
+    {
+        return Err("Profile already in use. Copy the launch command to reopen it.");
+    }
+    std::process::Command::new(exe)
+        .env("CLAUDE_CONFIG_DIR", dir)
+        .current_dir(dir)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()
+        .map_err(|_| ERROR)?;
+    Ok(())
 }
 
 pub(crate) fn run() -> bool {
@@ -290,12 +363,47 @@ mod tests {
     }
 
     #[test]
+    fn setup_waits_for_the_selected_status_line_and_respects_cancellation() {
+        tauri::async_runtime::block_on(async {
+            let dir = tempdir().unwrap();
+            let other = tempdir().unwrap();
+            let root = dir.path();
+            initialize(root, "{}").unwrap();
+            let identity = login(root, "work");
+            login(other.path(), "personal");
+            capture(other.path(), b"{}".as_slice(), Utc::now()).unwrap();
+            fs::write(root.join(".credentials.json"), "unrelated").unwrap();
+            let (cancel, mut stop) = tokio::sync::oneshot::channel();
+            let waiting = wait_for_report(root, &mut stop);
+            tokio::pin!(waiting);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(75), &mut waiting)
+                    .await
+                    .is_err()
+            );
+            cancel.send(()).unwrap();
+            assert!(!waiting.await.unwrap());
+            capture(root, b"{}".as_slice(), Utc::now()).unwrap();
+            let (_cancel, mut stop) = tokio::sync::oneshot::channel();
+            assert!(wait_for_report(root, &mut stop).await.unwrap());
+            assert!(read(root, &identity, Utc::now()).unwrap().1.is_empty());
+            assert_eq!(
+                fs::read_to_string(root.join(".credentials.json")).unwrap(),
+                "unrelated"
+            );
+        });
+    }
+
+    #[test]
     fn launch_command_quotes_the_selected_folder_and_scopes_the_environment() {
         let posix = super::launch_command("/home/a' b $USER", false).unwrap();
         assert_eq!(posix, r"CLAUDE_CONFIG_DIR='/home/a'\'' b $USER' claude");
         let ps = super::launch_command(r"C:\Work\O'Neil & $env", true).unwrap();
         assert!(ps.contains(r"'C:\Work\O''Neil & $env'"));
         assert!(ps.contains("finally { $env:CLAUDE_CONFIG_DIR = $previous }"));
+        assert!(super::launch_command(r"\\?\UNC\server\share\profile", true)
+            .unwrap()
+            .contains(r"'\\server\share\profile'"));
         assert!(super::launch_command("/bad\npath", false).is_none());
         assert!(super::launch_command("C:/a’b", true).is_none());
     }

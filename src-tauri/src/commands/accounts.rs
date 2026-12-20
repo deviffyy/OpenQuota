@@ -870,25 +870,34 @@ pub fn claude_statusline_settings() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn initialize_claude_profile(
-    popup: State<'_, crate::popup::PopupDismissGuard>,
+pub fn launch_claude_profile(
+    window: tauri::WebviewWindow,
+    pending: State<'_, crate::providers::AccountSignIn>,
+    settings: State<'_, Arc<SettingsService>>,
+    id: String,
+    open: bool,
 ) -> Result<Option<String>, String> {
-    let _dialog = popup.native_dialog();
-    let Some(folder) = rfd::AsyncFileDialog::new()
-        .set_title("Choose an empty folder for the new Claude Code settings.json")
-        .pick_folder()
-        .await
-    else {
-        return Ok(None);
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        let settings = claude_statusline_settings()?;
-        crate::providers::claude::statusline::initialize(folder.path(), &settings)
-            .map(Some)
-            .map_err(String::from)
-    })
-    .await
-    .map_err(|_| "Could not set up a Claude Code profile.")?
+    use crate::providers::claude::statusline;
+    if window.label() != crate::window::MAIN_WINDOW {
+        return Err("Profile unavailable.".into());
+    }
+    if let Some(link) = pending.link(&id) {
+        let dir = link.claude_profile.get().ok_or("Profile unavailable.")?;
+        #[cfg(windows)]
+        if open {
+            statusline::open_new_profile(dir, &claude_statusline_settings()?)?;
+            return Ok(None);
+        }
+        return Ok(Some(statusline::profile_command(dir)?));
+    }
+    if open || provider_family(&id) != "claude" {
+        return Err("This setup has ended.".into());
+    }
+    let runtime = settings.registry().runtime(&id).ok_or("Unknown profile.")?;
+    let dir = runtime
+        .local_profile_directory()
+        .ok_or("Unknown profile.")?;
+    Ok(Some(statusline::profile_command(dir)?))
 }
 
 #[tauri::command]
@@ -899,9 +908,18 @@ pub async fn link_local_profile(
     settings: State<'_, Arc<SettingsService>>,
     family: String,
     provider_id: Option<String>,
+    setup: Option<bool>,
 ) -> Result<Option<BootstrapState>, String> {
     use crate::providers::claude;
+    let setup = setup.unwrap_or_default();
+    if setup && (family != "claude" || provider_id.is_some()) {
+        return Err("Choose a new Claude Code profile.".into());
+    }
     let (family, title) = match family.as_str() {
+        "claude" if setup => (
+            "claude",
+            "Choose an empty folder for the new Claude Code settings.json",
+        ),
         "claude" => ("claude", "Select a Claude Code configuration folder"),
         "cursor" => ("cursor", "Select a Cursor user data folder"),
         "grok" => ("grok", "Select a Grok home containing auth.json"),
@@ -919,6 +937,11 @@ pub async fn link_local_profile(
                 .ok_or("Unknown local profile.")
         })
         .transpose()?;
+    let mut attempt = if setup {
+        Some(app.state::<crate::providers::AccountSignIn>().begin()?)
+    } else {
+        None
+    };
     let dialog = popup.native_dialog();
     let Some(folder) = rfd::AsyncFileDialog::new()
         .set_title(title)
@@ -928,6 +951,41 @@ pub async fn link_local_profile(
         return Ok(None);
     };
     drop(dialog);
+    let folder = folder.path().to_owned();
+    if let Some((cancel, link)) = attempt.as_mut() {
+        if cancel.try_recv().is_ok() {
+            return Ok(None);
+        }
+        let target = folder.clone();
+        let home = tauri::async_runtime::spawn_blocking(move || {
+            let home = target
+                .canonicalize()
+                .map_err(|_| "Cannot read that folder.")?;
+            claude::statusline::initialize(&home, &claude_statusline_settings()?)?;
+            Ok::<_, String>(home)
+        })
+        .await
+        .map_err(|_| "Could not set up a Claude Code profile.")??;
+        if cancel.try_recv().is_ok() {
+            return Ok(None);
+        }
+        link.claude_profile
+            .set(home.clone())
+            .map_err(|_| "Profile already prepared.")?;
+        #[cfg(windows)]
+        let can_open = claude::statusline::installed_cli().is_some();
+        #[cfg(not(windows))]
+        let can_open = false;
+        app.emit_to(
+            crate::window::MAIN_WINDOW,
+            "account-login-prompt",
+            serde_json::json!({"id":link.id, "code":null,"opened":false,"canOpenClaude":can_open}),
+        )
+        .map_err(|_| "Could not show the Claude Code instructions.")?;
+        if !claude::statusline::wait_for_report(&home, cancel).await? {
+            return Ok(None);
+        }
+    }
     let storage = app.state::<Arc<Storage>>().inner().clone();
     let pricing = app
         .state::<Arc<crate::pricing::PricingStore>>()
@@ -939,7 +997,6 @@ pub async fn link_local_profile(
         .map(str::to_owned);
     let (home, runtime, reading) = tauri::async_runtime::spawn_blocking(move || {
         let home = folder
-            .path()
             .canonicalize()
             .map_err(|_| "Cannot read that folder.")?;
         let runtime = match family {
@@ -963,6 +1020,14 @@ pub async fn link_local_profile(
     let path = home.to_str().ok_or("This folder path is not supported.")?;
     {
         let _guard = settings.lock_command_mutation().await;
+        if let Some((cancel, link)) = attempt.as_mut() {
+            if cancel.try_recv().is_ok() {
+                return Ok(None);
+            }
+            if link.claude_profile.get() != Some(&home) {
+                return Err("The Claude Code folder changed. Try again.".into());
+            }
+        }
         match (previous, settings.registry().runtime(&id)) {
             (None, None) => {}
             (None, Some(_)) => return Err("This account is already connected.".into()),

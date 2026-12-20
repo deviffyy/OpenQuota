@@ -44,7 +44,12 @@ export function signInCodex(providerId?: string) {
   return invoke<BootstrapState | null>('sign_in_codex', { providerId: providerId ?? null });
 }
 
-export type LoginPrompt = { id: string; code: string | null; opened: boolean };
+export type LoginPrompt = {
+  id: string;
+  code: string | null;
+  opened: boolean;
+  canOpenClaude?: boolean;
+};
 
 export function accountSignInLink(id: string, open: boolean) {
   return invoke<string | null>('account_sign_in_link', { id, open });
@@ -99,16 +104,20 @@ export function removeLinkedAccount(providerId: string) {
   return invoke<BootstrapState>('remove_linked_account', { providerId });
 }
 
-export function initializeClaudeProfile() {
-  return invoke<string | null>('initialize_claude_profile');
+export function launchClaudeProfile(id: string, open: boolean) {
+  return invoke<string | null>('launch_claude_profile', { id, open });
 }
 
 export function claudeStatuslineSettings() {
   return invoke<string>('claude_statusline_settings');
 }
 
-export function linkLocalProfile(family: string, providerId: string | null) {
-  return invoke<BootstrapState | null>('link_local_profile', { family, providerId });
+export function linkLocalProfile(family: string, providerId: string | null, setup = false) {
+  return invoke<BootstrapState | null>('link_local_profile', {
+    family,
+    providerId,
+    ...(setup ? { setup } : {}),
+  });
 }
 
 export function removeLocalProfile(providerId: string) {

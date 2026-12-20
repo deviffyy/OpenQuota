@@ -535,7 +535,7 @@ pub fn run() {
             commands::accounts::remove_linked_account,
             commands::accounts::link_local_profile,
             commands::accounts::claude_statusline_settings,
-            commands::accounts::initialize_claude_profile,
+            commands::accounts::launch_claude_profile,
             commands::accounts::remove_local_profile,
             commands::accounts::add_opencode_workspace,
             commands::accounts::save_key_profile,

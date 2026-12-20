@@ -2359,96 +2359,120 @@ describe('OpenQuota dashboard', () => {
     ).toHaveLength(savesAfterRename);
   });
 
-  it('links, relinks and removes a local Claude profile without touching browser sign-in', async () => {
-    const fallback = mocks.invoke.getMockImplementation()!;
-    const id = 'claude@1234abcd';
-    const catalog = structuredClone(providerCatalog);
-    const extra = structuredClone(catalog.providers.find((p) => p.id === 'claude')!);
-    extra.id = id;
-    extra.displayName = 'Claude — Work';
-    catalog.providers.push(extra);
-    catalog.localProfileIds = [id];
-    const settings = structuredClone(settingsState);
-    for (const m of extra.metrics) m.id = m.id.replace('claude.', id + '.');
-    settings.renamableProviderIds.push(id);
-    settings.settings.providers.push({
-      id,
-      enabled: true,
-      detected: true,
-      expanded: false,
-      metrics: [{ id: id + '.session', enabled: true, section: 'alwaysVisible', pinned: true }],
-    });
-    settings.settingsRevision++;
-    settings.accountRevision++;
-    const state = structuredClone(claudeState);
-    state.snapshot!.providerId = id;
-    state.source = 'cache';
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    const snippet = JSON.stringify({
-      statusLine: { type: 'command', command: "'/Apps/quota' claude-statusline" },
-    });
-    const link = vi
-      .fn()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({
-        catalog,
-        settings,
-        usage: { providers: { ...liveState.providers, [id]: state } },
-      })
-      .mockRejectedValueOnce('Select the same Claude account and organization to reconnect.');
-    mockInvoke((cmd, args) => {
-      if (cmd === 'claude_statusline_settings') return Promise.resolve(snippet);
-      if (cmd === 'link_local_profile') return link(args);
-      if (cmd === 'remove_local_profile')
-        return Promise.resolve({
-          catalog: providerCatalog,
-          usage: liveState,
-          settings: settingsState,
-        });
-      return fallback(cmd, args);
-    });
-    render(App);
-    await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
-    await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
-    expect(writeText).not.toHaveBeenCalled();
-    await fireEvent.click(await screen.findByRole('button', { name: 'Copy status line settings' }));
-    expect(await screen.findByText('Settings copied')).toBeVisible();
-    expect(writeText).toHaveBeenCalledWith(snippet);
-    expect(screen.queryByText(/\/Apps\/quota/)).not.toBeInTheDocument();
-    const folder = screen.getByRole('button', { name: /Choose Claude Code folder/ });
-    await fireEvent.click(folder);
-    expect(link).toHaveBeenCalledWith({ family: 'claude', providerId: null });
-    await waitFor(() => expect(folder).toBeEnabled());
-    await fireEvent.click(folder);
-    expect(await screen.findByRole('heading', { name: 'Claude — Work' })).toBeVisible();
-    await fireEvent.click(screen.getByRole('button', { name: /Relink folder/ }));
-    expect(await screen.findByText(/Select the same Claude account/)).toBeVisible();
-    expect(link).toHaveBeenLastCalledWith({ family: 'claude', providerId: id });
-    expect(screen.queryByText('Sign in again')).not.toBeInTheDocument();
-    await fireEvent.click(screen.getByText('Remove account…'));
-    expect(screen.getByText(/Claude Code will stay signed in/)).toBeVisible();
-    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeVisible();
-    expect(mocks.invoke).toHaveBeenCalledWith('remove_local_profile', { providerId: id });
-    expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
-  });
+  it.each([false, true])(
+    'links, relinks and removes a Claude profile after setup or folder selection (setup %s)',
+    async (setup) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const id = 'claude@1234abcd';
+      const catalog = structuredClone(providerCatalog);
+      const extra = structuredClone(catalog.providers.find((p) => p.id === 'claude')!);
+      extra.id = id;
+      extra.displayName = 'Claude — Work';
+      catalog.providers.push(extra);
+      catalog.localProfileIds = [id];
+      const settings = structuredClone(settingsState);
+      for (const m of extra.metrics) m.id = m.id.replace('claude.', id + '.');
+      settings.renamableProviderIds.push(id);
+      settings.settings.providers.push({
+        id,
+        enabled: true,
+        detected: true,
+        expanded: false,
+        metrics: [{ id: id + '.session', enabled: true, section: 'alwaysVisible', pinned: true }],
+      });
+      settings.settingsRevision++;
+      settings.accountRevision++;
+      const state = structuredClone(claudeState);
+      state.snapshot!.providerId = id;
+      state.source = 'cache';
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      const snippet = JSON.stringify({
+        statusLine: { type: 'command', command: "'/Apps/quota' claude-statusline" },
+      });
+      const link = vi
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          catalog,
+          settings,
+          usage: { providers: { ...liveState.providers, [id]: state } },
+        })
+        .mockRejectedValueOnce('Select the same Claude account and organization to reconnect.');
+      mockInvoke((cmd, args) => {
+        if (cmd === 'claude_statusline_settings') return Promise.resolve(snippet);
+        if (cmd === 'launch_claude_profile') return Promise.resolve('launch locally');
+        if (cmd === 'link_local_profile') return link(args);
+        if (cmd === 'remove_local_profile')
+          return Promise.resolve({
+            catalog: providerCatalog,
+            usage: liveState,
+            settings: settingsState,
+          });
+        return fallback(cmd, args);
+      });
+      render(App);
+      await fireEvent.click((await screen.findByText('Options')).closest('summary')!);
+      await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+      expect(writeText).not.toHaveBeenCalled();
+      await fireEvent.click(
+        await screen.findByRole('button', { name: 'Copy status line settings' }),
+      );
+      expect(await screen.findByText('Settings copied')).toBeVisible();
+      expect(writeText).toHaveBeenCalledWith(snippet);
+      expect(screen.queryByText(/\/Apps\/quota/)).not.toBeInTheDocument();
+      const folder = screen.getByRole('button', { name: /Choose Claude Code folder/ });
+      const start = setup ? screen.getByRole('button', { name: 'Set up new profile…' }) : folder;
+      await fireEvent.click(start);
+      expect(link).toHaveBeenCalledWith({
+        family: 'claude',
+        providerId: null,
+        ...(setup ? { setup: true } : {}),
+      });
+      await waitFor(() => expect(start).toBeEnabled());
+      await fireEvent.click(
+        setup ? screen.getByRole('button', { name: 'Set up new profile…' }) : folder,
+      );
+      expect(await screen.findByRole('heading', { name: 'Claude — Work' })).toBeVisible();
+      expect(link).toHaveBeenCalledTimes(2);
+      expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_account_sign_in');
+      await fireEvent.click(screen.getByRole('button', { name: 'Copy launch command' }));
+      expect(mocks.invoke).toHaveBeenCalledWith('launch_claude_profile', { id, open: false });
+      expect(writeText).toHaveBeenLastCalledWith('launch locally');
+      await fireEvent.click(screen.getByRole('button', { name: /Relink folder/ }));
+      expect(await screen.findByText(/Select the same Claude account/)).toBeVisible();
+      expect(link).toHaveBeenLastCalledWith({ family: 'claude', providerId: id });
+      expect(screen.queryByText('Sign in again')).not.toBeInTheDocument();
+      await fireEvent.click(screen.getByText('Remove account…'));
+      expect(screen.getByText(/Claude Code will stay signed in/)).toBeVisible();
+      await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+      expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeVisible();
+      expect(mocks.invoke).toHaveBeenCalledWith('remove_local_profile', { providerId: id });
+      expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
+    },
+  );
 
   it('prepares a separate Claude folder only on request and keeps the launch command private', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     const command = "CLAUDE_CONFIG_DIR='/tmp/private' claude";
+    let cancel!: () => void;
     const setup = vi
       .fn()
       .mockResolvedValueOnce(null)
       .mockRejectedValueOnce('Choose an empty folder.')
-      .mockResolvedValueOnce(command);
+      .mockImplementation(() => new Promise((resolve) => (cancel = () => resolve(null))));
     mockInvoke((cmd, args) => {
       if (cmd === 'claude_statusline_settings') return Promise.resolve('settings');
-      if (cmd === 'initialize_claude_profile') return setup();
+      if (cmd === 'link_local_profile') return setup(args);
+      if (cmd === 'launch_claude_profile') return Promise.resolve(args?.open ? null : command);
+      if (cmd === 'cancel_account_sign_in') {
+        cancel();
+        return Promise.resolve();
+      }
       return fallback(cmd, args);
     });
     render(App);
@@ -2461,11 +2485,28 @@ describe('OpenQuota dashboard', () => {
     await click('Set up new profile…');
     expect(await screen.findByRole('alert')).toHaveTextContent('Choose an empty folder.');
     await click('Set up new profile…');
+    expect(setup).toHaveBeenLastCalledWith({ family: 'claude', providerId: null, setup: true });
+    const prompt = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')![1];
+    const ready = { payload: { id: 'attempt', code: null, opened: false, canOpenClaude: true } };
+    prompt(ready);
     expect(await screen.findByText(/Profile ready/)).toBeVisible();
     expect(screen.queryByText(/tmp\/private/)).not.toBeInTheDocument();
     expect(writeText).not.toHaveBeenCalled();
+    await click('Open Claude Code');
+    expect(mocks.invoke).toHaveBeenCalledWith('launch_claude_profile', {
+      id: 'attempt',
+      open: true,
+    });
+    const hidden = mocks.listen.mock.calls.find(([name]) => name === 'main-window-hidden')![1];
+    hidden({ payload: undefined });
+    expect(await screen.findByText('Waiting for Claude Code…')).toBeVisible();
     await click('Copy launch command');
     expect(writeText).toHaveBeenCalledWith(command);
+    expect(screen.queryByText(/tmp\/private/)).not.toBeInTheDocument();
+    await click('Cancel setup');
+    await screen.findByRole('button', { name: 'Set up new profile…' });
+    prompt(ready);
+    expect(screen.queryByText(/Profile ready/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Choose Claude Code folder…' })).toBeVisible();
   });
 

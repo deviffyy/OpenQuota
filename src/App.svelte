@@ -95,6 +95,7 @@
   let connectionError = $state<string | null>(null);
   const signingIn = $derived(
     accountPending === 'cliLogin' ||
+      accountPending === 'claudeSetup' ||
       accountPending === 'githubDevice' ||
       accountPending === 'grokDevice' ||
       accountPending === 'googleCode' ||
@@ -348,10 +349,10 @@
         state = await signInCli(family, family === id ? undefined : id, options);
       } else if (action === 'console') state = await signInOpenCode(id);
       else if (action === 'folder') state = await addCodexProfile();
-      else if (action === 'localProfile') {
+      else if (action === 'localProfile' || action === 'claudeSetup') {
         if (!id) return false;
         const family = catalog.groupId(id);
-        state = await linkLocalProfile(family, family === id ? null : id);
+        state = await linkLocalProfile(family, family === id ? null : id, action === 'claudeSetup');
       } else if (action === 'credentialFile') state = await linkDevinProfile(id);
       else if (action === 'device') state = await signInCodexWithDevice(id);
       else state = await signInCodex(id);
@@ -1072,7 +1073,7 @@
       </header>
     {/if}
     <div class="content" class:content--chrome={screen !== 'dashboard'}>
-      {#if loginPrompt && signingIn && (screen.startsWith('add:') || screen.startsWith('provider:'))}
+      {#if loginPrompt && signingIn && accountPending !== 'claudeSetup' && (screen.startsWith('add:') || screen.startsWith('provider:'))}
         {#key loginPrompt.id}
           <AccountLoginPrompt
             prompt={loginPrompt}
@@ -1154,6 +1155,7 @@
                 onEdit={() => (connectionError = null)}
                 pending={accountPending !== null}
                 {signingIn}
+                setupPrompt={accountPending === 'claudeSetup' ? loginPrompt : null}
                 onCancel={cancelSignIn}
               />
             {:else if screen === 'customize' || screen === 'accounts'}

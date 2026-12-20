@@ -8,6 +8,7 @@
     | 'device'
     | 'folder'
     | 'localProfile'
+    | 'claudeSetup'
     | 'credentialFile'
     | 'workspace'
     | 'apiKey'
@@ -17,7 +18,7 @@
 </script>
 
 <script lang="ts">
-  import { listCopilotLogins } from './backend';
+  import { listCopilotLogins, type LoginPrompt } from './backend';
   import type { ProviderCatalogIndex } from './metrics';
   import ProviderIcon from './ProviderIcon.svelte';
   import Icon from './Icon.svelte';
@@ -32,6 +33,7 @@
     onEdit,
     pending,
     signingIn,
+    setupPrompt,
     onCancel,
   }: {
     catalog: ProviderCatalogIndex;
@@ -41,6 +43,7 @@
     onEdit: () => void;
     pending: boolean;
     signingIn: boolean;
+    setupPrompt: LoginPrompt | null;
     onCancel: () => void;
   } = $props();
 
@@ -103,7 +106,16 @@
     </div>
   {:else}
     <h2><ProviderIcon providerId={selected.id} size={22} />{selected.name}</h2>
-    {#if signingIn}
+    {#if selected.id === 'claude'}
+      <ClaudeProfileSetup
+        {pending}
+        {signingIn}
+        {setupPrompt}
+        {onCancel}
+        onSetup={() => onConnect('claudeSetup', 'claude')}
+        onChoose={() => onConnect('localProfile', 'claude')}
+      />
+    {:else if signingIn}
       <p role="status" aria-live="polite">
         {selected.id === 'opencode'
           ? 'Choose a workspace in OpenCode Console.'
@@ -149,8 +161,6 @@
         disabled={pending}
         onclick={() => onConnect('googleCode', selected?.id)}>Use a sign-in code</button
       >
-    {:else if selected.id === 'claude'}
-      <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile', 'claude')} />
     {:else if catalog.usesProfileFolder(selected.id)}
       {#if selected.id === 'grok'}
         <p>

@@ -13,6 +13,7 @@
   import ProviderApiKeySection from './ProviderApiKeySection.svelte';
   import ProviderNameSection from './ProviderNameSection.svelte';
   import AccountKeyForm from './AccountKeyForm.svelte';
+  import ClaudeProfileLaunch from './ClaudeProfileLaunch.svelte';
   import { reorderFlip } from './motion';
   import { pointerReorder } from './pointerReorder';
   import { canRenameProvider } from './providerNames';
@@ -248,8 +249,9 @@
           {:else if catalog.usesProfileFolder(provider.id)}
             To renew access, sign in again with this profile. Relink only the same account.
           {:else}
-            To renew access, sign in again in Claude Code. Relink a folder only for the same account
-            and organization.
+            Run this command to reopen the profile in Claude Code. Relink a folder only for the same
+            account and organization.
+            <ClaudeProfileLaunch id={provider.id} disabled={pending} />
           {/if}
         </p>
       {/if}

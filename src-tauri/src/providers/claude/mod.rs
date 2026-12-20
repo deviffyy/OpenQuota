@@ -759,6 +759,13 @@ impl crate::providers::UsageProvider for ClaudeProvider {
         ) && crate::providers::is_account_provider_id(self.provider_id())
     }
 
+    fn local_profile_directory(&self) -> Option<&std::path::Path> {
+        match &self.credential_scope {
+            ClaudeCredentialScope::StatusLine { path } if self.is_local_profile() => Some(path),
+            _ => None,
+        }
+    }
+
     fn account_identity(&self) -> Option<&str> {
         self.account_identity.as_deref()
     }
@@ -1010,6 +1017,48 @@ mod tests {
 
     fn refresh(service: &Arc<ProviderService>, force: bool) -> ProviderViewState {
         tauri::async_runtime::block_on(service.refresh("claude", force))
+    }
+
+    #[test]
+    fn same_email_in_two_organizations_keeps_local_limits_and_launch_folders_separate() {
+        let dir = tempdir().unwrap();
+        let db = Arc::new(Storage::open(&dir.path().join("profiles.db")).unwrap());
+        let pricing = Arc::new(PricingStore::new(dir.path().join("pricing")).unwrap());
+        let prepare = |org: &str, used: u8| {
+            let path = dir.path().join(org);
+            fs::create_dir(&path).unwrap();
+            let account = serde_json::json!({"oauthAccount":{
+                "accountUuid":"same","organizationUuid":org,"emailAddress":"same@example.invalid"
+            }});
+            fs::write(path.join(".claude.json"), account.to_string()).unwrap();
+            let now = Utc::now();
+            let report = serde_json::json!({"rate_limits":{"five_hour":{
+                "used_percentage":used,"resets_at":now.timestamp()+3600
+            }}});
+            super::statusline::capture(&path, report.to_string().as_bytes(), now).unwrap();
+            let profile =
+                super::prepare_local_profile(db.clone(), pricing.clone(), path.clone()).unwrap();
+            assert_eq!(profile.local_profile_directory(), Some(path.as_path()));
+            profile
+        };
+        let work = prepare("work", 74);
+        let personal = prepare("personal", 18);
+        assert_ne!(work.account_identity(), personal.account_identity());
+        assert_ne!(work.definition().id, personal.definition().id);
+        assert_eq!(
+            work.refresh_for_service().unwrap().snapshot.quotas[0].used_percent,
+            74.0
+        );
+        fs::copy(
+            dir.path().join("personal/.claude.json"),
+            dir.path().join("work/.claude.json"),
+        )
+        .unwrap();
+        assert!(work.refresh_for_service().is_err());
+        assert_eq!(
+            personal.refresh_for_service().unwrap().snapshot.quotas[0].used_percent,
+            18.0
+        );
     }
 
     #[test]

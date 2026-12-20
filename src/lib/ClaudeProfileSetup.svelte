@@ -1,15 +1,28 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { claudeStatuslineSettings, initializeClaudeProfile } from './backend';
+  import { claudeStatuslineSettings, type LoginPrompt } from './backend';
+  import ClaudeProfileLaunch from './ClaudeProfileLaunch.svelte';
+  import { desktopPlatform } from './platform';
 
-  let { pending, onChoose }: { pending: boolean; onChoose: () => void } = $props();
+  let {
+    pending,
+    signingIn,
+    setupPrompt,
+    onSetup,
+    onChoose,
+    onCancel,
+  }: {
+    pending: boolean;
+    signingIn: boolean;
+    setupPrompt: LoginPrompt | null;
+    onSetup: () => void;
+    onChoose: () => void;
+    onCancel: () => void;
+  } = $props();
   let settings = $state('');
   let copied = $state(false);
   let failed = $state(false);
-  let preparing = $state(false);
-  let launch = $state('');
   let error = $state('');
-  const busy = $derived(pending || preparing);
 
   onMount(() => {
     void claudeStatuslineSettings()
@@ -17,24 +30,10 @@
       .catch(() => (failed = true));
   });
 
-  async function prepare() {
-    if (busy) return;
-    preparing = true;
-    error = '';
-    try {
-      launch = (await initializeClaudeProfile()) ?? '';
-      copied = false;
-    } catch (message) {
-      error = typeof message === 'string' ? message : 'Could not set up the profile.';
-    } finally {
-      preparing = false;
-    }
-  }
-
   async function copy() {
     error = '';
     try {
-      await navigator.clipboard.writeText(launch || settings);
+      await navigator.clipboard.writeText(settings);
       copied = true;
     } catch {
       error = 'Could not copy to the clipboard. Try again.';
@@ -43,21 +42,27 @@
 </script>
 
 <div class="local-help">
-  {#if launch}
-    <p>
-      Profile ready. Run the command in {launch.startsWith('&') ? 'PowerShell' : 'your terminal'}
-      and sign in with Claude Code. When the status line shows usage, choose the same folder below.
-    </p>
-    <button type="button" class="primary" disabled={busy} onclick={copy}>
-      {copied ? 'Command copied' : 'Copy launch command'}
-    </button>
+  {#if signingIn}
+    {#if setupPrompt}
+      <p role="status">
+        Profile ready. {setupPrompt.canOpenClaude
+          ? 'Open Claude Code'
+          : 'Run the command in ' +
+            (desktopPlatform() === 'windows' ? 'PowerShell' : 'your terminal')} and sign in there. OpenQuota
+        will connect this profile when the status line runs.
+      </p>
+      <ClaudeProfileLaunch id={setupPrompt.id} canOpen={setupPrompt.canOpenClaude} />
+    {:else}
+      <p role="status">Preparing profile…</p>
+    {/if}
+    <button type="button" onclick={onCancel}>Cancel setup</button>
   {:else}
     {#if !failed}
       <p>
         For a new login, pick an empty folder. OpenQuota will create
         <code>settings.json</code> there with the Claude Code status line.
       </p>
-      <button type="button" class="primary" disabled={!settings || busy} onclick={prepare}>
+      <button type="button" class="primary" disabled={!settings || pending} onclick={onSetup}>
         Set up new profile…
       </button>
     {/if}
@@ -70,13 +75,13 @@
         Use the full path to OpenQuota followed by <code>claude-statusline</code>.
       </p>
     {:else}
-      <button type="button" disabled={!settings || busy} onclick={copy}>
+      <button type="button" disabled={!settings || pending} onclick={copy}>
         {copied ? 'Settings copied' : 'Copy status line settings'}
       </button>
     {/if}
+    {#if error}<p role="alert">{error}</p>{/if}
+    <button type="button" disabled={pending} onclick={onChoose}>Choose Claude Code folder…</button>
   {/if}
-  {#if error}<p role="alert">{error}</p>{/if}
-  <button type="button" disabled={busy} onclick={onChoose}>Choose Claude Code folder…</button>
 </div>
 
 <style>

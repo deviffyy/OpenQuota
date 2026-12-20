@@ -55,11 +55,15 @@ times that Claude Code supplied. It has no access to model-specific limits or pl
 
 For a new login, open **Accounts → Add account → Claude Code → Set up new profile…**.
 Choose an empty folder outside your default Claude Code configuration. OpenQuota creates
-`settings.json` with the status line in that folder. Copy the launch command, run it in
-PowerShell on Windows or a POSIX shell on macOS or Linux, and sign in through Claude Code.
-The command applies the separate configuration to that session. Use it again to update
-the profile. When the status line reports usage, select **Choose Claude Code folder…**
-and pick the same folder.
+`settings.json` with the status line in that folder. On Windows, choose **Open Claude Code**
+if the native CLI is installed in its default location. Otherwise copy the launch command
+and run it in PowerShell on Windows or a POSIX shell on macOS or Linux. Sign in through
+Claude Code using the separate [configuration directory](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts).
+
+OpenQuota waits up to ten minutes for the first status line report and links the profile
+automatically, even with the panel hidden. A profile can appear before Claude Code reports
+its limits. To resume after cancelling or timing out, use **Choose Claude Code folder…**
+once the status line runs. Cancelling stops the wait and leaves your local files in place.
 
 To connect an existing profile, keep your settings and add the status line manually.
 
@@ -74,7 +78,8 @@ To connect an existing profile, keep your settings and add the status line manua
    **Accounts → Add account → Claude Code → Choose Claude Code folder** and pick that
    directory. Limits appear after Claude Code reports them on a supported plan.
 
-If the profile already appears under **Accounts**, open that card. Use **Relink folder**
+If the profile already appears under **Accounts**, open that card. **Copy launch command**
+lets you reopen that configuration to renew the login through Claude Code. Use **Relink folder**
 to move it to a new directory for the same user and organization. **Remove account**
 stops tracking the profile without changing your Claude Code login or files. Automatic
 discovery still checks hidden home folders and folders under `~/.config` for other logins.

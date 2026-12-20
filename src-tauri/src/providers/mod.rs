@@ -70,6 +70,7 @@ struct PendingSignIn {
 pub(crate) struct SignInLink {
     pub id: String,
     pub url: OnceLock<zeroize::Zeroizing<String>>,
+    pub claude_profile: OnceLock<std::path::PathBuf>,
 }
 
 impl AccountSignIn {
@@ -85,6 +86,7 @@ impl AccountSignIn {
         let link = Arc::new(SignInLink {
             id: uuid::Uuid::new_v4().to_string(),
             url: OnceLock::new(),
+            claude_profile: OnceLock::new(),
         });
         *pending = Some(PendingSignIn {
             cancel: send,
@@ -97,10 +99,9 @@ impl AccountSignIn {
     pub fn link(&self, id: &str) -> Option<Arc<SignInLink>> {
         let pending = self.0.lock().ok()?;
         let attempt = pending.as_ref().filter(|p| !p.cancel.is_closed())?;
-        attempt
-            .link
-            .upgrade()
-            .filter(|link| link.id == id && link.url.get().is_some())
+        attempt.link.upgrade().filter(|link| {
+            link.id == id && (link.url.get().is_some() || link.claude_profile.get().is_some())
+        })
     }
 
     pub fn request_code(
@@ -391,6 +392,10 @@ pub trait UsageProvider: Send + Sync {
     // Local profiles own their log history. Keep them out of shared-history groups.
     fn is_local_profile(&self) -> bool {
         false
+    }
+
+    fn local_profile_directory(&self) -> Option<&std::path::Path> {
+        None
     }
 
     fn is_browser_profile(&self) -> bool {
