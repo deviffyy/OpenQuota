@@ -834,6 +834,9 @@ impl TestServer {
                         continue;
                     }
                 };
+                // Windows can carry the listener's nonblocking mode into the
+                // accepted socket. Wait for the whole request, including the form.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
