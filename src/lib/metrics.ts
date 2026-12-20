@@ -93,6 +93,10 @@ export class ProviderCatalogIndex {
     return this.credentialFileFamilies.includes(this.groupId(id));
   }
 
+  usesCliSignIn(id: string) {
+    return this.usesGoogleSignIn(id) || this.usesCredentialFile(id);
+  }
+
   usesGoogleSignIn(id: string) {
     return this.googleSignInFamilies.includes(this.groupId(id));
   }
@@ -204,7 +208,11 @@ export class ProviderCatalogIndex {
       return this.usesProfileFolder(id) ? 'Profile folder' : 'Claude Code status line';
     if (this.isKeyProfile(id)) return this.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
     if (this.isBrowserProfile(id))
-      return this.usesGoogleSignIn(id) ? 'Google sign-in' : 'ChatGPT sign-in';
+      return this.usesGoogleSignIn(id)
+        ? 'Google sign-in'
+        : this.usesCliSignIn(id)
+          ? this.displayName(this.groupId(id)) + ' sign-in'
+          : 'ChatGPT sign-in';
     if (this.isConnectedProfile(id) && this.usesGitHubCli(id)) return 'GitHub CLI';
     if (this.isConnectedProfile(id) && this.usesCredentialFile(id)) return 'CLI credentials file';
     return this.isConnectedProfile(id) ? 'Connected profile' : 'Auto-detected';

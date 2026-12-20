@@ -199,7 +199,7 @@ impl ProviderService {
                             && previous.account_identity() == Some(expected)
                     }
                     crate::settings::ProfileSource::Browser(_)
-                    | crate::settings::ProfileSource::Antigravity => {
+                    | crate::settings::ProfileSource::CliLogin => {
                         previous.is_browser_profile()
                             && runtime.is_browser_profile()
                             && previous.account_identity() == Some(identity)
@@ -211,6 +211,8 @@ impl ProviderService {
                     }
                     crate::settings::ProfileSource::File(_) => {
                         previous.is_connected_profile()
+                            && !previous.is_browser_profile()
+                            && !runtime.is_browser_profile()
                             && runtime.is_connected_profile()
                             && previous.account_identity() == Some(identity)
                     }

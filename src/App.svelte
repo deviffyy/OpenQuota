@@ -16,7 +16,7 @@
     saveOpenCodeWorkspace,
     saveKeyProfile,
     signInOpenCode,
-    signInAntigravity,
+    signInCli,
     removeKeyProfile,
     cancelAccountSignIn,
     signInCodex,
@@ -86,7 +86,7 @@
   let accountPending = $state<AccountAction | null>(null);
   let connectionError = $state<string | null>(null);
   const signingIn = $derived(
-    accountPending === 'google' ||
+    accountPending === 'cliLogin' ||
       accountPending === 'browser' ||
       accountPending === 'device' ||
       accountPending === 'console',
@@ -260,8 +260,8 @@
     else closeMainWindow();
   }
   function accountRemovalMessage(id: string) {
-    if (catalog.usesGoogleSignIn(id))
-      return 'OpenQuota will remove this saved Antigravity session from this device. Your usual CLI login will stay signed in.';
+    if (catalog.isBrowserProfile(id) && catalog.usesCliSignIn(id))
+      return `OpenQuota will remove this saved ${catalog.displayName(catalog.groupId(id))} session from this device. Your usual CLI login will stay signed in.`;
     if (catalog.isOrganizationProfile(id))
       return 'OpenQuota will remove this organization’s saved token from this device. Your personal GitHub login will stay signed in.';
     if (catalog.usesGitHubCli(id))
@@ -298,7 +298,7 @@
         if (catalog.isKeyProfile(id)) state = await removeKeyProfile(id);
         else if (catalog.isLocalProfile(id)) state = await removeLocalProfile(id);
         else if (
-          catalog.usesGoogleSignIn(id) ||
+          catalog.usesCliSignIn(id) ||
           catalog.usesGitHubCli(id) ||
           catalog.usesCredentialFile(id)
         )
@@ -314,8 +314,11 @@
         const family = catalog.groupId(id);
         state = await saveKeyProfile(family, key, family === id ? null : id, name);
       } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id, name);
-      else if (action === 'google') state = await signInAntigravity(id);
-      else if (action === 'console') state = await signInOpenCode(id);
+      else if (action === 'cliLogin') {
+        if (!id) return false;
+        const family = catalog.groupId(id);
+        state = await signInCli(family, family === id ? undefined : id);
+      } else if (action === 'console') state = await signInOpenCode(id);
       else if (action === 'folder') state = await addCodexProfile();
       else if (action === 'localProfile') {
         if (!id) return false;
@@ -1159,6 +1162,7 @@
                 onRelink={catalog.isLocalProfile(screen.slice(9))
                   ? () => void changeAccount('localProfile', screen.slice(9))
                   : catalog.usesCredentialFile(screen.slice(9)) &&
+                      !catalog.isBrowserProfile(screen.slice(9)) &&
                       catalog.isConnectedProfile(screen.slice(9))
                     ? () => void changeAccount('credentialFile', screen.slice(9))
                     : undefined}
@@ -1166,13 +1170,13 @@
                 !catalog.isKeyProfile(screen.slice(9))
                   ? () =>
                       void changeAccount(
-                        catalog.usesGoogleSignIn(screen.slice(9)) ? 'google' : 'browser',
+                        catalog.usesCliSignIn(screen.slice(9)) ? 'cliLogin' : 'browser',
                         screen.slice(9),
                       )
                   : undefined}
                 onDevice={catalog.isBrowserProfile(screen.slice(9)) &&
                 !catalog.isKeyProfile(screen.slice(9)) &&
-                !catalog.usesGoogleSignIn(screen.slice(9))
+                !catalog.usesCliSignIn(screen.slice(9))
                   ? () => void changeAccount('device', screen.slice(9))
                   : undefined}
                 cancelSignIn={signingIn ? cancelSignIn : undefined}

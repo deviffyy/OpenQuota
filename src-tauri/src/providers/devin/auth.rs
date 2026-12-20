@@ -13,7 +13,7 @@ pub const DEFAULT_API_SERVER_URL: &str = "https://server.codeium.com";
 const AUTH_STATE_KEY: &str = "windsurfAuthStatus";
 const MAX_CREDENTIAL_FILE_BYTES: u64 = 1024 * 1024;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DevinAuth {
     pub api_key: String,
     pub api_server_url: Option<String>,

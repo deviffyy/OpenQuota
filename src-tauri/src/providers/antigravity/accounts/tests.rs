@@ -180,7 +180,7 @@ fn linked_cards_survive_restart_without_using_the_cli_or_keyring_on_startup() {
         .change_profile(
             id,
             identity,
-            Some((profile.clone(), ProfileSource::Antigravity, reading)),
+            Some((profile.clone(), ProfileSource::CliLogin, reading)),
         )
         .unwrap();
     let records = format!("{:?}", db.load_provider_account_records(FAMILY).unwrap());

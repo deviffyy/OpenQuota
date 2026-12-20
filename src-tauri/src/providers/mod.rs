@@ -1,6 +1,7 @@
 pub mod antigravity;
 pub mod api_key;
 pub mod claude;
+pub(crate) mod cli_login;
 pub mod codex;
 pub mod copilot;
 pub mod credential_store;

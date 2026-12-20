@@ -1,16 +1,12 @@
 //! Run the CLI against one private, disposable home. Only the CLI's session
 //! file survives between reads, in the account's own keyring entry.
-use std::{
-    env, fs,
-    path::Path,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{fs, path::Path, process::Command, time::Duration};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
-use super::{background_command, cli_path, output_with_timeout, ProviderError, ProviderErrorKind};
+use super::{cli_path, output_with_timeout, ProviderError, ProviderErrorKind};
+use crate::providers::cli_login::{self, wait_for_login};
 
 const TOKEN: &str = "antigravity-oauth-token";
 const UNIFIED: &str = "antigravity-oauth-token-unified";
@@ -121,55 +117,11 @@ fn folder_error() -> ProviderError {
 }
 
 pub(super) fn temporary_home() -> Result<TempDir, ProviderError> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("openquota-agy-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    builder.tempdir().map_err(|_| folder_error())
+    cli_login::private_home().map_err(|_| folder_error())
 }
 
 fn isolated(exe: &Path, home: &Path) -> Command {
-    let mut cmd = background_command(exe);
-    cmd.env_clear().current_dir(home);
-    // Keep system browser and networking support, exclude inherited API keys
-    // and alternate CLI home, project and credential settings.
-    for key in [
-        "PATH",
-        "SystemRoot",
-        "WINDIR",
-        "COMSPEC",
-        "LANG",
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "XDG_RUNTIME_DIR",
-        "HTTPS_PROXY",
-        "HTTP_PROXY",
-        "NO_PROXY",
-        "https_proxy",
-        "http_proxy",
-        "no_proxy",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-    ] {
-        if let Some(value) = env::var_os(key) {
-            cmd.env(key, value);
-        }
-    }
-    for key in [
-        "HOME",
-        "USERPROFILE",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-    ] {
-        cmd.env(key, home);
-    }
+    let mut cmd = cli_login::isolated(exe, home);
     cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     cmd
@@ -206,38 +158,7 @@ pub(crate) async fn login(cancel: &mut oneshot::Receiver<()>) -> Result<Option<T
     .map_err(|_| INSTALL)?
     .map_err(|e| e.to_string())?;
     cmd.arg("login");
-    wait_for_login(home, cmd, cancel).await
-}
-
-async fn wait_for_login(
-    home: TempDir,
-    mut cmd: Command,
-    cancel: &mut oneshot::Receiver<()>,
-) -> Result<Option<TempDir>, String> {
-    const FAILED: &str = "Antigravity sign-in failed. Check the CLI and try again.";
-    if cancel.try_recv().is_ok() {
-        return Ok(None);
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = tokio::process::Command::from(cmd)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| FAILED)?;
-    let result = tokio::select! {
-        biased;
-        _ = cancel => Ok(None),
-        status = child.wait() => {
-            if status.is_ok_and(|s| s.success()) {
-                return Ok(Some(home));
-            }
-            Err(FAILED.to_owned())
-        },
-        _ = tokio::time::sleep(Duration::from_secs(300)) => Err("Antigravity sign-in timed out. Try again.".into()),
-    };
-    let _ = child.kill().await;
-    result
+    wait_for_login("Antigravity", home, cmd, cancel).await
 }
 
 #[cfg(test)]
@@ -280,7 +201,7 @@ mod tests {
         cmd.arg("15");
         tauri::async_runtime::block_on(async {
             let (tx, mut rx) = oneshot::channel();
-            let wait = wait_for_login(home, cmd, &mut rx);
+            let wait = wait_for_login("Antigravity", home, cmd, &mut rx);
             tokio::pin!(wait);
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_millis(100)) => {},

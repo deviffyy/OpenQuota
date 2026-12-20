@@ -1,6 +1,6 @@
 <script module lang="ts">
   export type AccountMethod =
-    | 'google'
+    | 'cliLogin'
     | 'browser'
     | 'device'
     | 'folder'
@@ -63,7 +63,7 @@
     ...catalog.credentialFileFamilies.map((id) => ({
       id,
       name: catalog.displayName(id),
-      hint: 'CLI credentials file',
+      hint: 'Browser or CLI credentials file',
     })),
     ...catalog.providers
       .filter((p) => catalog.supportsApiKeyConfiguration(p.id))
@@ -129,7 +129,7 @@
         type="button"
         class="action primary"
         disabled={pending}
-        onclick={() => onConnect('google')}>Sign in with Google</button
+        onclick={() => onConnect('cliLogin', selected?.id)}>Sign in with Google</button
       >
     {:else if selected.id === 'claude'}
       <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile', 'claude')} />
@@ -151,16 +151,20 @@
         >{pending ? 'Checking…' : `Choose ${selected.name} folder…`}</button
       >
     {:else if catalog.usesCredentialFile(selected.id)}
-      <p>
-        Choose the credentials.toml file for another {selected.name} CLI login. OpenQuota reads it in
-        place and leaves your current login unchanged.
-      </p>
+      <p>Sign in through Devin CLI in your browser. Your terminal keeps its current account.</p>
       <button
         class="action primary"
         type="button"
         disabled={pending}
+        onclick={() => onConnect('cliLogin', selected?.id)}>Sign in with Devin</button
+      >
+      <button
+        class="choice"
+        type="button"
+        disabled={pending}
         onclick={() => onConnect('credentialFile')}
-        >{pending ? 'Checking…' : 'Choose credentials file…'}</button
+        >{pending ? 'Checking…' : 'Choose credentials file…'}
+        <Icon name="chevron-right" size={13} /></button
       >
     {:else if catalog.usesGitHubCli(selected.id)}
       {#if organization}

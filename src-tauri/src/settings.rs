@@ -47,7 +47,7 @@ pub(crate) enum ProfileSource<'a> {
     File(&'a str),
     Folder(&'a str),
     Browser(&'a str),
-    Antigravity,
+    CliLogin,
     SavedKey(Option<&'a str>),
     ReplaceKey(&'a str),
 }
@@ -266,7 +266,14 @@ impl SettingsService {
                         payload["console"] = Value::Bool(true);
                     }
                 }
-                ProfileSource::Antigravity => payload["antigravityLogin"] = Value::Bool(true),
+                ProfileSource::CliLogin => {
+                    let key = if family == "antigravity" {
+                        "antigravityLogin"
+                    } else {
+                        "cliLogin"
+                    };
+                    payload[key] = Value::Bool(true);
+                }
                 ProfileSource::Browser(name) => {
                     payload["codexLogin"] = Value::String(name.to_owned())
                 }
@@ -289,6 +296,7 @@ impl SettingsService {
                 data.remove("profileFile");
                 data.remove("codexLogin");
                 data.remove("antigravityLogin");
+                data.remove("cliLogin");
                 data.remove("savedKey");
                 data.remove("console");
                 if family == "claude" {

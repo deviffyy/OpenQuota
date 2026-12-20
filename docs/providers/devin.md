@@ -20,7 +20,18 @@ Sign in through the Devin app or run `devin auth login`. OpenQuota checks the lo
 created by the Devin CLI and the signed-in state maintained by the desktop app. The correct
 platform-specific locations are selected automatically.
 
-## Additional CLI accounts
+## Additional accounts
+
+Choose **Options → Accounts → + → Devin → Sign in with Devin**. OpenQuota uses
+[Devin CLI](https://docs.devin.ai/cli/reference/commands) to open the browser. Before sign-in it
+checks that the CLI will save the login in a separate temporary folder. If the CLI cannot confirm
+the path, use the file option below. Your usual CLI login stays in place.
+
+OpenQuota checks the account and team, keeps the new login in your system keyring and removes
+the temporary folder. **Sign in again** requires the same account and team. **Remove account…**
+deletes the saved login from this device.
+
+### Link a credentials file instead
 
 If you already have a separate [Devin CLI credentials file](https://docs.devin.ai/cli/enterprise/devin-auth)
 for another login, open **Options → Accounts → + → Devin** and choose that account's

@@ -539,7 +539,7 @@ pub fn run() {
             commands::accounts::save_key_profile,
             commands::accounts::remove_key_profile,
             commands::accounts::sign_in_codex,
-            commands::accounts::sign_in_antigravity,
+            commands::accounts::sign_in_cli,
             commands::accounts::cancel_account_sign_in,
             commands::accounts::remove_codex_profile,
             commands::provider::open_provider_link,

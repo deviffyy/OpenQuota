@@ -688,7 +688,11 @@ fn linked_login_is_read_only_and_rechecks_both_member_and_team() {
         .change_profile(
             id,
             identity,
-            Some((linked.clone(), ProfileSource::File(&linked.path), initial)),
+            Some((
+                linked.clone(),
+                ProfileSource::File(linked.path.as_deref().unwrap()),
+                initial,
+            )),
         )
         .unwrap();
     assert!(settings.enabled_provider_ids().contains(id));
@@ -726,7 +730,7 @@ fn linked_login_is_read_only_and_rechecks_both_member_and_team() {
             identity,
             Some((
                 replacement.clone(),
-                ProfileSource::File(&replacement.path),
+                ProfileSource::File(replacement.path.as_deref().unwrap()),
                 reading,
             )),
         )
@@ -806,4 +810,61 @@ fn request_is_complete(request: &[u8]) -> bool {
             .flatten()
     });
     content_length.is_some_and(|length| request.len() >= header_end + length)
+}
+
+#[test]
+fn browser_login_checks_the_team_and_keeps_credentials_out_of_the_catalog() {
+    use crate::{
+        providers::{cli_login, ProviderRegistry},
+        service::ProviderService,
+        settings::{ProfileSource, SettingsService},
+        storage::Storage,
+    };
+    use std::sync::Arc;
+    let dir = tempdir().unwrap();
+    let db = Arc::new(Storage::open(&dir.path().join("profiles.db")).unwrap());
+    let file = cli_login::devin_file(dir.path());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let body = include_str!("fixtures/user_status.json");
+    let mut other: Value = serde_json::from_str(body).unwrap();
+    other["userStatus"]["teamId"] = json!("different");
+    let (base, _requests) = capture_series(
+        200,
+        vec![body.into(), body.into(), other.to_string()],
+        || {},
+    );
+    write_credentials(&file, "browser-only", Some(&base));
+    let (profile, initial, secret) = cli_login::prepare("devin", &db, dir.path(), None).unwrap();
+    assert!(profile.is_browser_profile());
+    assert!(secret.contains("browser-only"));
+    let id = initial.snapshot.provider_id.clone();
+    let identity = initial.cache_identity.clone().unwrap();
+    let mut fallback = crate::providers::opencode::definition();
+    fallback.fallback_enabled = true;
+    let registry =
+        Arc::new(ProviderRegistry::from_definitions(vec![fallback, definition()]).unwrap());
+    let (settings, _) = SettingsService::new_deferred(db.clone(), registry.clone()).unwrap();
+    let service = ProviderService::new_with_settings(registry, db.clone(), Arc::new(settings));
+    service
+        .change_profile(
+            &id,
+            &identity,
+            Some((profile, ProfileSource::CliLogin, initial)),
+        )
+        .unwrap();
+    let records = format!("{:?}", db.load_provider_account_records("devin").unwrap());
+    assert!(!records.contains("browser-only") && !records.contains("credentials.toml"));
+    let saved = super::accounts::Profile::saved(&db).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].is_browser_profile());
+    let (_, renewed, _) = cli_login::prepare("devin", &db, dir.path(), Some(&identity)).unwrap();
+    assert_eq!(renewed.snapshot.provider_id, id);
+    assert!(
+        cli_login::prepare("devin", &db, dir.path(), Some(&identity))
+            .err()
+            .unwrap()
+            .contains("same Devin")
+    );
+    service.change_profile(&id, &identity, None).unwrap();
+    assert!(super::accounts::Profile::saved(&db).unwrap().is_empty());
 }

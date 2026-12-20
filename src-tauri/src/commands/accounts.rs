@@ -5,8 +5,8 @@ use tauri_plugin_opener::OpenerExt;
 use crate::{
     commands::bootstrap::{get_bootstrap_state, BootstrapState},
     providers::{
-        antigravity::{accounts::Profile as AntigravityProfile, session as antigravity_session},
         api_key::ApiKeyStore,
+        cli_login,
         codex::{browser, profiles::CodexProfiles},
         copilot::{accounts::Profile as CopilotProfile, organization::Organization},
         devin::accounts::Profile as DevinProfile,
@@ -137,7 +137,11 @@ pub async fn link_devin_profile(
             settings
                 .registry()
                 .runtime(id)
-                .filter(|p| p.is_connected_profile() && provider_family(id) == "devin")
+                .filter(|p| {
+                    p.is_connected_profile()
+                        && !p.is_browser_profile()
+                        && provider_family(id) == "devin"
+                })
                 .ok_or("Unknown Devin account.")
         })
         .transpose()?;
@@ -177,7 +181,11 @@ pub async fn link_devin_profile(
         service.change_profile(
             &profile.id,
             &profile.identity,
-            Some((profile.clone(), ProfileSource::File(&profile.path), reading)),
+            Some((
+                profile.clone(),
+                ProfileSource::File(profile.path.as_deref().ok_or("Missing credentials path.")?),
+                reading,
+            )),
         )?;
     }
     if previous.is_none()
@@ -193,7 +201,8 @@ pub async fn link_devin_profile(
 }
 
 #[tauri::command]
-pub async fn sign_in_antigravity(
+pub async fn sign_in_cli(
+    family: String,
     app: AppHandle,
     popup: State<'_, crate::popup::PopupDismissGuard>,
     service: State<'_, Arc<ProviderService>>,
@@ -206,8 +215,8 @@ pub async fn sign_in_antigravity(
             settings
                 .registry()
                 .runtime(id)
-                .filter(|p| provider_family(id) == "antigravity" && p.is_browser_profile())
-                .ok_or("Unknown Antigravity account.")
+                .filter(|p| provider_family(id) == family && p.is_browser_profile())
+                .ok_or("Unknown linked account.")
         })
         .transpose()?;
     let expected = previous
@@ -216,17 +225,18 @@ pub async fn sign_in_antigravity(
         .map(str::to_owned);
     let _dialog = popup.native_dialog();
     let mut cancel = app.state::<crate::providers::AccountSignIn>().begin()?;
-    let Some(home) = antigravity_session::login(&mut cancel).await? else {
+    let Some(home) = cli_login::login(&family, &mut cancel).await? else {
         return Ok(None);
     };
     let db = app.state::<Arc<Storage>>().inner().clone();
+    let expected_family = family.clone();
     let check = tauri::async_runtime::spawn_blocking(move || {
-        AntigravityProfile::prepare(&db, home.path(), expected.as_deref())
+        cli_login::prepare(&expected_family, &db, home.path(), expected.as_deref())
     });
     let (profile, reading, session) = tokio::select! {
         biased;
         _ = &mut cancel => return Ok(None),
-        result = check => result.map_err(|_| "Could not check Antigravity usage.")??,
+        result = check => result.map_err(|_| "Could not verify the new login.")??,
     };
     {
         let _guard = settings.lock_command_mutation().await;
@@ -234,10 +244,10 @@ pub async fn sign_in_antigravity(
             return Ok(None);
         }
         let id = reading.snapshot.provider_id.clone();
-        match (previous, settings.registry().runtime(&id)) {
+        match (&previous, settings.registry().runtime(&id)) {
             (None, None) => {}
-            (None, Some(_)) => return Err("This Antigravity account is already connected.".into()),
-            (Some(old), Some(current)) if Arc::ptr_eq(&old, &current) => {}
+            (None, Some(_)) => return Err("This account is already connected.".into()),
+            (Some(old), Some(current)) if Arc::ptr_eq(old, &current) => {}
             _ => return Err("Account changed. Try again.".into()),
         }
         let service = service.inner().clone();
@@ -245,17 +255,23 @@ pub async fn sign_in_antigravity(
             let identity = reading
                 .cache_identity
                 .clone()
-                .ok_or("Unknown Antigravity account.")?;
-            AntigravityProfile::change(&id, Some(&session), || {
+                .ok_or("Unknown linked account.")?;
+            cli_login::change(&id, Some(&session), || {
                 service.change_profile(
                     &id,
                     &identity,
-                    Some((Arc::new(profile), ProfileSource::Antigravity, reading)),
+                    Some((profile, ProfileSource::CliLogin, reading)),
                 )
             })
         })
         .await
-        .map_err(|_| "Could not save the Antigravity session.")??;
+        .map_err(|_| "Could not save the new session.")??;
+    }
+    if previous.is_none()
+        && family != "antigravity"
+        && settings.enabled_provider_ids().contains(&family)
+    {
+        service.refresh(&family, true).await;
     }
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(Some(get_bootstrap_state(app, service, settings)))
@@ -282,16 +298,18 @@ pub async fn remove_linked_account(
         let identity = settings
             .active_account_identity(&provider_id)
             .ok_or("Unknown account.")?;
-        if family == "antigravity" {
+        if settings
+            .catalog()
+            .browser_profile_ids
+            .contains(&provider_id)
+        {
             let service = service.inner().clone();
             let id = provider_id.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                AntigravityProfile::change(&id, None, || {
-                    service.change_profile(&id, &identity, None)
-                })
+                cli_login::change(&id, None, || service.change_profile(&id, &identity, None))
             })
             .await
-            .map_err(|_| "Could not remove the Antigravity session.")??;
+            .map_err(|_| "Could not remove the saved session.")??;
         } else {
             service.change_profile(&provider_id, &identity, None)?;
         }
