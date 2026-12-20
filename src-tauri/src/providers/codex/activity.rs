@@ -1,10 +1,10 @@
 //! Profile token counts are separate from device logs and cost estimates.
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Mutex,
 };
 
-use chrono::NaiveDate;
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,7 +17,7 @@ use super::{
     CodexError,
 };
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ActivityKind {
     #[default]
@@ -26,14 +26,14 @@ pub(crate) enum ActivityKind {
     Credits,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Activity {
     Profile(ProfileActivity),
     Breakdown(Breakdown),
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProfileActivity {
     lifetime_tokens: Option<u64>,
@@ -80,6 +80,79 @@ impl ProfileActivity {
             lifetime_tokens,
             daily,
         })
+    }
+}
+
+// Only expanded account cards request a summary. Keep one report per card in
+// memory across quota refreshes. Neither credentials nor usage go to disk.
+#[derive(Default)]
+pub(crate) struct Summaries(Mutex<HashMap<String, Summary>>);
+
+struct Summary {
+    identity: String,
+    kind: ActivityKind,
+    as_of: DateTime<Utc>,
+    report: Option<Activity>,
+}
+
+impl Summaries {
+    pub(crate) fn get(
+        &self,
+        id: &str,
+        identity: &str,
+        kind: ActivityKind,
+        now: DateTime<Utc>,
+    ) -> Option<Result<Activity, CodexError>> {
+        let mut entries = self.0.lock().ok()?;
+        entries.retain(|_, entry| {
+            entry.as_of.date_naive() == now.date_naive()
+                && (Duration::zero()..Duration::hours(1)).contains(&(now - entry.as_of))
+        });
+        let entry = entries.get(id)?;
+        (entry.identity == identity && entry.kind == kind)
+            .then(|| entry.report.clone().ok_or(CodexError::ReportUnavailable))
+    }
+
+    pub(crate) fn remember(
+        &self,
+        id: String,
+        identity: String,
+        kind: ActivityKind,
+        as_of: DateTime<Utc>,
+        result: &Result<Activity, CodexError>,
+    ) {
+        let report = match result {
+            Ok(report) => Some(report.clone()),
+            // Unsupported plans or CLI versions should not be polled every few minutes.
+            Err(
+                CodexError::AccessDenied
+                | CodexError::ReportUnavailable
+                | CodexError::CliUnavailable,
+            ) => None,
+            // Existing report-specific retry limits still apply.
+            Err(_) => return,
+        };
+        if let Ok(mut entries) = self.0.lock() {
+            entries.insert(
+                id,
+                Summary {
+                    identity,
+                    kind,
+                    as_of,
+                    report,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn clear(&self, id: Option<&str>) {
+        if let Ok(mut entries) = self.0.lock() {
+            if let Some(id) = id {
+                entries.remove(id);
+            } else {
+                entries.clear();
+            }
+        }
     }
 }
 
@@ -200,6 +273,64 @@ impl CodexProfiles {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn summaries_expire_by_hour_and_utc_day_and_never_follow_a_switched_login() {
+        use ActivityKind::{Models, Tokens};
+        let cache = Summaries::default();
+        let start = "2026-12-30T22:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let value = ProfileActivity::parse(&json!({"stats":{"lifetime_tokens":32}})).unwrap();
+        let result = Ok(Activity::Profile(value));
+        cache.remember("codex".into(), "work".into(), Tokens, start, &result);
+        assert!(cache
+            .get("codex", "work", Tokens, start + Duration::minutes(59))
+            .unwrap()
+            .is_ok());
+        assert!(cache.get("codex", "home", Tokens, start).is_none());
+        assert!(cache.get("codex", "work", Models, start).is_none());
+        assert!(cache.get("codex@1234abcd", "work", Tokens, start).is_none());
+        assert!(cache
+            .get("codex", "work", Tokens, start + Duration::hours(1))
+            .is_none());
+
+        let late = start + Duration::minutes(119);
+        cache.remember("codex".into(), "work".into(), Tokens, late, &result);
+        assert!(cache
+            .get("codex", "work", Tokens, late + Duration::minutes(1))
+            .is_none());
+    }
+
+    #[test]
+    fn manual_refresh_only_clears_the_selected_card_and_transient_failures_can_retry() {
+        use ActivityKind::Models;
+        let cache = Summaries::default();
+        let now = Utc::now();
+        cache.remember(
+            "a".into(),
+            "work".into(),
+            Models,
+            now,
+            &Err(CodexError::ConnectionFailed),
+        );
+        assert!(cache.get("a", "work", Models, now).is_none());
+        for id in ["a", "b"] {
+            cache.remember(
+                id.into(),
+                "work".into(),
+                Models,
+                now,
+                &Err(CodexError::AccessDenied),
+            );
+        }
+        cache.clear(Some("a"));
+        assert!(cache.get("a", "work", Models, now).is_none());
+        assert!(matches!(
+            cache.get("b", "work", Models, now),
+            Some(Err(CodexError::ReportUnavailable))
+        ));
+        cache.clear(None);
+        assert!(cache.get("b", "work", Models, now).is_none());
+    }
 
     #[test]
     fn activity_maps_only_profile_totals_and_observed_days() {

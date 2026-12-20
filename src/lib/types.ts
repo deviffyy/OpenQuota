@@ -47,6 +47,7 @@ export interface ActivityBreakdown {
     string,
     {
       total: number;
+      textTokens?: number;
       values: Record<string, number>;
       tokens: Record<string, number>;
     }

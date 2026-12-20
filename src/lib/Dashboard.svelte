@@ -891,8 +891,10 @@
               </div>
             {/each}
             {#if liveAccount && catalog.activityFamilies.includes(groupId)}
-              {#key snapshot.refreshedAt}
+              {#key `${snapshot.refreshedAt}:${grouped}`}
                 <ProfileActivity
+                  {grouped}
+                  {now}
                   providerId={provider.id}
                   showReports={!catalog.isBrowserProfile(provider.id)}
                   refreshedAt={snapshot.refreshedAt}

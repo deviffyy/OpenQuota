@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import ActivitySummary from './ActivitySummary.svelte';
   import { activityBreakdown, profileActivity } from './backend';
   import ReportBreakdown from './ReportBreakdown.svelte';
   import { formatMetricNumber } from './metricFormat';
@@ -7,11 +9,15 @@
 
   let {
     providerId,
+    grouped,
+    now,
     showReports,
     refreshedAt,
     onToggle,
   }: {
     providerId: string;
+    grouped: boolean;
+    now: number;
     showReports: boolean;
     refreshedAt: string;
     onToggle: () => void;
@@ -44,14 +50,20 @@
     if (expanded) void load(selected);
   }
 
-  async function load(tab: Tab) {
-    selected = tab;
+  // A CLI-managed browser login only exposes profile-wide totals. Never
+  // present those as a reading for the selected workspace.
+  onMount(() => {
+    if (grouped) void load(showReports ? 'models' : 'tokens', true);
+  });
+
+  async function load(tab: Tab, summary?: boolean) {
+    if (!summary) selected = tab;
     if (loading[tab] || (tab === 'tokens' ? report : reports[tab])) return;
     loading[tab] = true;
     errors[tab] = '';
     try {
-      if (tab === 'tokens') report = await profileActivity(providerId, refreshedAt);
-      else reports[tab] = await activityBreakdown(providerId, refreshedAt, tab);
+      if (tab === 'tokens') report = await profileActivity(providerId, refreshedAt, summary);
+      else reports[tab] = await activityBreakdown(providerId, refreshedAt, tab, summary);
     } catch (cause) {
       errors[tab] = typeof cause === 'string' ? cause : 'Could not load profile activity.';
     } finally {
@@ -61,6 +73,9 @@
 </script>
 
 <div class="activity">
+  {#if grouped && (showReports ? reports.models : report)}
+    <ActivitySummary {now} workspace={showReports} models={reports.models} profile={report} />
+  {/if}
   <button type="button" aria-expanded={expanded} onclick={toggle} onkeydown={scrollDays}>
     Profile activity
     <Icon name={expanded ? 'chevron-up' : 'chevron-down'} size={11} />

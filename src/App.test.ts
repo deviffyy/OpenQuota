@@ -678,6 +678,107 @@ describe('OpenQuota dashboard', () => {
     expect(screen.getByRole('checkbox', { name: 'Combine Codex accounts' })).not.toBeChecked();
   });
 
+  it('keeps expanded Codex cards scoped to their own UTC readings and reuses the report', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const { saved, catalog, active } = combinedCodexAccounts();
+    saved.settings.combinedAccounts = [];
+    for (const card of saved.settings.providers) card.expanded = true;
+    catalog.browserProfileIds = [active];
+    const work = structuredClone(codexState);
+    work.snapshot!.providerId = active;
+    const usage = { providers: { codex: codexState, [active]: work } };
+    const day = (offset: number) =>
+      new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
+    let finish!: () => void;
+    const reports = vi.fn((args?: InvokeArgs) => {
+      if (args?.providerId === active)
+        return Promise.resolve({
+          lifetimeTokens: 9999,
+          daily: { [day(0)]: 8, [day(1)]: 10, [day(30)]: 9000 },
+        });
+      return new Promise((resolve) => {
+        finish = () =>
+          resolve({
+            group: 'model',
+            start: day(29),
+            end: day(0),
+            days: {
+              [day(0)]: { total: 2, textTokens: 0, values: {}, tokens: {} },
+              [day(1)]: { total: 1, values: {}, tokens: {} },
+              [day(29)]: { total: 4, textTokens: 315, values: {}, tokens: {} },
+            },
+          });
+      });
+    });
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_app_settings') return Promise.resolve(saved);
+      if (cmd === 'get_usage_state' || cmd === 'refresh_usage') return Promise.resolve(usage);
+      if (cmd === 'codex_profile_activity') return reports(args);
+      return fallback(cmd, args);
+    }, catalog);
+    render(App);
+    const profile = await screen.findByRole('group', { name: 'Profile tokens (UTC)' });
+    expect(profile.closest('[data-provider-id]')).toHaveAttribute('data-provider-id', active);
+    expect(profile).toHaveTextContent('May include other workspaces');
+    expect(within(profile).getByText('18')).toBeVisible();
+    expect(within(profile).queryByText('9,999')).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Workspace tokens (UTC)' })).toBeNull();
+    finish();
+    const workspace = await screen.findByRole('group', { name: 'Workspace tokens (UTC)' });
+    expect(workspace.closest('[data-provider-id]')).toHaveAttribute('data-provider-id', 'codex');
+    expect(within(workspace).getByText('0')).toBeVisible();
+    expect(within(workspace).getByText('—')).toHaveAttribute('aria-label', 'Not reported');
+    expect(within(workspace).getByText('315')).toHaveAttribute(
+      'aria-label',
+      '315 · 2 of 30 days reported',
+    );
+    expect(reports).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'codex', kind: 'models', summary: true }),
+    );
+    const card = within(profile.closest<HTMLElement>('[data-provider-id]')!);
+    await fireEvent.click(card.getByRole('button', { name: 'Profile activity' }));
+    expect(card.getByText('9,999')).toBeVisible();
+    expect(reports).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops the previous workspace summary when a login changes during the read', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const { saved, catalog, active } = combinedCodexAccounts();
+    saved.settings.combinedAccounts = [];
+    saved.settings.providers.find((p) => p.id === 'codex')!.expanded = true;
+    const work = structuredClone(codexState);
+    work.snapshot!.providerId = active;
+    const usage = { providers: { codex: codexState, [active]: work } };
+    let finish!: () => void;
+    const today = new Date().toISOString().slice(0, 10);
+    const sample = (textTokens: number) => ({ days: { [today]: { textTokens } } });
+    const pending = new Promise((resolve) => {
+      finish = () => resolve(sample(753));
+    });
+    const load = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(sample(418));
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_app_settings') return Promise.resolve(saved);
+      if (cmd === 'get_usage_state' || cmd === 'refresh_usage') return Promise.resolve(usage);
+      if (cmd === 'codex_profile_activity') return load(args);
+      return fallback(cmd, args);
+    }, catalog);
+    render(App);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    const update = mocks.listen.mock.calls.find(([event]) => event === 'usage-state')![1];
+    const next = structuredClone(usage);
+    next.providers.codex.snapshot!.refreshedAt = '2026-07-10T10:10:00Z';
+    update({ payload: next });
+    const summary = await screen.findByRole('group', { name: 'Workspace tokens (UTC)' });
+    expect(summary).toHaveTextContent('418');
+    finish();
+    await pending;
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(summary).not.toHaveTextContent('753');
+    next.providers.codex.stale = true;
+    update({ payload: structuredClone(next) });
+    await waitFor(() => expect(summary).not.toBeInTheDocument());
+  });
+
   it('keeps model reports independent of token and credit failures and uses only reported UTC days', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const activity = vi.fn(async (args: { kind?: string }) => {

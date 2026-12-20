@@ -770,6 +770,7 @@ pub async fn sign_in_codex(
                     reading.into_refresh(&id),
                 )),
             )?;
+            profiles.summaries.clear(Some(&id));
             Ok::<_, String>(Some(old))
         })()
     };
@@ -1013,6 +1014,7 @@ pub async fn add_codex_profile(
             &identity,
             Some((runtime, ProfileSource::Folder(path), reading)),
         )?;
+        app.state::<Arc<CodexProfiles>>().summaries.clear(Some(&id));
     }
     service.refresh_shared_usage().await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
@@ -1038,6 +1040,7 @@ pub async fn remove_codex_profile(
             .ok_or("Unknown account.")?;
         let previous = profiles.browser_home(&provider_id, &identity)?;
         service.change_profile(&provider_id, &identity, None)?;
+        profiles.summaries.clear(Some(&provider_id));
         previous
     };
     let warning = match previous {

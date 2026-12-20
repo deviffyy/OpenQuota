@@ -92,20 +92,27 @@ The tray and menu bar combine matching pinned limits too. A limit contributes wh
 the dashboard or pinned on that account. Turning the option off restores the individual
 readings with their original pins.
 
-### Profile activity
+### Activity by account
 
-Expand an individual Codex card and choose **Profile activity** to request the profile's
-lifetime token total and up to 30 recent reported days. The request runs only when you open
-the report. It requires a verified live account and, for browser sign-ins, a Codex CLI version
-that supports profile activity.
+With multiple Codex accounts, select **Show more** on an individual account to see token
+counts for today, yesterday and the last 30 days including today. Days start at midnight UTC.
+The summary appears when the provider reports at least one day. A dash means a day was
+not reported. Hover over the 30-day total to see how many days it covers.
 
-These are profile totals. They may span workspaces and should not be added across cards.
-Missing days stay blank. The report never contributes to **Total Spend** and does not read
-conversation content.
+- **Workspace tokens** shows your text tokens in the selected workspace for an automatic
+  login or a linked folder. This includes usage without a per-model breakdown.
+- **Profile tokens** shows the totals available through the Codex CLI for browser sign-ins.
+  A profile can span several workspaces, so avoid adding these numbers across cards.
 
-For an automatically detected login or a linked folder, two more reports are available
-on demand. Both cover the current member of the selected workspace over the last 30 UTC
-days, including today. Choose a reported day to see its details.
+OpenQuota keeps the summary in memory for up to one hour or until midnight UTC. Refresh
+the account to request an update sooner. Provider rate limits still apply.
+
+Choose **Profile activity** to see lifetime profile tokens and up to 30 recent reported days.
+With a single account, reports load only when you open them. All reports require a verified
+live account. Browser sign-ins require a Codex CLI version that supports profile activity.
+
+For an automatic login or a linked folder, two tabs show your usage in the selected workspace
+over the last 30 UTC days. Choose a reported day to see its details.
 
 - **Models** shows turns by model and text tokens when available. A partial breakdown means
   the reported total includes activity without a matching row.
@@ -116,9 +123,8 @@ Each report loads independently and may require plan permissions. Opening the sa
 again while it loads does not send a second request. A rate limit applies to that account
 and report, so you can still open another report or check another account.
 
-Browser sign-ins keep
-authentication inside the Codex CLI, which provides profile token totals. OpenQuota
-discards these reports when the live reading changes. None of them affect local spend.
+Browser sign-ins keep authentication inside the Codex CLI. These reports contain no
+conversation content and never contribute to **Total Spend**.
 
 ### Local history
 

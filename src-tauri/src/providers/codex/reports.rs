@@ -1,4 +1,4 @@
-//! On-demand usage reports for a verified member of a single workspace.
+//! Usage reports for a verified member of a single workspace.
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
@@ -16,7 +16,7 @@ pub(super) enum Route {
     Enterprise,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Breakdown {
     group: &'static str,
     start: NaiveDate,
@@ -24,9 +24,12 @@ pub(crate) struct Breakdown {
     days: BTreeMap<NaiveDate, Day>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 struct Day {
     total: f64,
+    // Workspace counts include activity with no per-model breakdown.
+    #[serde(rename = "textTokens", skip_serializing_if = "Option::is_none")]
+    text_tokens: Option<u64>,
     values: BTreeMap<String, f64>,
     tokens: BTreeMap<String, u64>,
 }
@@ -115,6 +118,10 @@ impl Route {
             match self {
                 Self::Models => {
                     day.total = row["totals"]["turns"].as_u64().ok_or(InvalidResponse)? as f64;
+                    let tokens = &row["totals"]["text_total_tokens"];
+                    if !tokens.is_null() {
+                        day.text_tokens = Some(tokens.as_u64().ok_or(InvalidResponse)?);
+                    }
                     day.models(row, false)?;
                     if day.values.values().sum::<f64>() > day.total {
                         return Err(InvalidResponse);
@@ -261,6 +268,34 @@ mod tests {
                 "2026-07-30":{"total":0.0,"values":{},"tokens":{}}
             })
         );
+    }
+
+    #[test]
+    fn workspace_tokens_use_day_totals_and_preserve_unreported_days() {
+        let report = read(
+            Route::Models,
+            json!({"data":[
+                {"date":"2026-07-01", "totals":{"turns":4,"text_total_tokens":1024},
+                 "models":[{"model":"one","turns":2,"text_total_tokens":100}]},
+                {"date":"2026-07-02", "totals":{"turns":0,"text_total_tokens":0}},
+                {"date":"2026-07-03", "totals":{"turns":2,"text_total_tokens":null}},
+            ]}),
+        )
+        .unwrap();
+        let days = &report["days"];
+        assert_eq!(days["2026-07-01"]["textTokens"], 1024);
+        assert_eq!(days["2026-07-01"]["total"], 4.0);
+        assert_eq!(days["2026-07-02"]["textTokens"], 0);
+        assert!(days["2026-07-03"].get("textTokens").is_none());
+        for bad in [json!(-1), json!(1.5), json!("12")] {
+            assert!(read(
+                Route::Models,
+                json!({"data":[{"date":"2026-07-01",
+                    "totals":{"turns":4,"text_total_tokens":bad}
+                }]})
+            )
+            .is_err());
+        }
     }
 
     #[test]

@@ -145,16 +145,22 @@ export function refreshProviderUsage(providerId: string) {
   return invoke<UsageViewState>('refresh_provider_usage', { providerId });
 }
 
-export function profileActivity(providerId: string, refreshedAt: string) {
-  return invoke<ProfileActivity>('codex_profile_activity', { providerId, refreshedAt });
+export function profileActivity(providerId: string, refreshedAt: string, summary?: boolean) {
+  return invoke<ProfileActivity>('codex_profile_activity', { providerId, refreshedAt, summary });
 }
 
 export function activityBreakdown(
   providerId: string,
   refreshedAt: string,
   kind: 'models' | 'credits',
+  summary?: boolean,
 ) {
-  return invoke<ActivityBreakdown>('codex_profile_activity', { providerId, refreshedAt, kind });
+  return invoke<ActivityBreakdown>('codex_profile_activity', {
+    providerId,
+    refreshedAt,
+    kind,
+    summary,
+  });
 }
 
 export function claimCodexResetCredit(

@@ -40,6 +40,7 @@ pub async fn codex_profile_activity(
     provider_id: String,
     refreshed_at: chrono::DateTime<chrono::Utc>,
     kind: Option<ActivityKind>,
+    summary: Option<bool>,
 ) -> Result<Activity, String> {
     const REFRESH: &str = "Refresh this account before loading its activity.";
     if crate::providers::provider_family(&provider_id) != "codex" {
@@ -59,17 +60,30 @@ pub async fn codex_profile_activity(
         Some((identity, snapshot.plan.clone()))
     };
     let (identity, plan) = current().ok_or(REFRESH)?;
+    let kind = kind.unwrap_or_default();
+    let summary = summary.unwrap_or(false) && kind != ActivityKind::Credits;
+    let now = chrono::Utc::now();
+    if summary {
+        if let Some(cached) = profiles.summaries.get(&provider_id, &identity, kind, now) {
+            return cached.map_err(|error| error.to_string());
+        }
+    }
     let worker = profiles.inner().clone();
     let key = identity.clone();
     let id = provider_id.clone();
     let expected_plan = plan.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
-        worker.activity(&id, &key, kind.unwrap_or_default(), plan.as_deref())
+        worker.activity(&id, &key, kind, plan.as_deref())
     })
     .await
     .map_err(|_| "Could not load profile activity.")?;
-    if current() != Some((identity, expected_plan)) {
+    if current() != Some((identity.clone(), expected_plan)) {
         return Err(REFRESH.into());
+    }
+    if summary {
+        profiles
+            .summaries
+            .remember(provider_id, identity, kind, now, &report);
     }
     report.map_err(|error| match error {
         crate::providers::codex::CodexError::CliUnavailable => {
@@ -127,6 +141,9 @@ pub async fn refresh_usage(
     notifications: State<'_, Arc<NotificationEvaluator>>,
     family: Option<String>,
 ) -> Result<UsageViewState, ()> {
+    if family.as_deref().is_none_or(|id| id == "codex") {
+        app.state::<Arc<CodexProfiles>>().summaries.clear(None);
+    }
     let progress_app = app.clone();
     let progress_settings = settings.inner().clone();
     let observed_account_revision = Arc::new(AtomicU64::new(settings.account_revision()));
@@ -172,6 +189,11 @@ pub async fn refresh_provider_usage(
     }
 
     let observed_account_revision = AtomicU64::new(settings.account_revision());
+    if crate::providers::provider_family(&provider_id) == "codex" {
+        app.state::<Arc<CodexProfiles>>()
+            .summaries
+            .clear(Some(&provider_id));
+    }
     service.refresh(&provider_id, true).await;
     service.refresh_shared_usage().await;
     let state = service.state();
