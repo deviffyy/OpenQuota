@@ -5,9 +5,21 @@ use serde_json::Value;
 
 use super::CopilotError;
 
-const USAGE_URL: &str = "https://api.github.com/copilot_internal/user";
-const ORGS_URL: &str = "https://api.github.com/user/orgs?per_page=100";
-const API_BASE_URL: &str = "https://api.github.com/";
+pub(super) const GITHUB: &str = "github.com";
+
+// Named CLI credentials must only be sent to their own GitHub Cloud host.
+pub(super) fn valid_host(host: &str) -> bool {
+    host == GITHUB
+        || host.strip_suffix(".ghe.com").is_some_and(|tenant| {
+            !tenant.is_empty()
+                && tenant.len() <= 63
+                && !tenant.starts_with('-')
+                && !tenant.ends_with('-')
+                && tenant
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
 
 #[derive(Debug)]
 pub(super) struct CopilotResponse {
@@ -17,6 +29,7 @@ pub(super) struct CopilotResponse {
 
 pub(super) struct CopilotClient {
     client: Client,
+    pub(super) host: String,
     usage_url: String,
     orgs_url: String,
     api_base_url: String,
@@ -24,7 +37,30 @@ pub(super) struct CopilotClient {
 
 impl CopilotClient {
     pub(super) fn new() -> Result<Self, CopilotError> {
-        Self::with_endpoints(USAGE_URL, ORGS_URL, API_BASE_URL, Duration::from_secs(15))
+        Self::for_host(GITHUB)
+    }
+
+    pub(super) fn for_host(host: &str) -> Result<Self, CopilotError> {
+        if !valid_host(host) {
+            return Err(CopilotError::InvalidResponse);
+        }
+        let base = format!("https://api.{host}/");
+        let mut client = Self::with_endpoints(
+            &format!("{base}copilot_internal/user"),
+            &format!("{base}user/orgs?per_page=100"),
+            &base,
+            Duration::from_secs(15),
+        )?;
+        client.host = host.to_owned();
+        Ok(client)
+    }
+
+    pub(super) fn qualify(&self, login: &str) -> String {
+        if self.host == GITHUB {
+            login.to_owned()
+        } else {
+            format!("{login}@{}", self.host)
+        }
     }
 
     fn with_endpoints(
@@ -43,6 +79,7 @@ impl CopilotClient {
         Url::parse(api_base_url).map_err(|_| CopilotError::InvalidResponse)?;
         Ok(Self {
             client,
+            host: GITHUB.into(),
             usage_url: usage_url.to_owned(),
             orgs_url: orgs_url.to_owned(),
             api_base_url: api_base_url.to_owned(),
@@ -218,6 +255,33 @@ mod tests {
 
     use super::CopilotClient;
     use crate::providers::{copilot::CopilotError, test_http};
+
+    #[test]
+    fn enterprise_credentials_use_only_the_matching_github_cloud_tenant() {
+        let client = CopilotClient::for_host("example-2.ghe.com").unwrap();
+        assert_eq!(client.api_base_url, "https://api.example-2.ghe.com/");
+        assert_eq!(
+            client.usage_url,
+            "https://api.example-2.ghe.com/copilot_internal/user"
+        );
+        assert_eq!(
+            client.orgs_url,
+            "https://api.example-2.ghe.com/user/orgs?per_page=100"
+        );
+        for host in [
+            "github.com.evil.test",
+            "ghe.com",
+            ".ghe.com",
+            "one.two.ghe.com",
+            "-org.ghe.com",
+            "me:pwd@org.ghe.com",
+            "org.ghe.com:443",
+            "other.test/path.ghe.com",
+            "127.0.0.1",
+        ] {
+            assert!(CopilotClient::for_host(host).is_err());
+        }
+    }
 
     fn capture_once(body: &str) -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

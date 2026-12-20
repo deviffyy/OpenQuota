@@ -165,9 +165,13 @@ pub struct CopilotProvider {
 
 impl CopilotProvider {
     pub fn new() -> Result<Self, ProviderError> {
+        Self::for_host(client::GITHUB)
+    }
+
+    fn for_host(host: &str) -> Result<Self, ProviderError> {
         Ok(Self {
             auth: CopilotAuthStore::new(),
-            client: CopilotClient::new().map_err(ProviderError::from)?,
+            client: CopilotClient::for_host(host).map_err(ProviderError::from)?,
             cached_org: Mutex::new(None),
         })
     }
@@ -247,7 +251,9 @@ impl CopilotProvider {
         account: &str,
         catalog: Option<&RegistrySnapshot>,
     ) -> Vec<ValueMetric> {
-        let connected = |org: &str| catalog.is_some_and(|c| organization::connected(c, org));
+        let connected = |org: &str| {
+            catalog.is_some_and(|c| organization::connected(c, &self.client.qualify(org)))
+        };
         let started = Instant::now();
         if let Some(org) = self.cached_org_for(account) {
             if connected(&org) {
@@ -682,6 +688,66 @@ mod tests {
     }
 
     #[test]
+    fn enterprise_user_and_personal_user_with_the_same_number_remain_distinct() {
+        use super::accounts::Profile;
+        use crate::storage::Storage;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(&dir.path().join("test.db")).unwrap();
+        db.save_provider_account_record(
+            "copilot",
+            "github:42",
+            "copilot@1234aaaa",
+            r#"{"githubLogin":"work"}"#,
+        )
+        .unwrap();
+        let (mut provider, server) = routed_provider(
+            None,
+            vec![
+                route("/copilot_internal/user", 200, paid_body()),
+                route("/user", 200, json!({"id":42,"login":"Work"})),
+            ],
+            2,
+        );
+        provider.client.host = "tenant.ghe.com".into();
+        provider.auth = CopilotAuthStore::for_test_login("work@tenant.ghe.com");
+        let (profile, reading) =
+            Profile::connect_with_provider(&db, "work@tenant.ghe.com", provider, None).unwrap();
+        server.finish();
+        let dashboard = profile.definition().links.pop().unwrap();
+        assert_eq!(dashboard.url, "https://github.com/settings/billing");
+        assert_eq!(
+            profile.link_url(&dashboard).unwrap(),
+            "https://tenant.ghe.com/settings/billing"
+        );
+        assert_ne!(profile.id, "copilot@1234aaaa");
+        assert_eq!(profile.identity, "github:tenant.ghe.com:42");
+        assert_eq!(
+            reading.account_label.as_deref(),
+            Some("Work@tenant.ghe.com")
+        );
+        db.save_provider_account_record(
+            "copilot",
+            &profile.identity,
+            &profile.id,
+            r#"{"githubLogin":"Work@tenant.ghe.com"}"#,
+        )
+        .unwrap();
+        let saved = Profile::saved(&db).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved
+            .iter()
+            .any(|p| p.account_identity() == Some("github:tenant.ghe.com:42")));
+        db.save_provider_account_record(
+            "copilot",
+            &profile.identity,
+            &profile.id,
+            r#"{"githubLogin":"Work@other.ghe.com"}"#,
+        )
+        .unwrap();
+        assert_eq!(Profile::saved(&db).unwrap().len(), 1);
+    }
+
+    #[test]
     fn named_login_persists_only_the_binding_and_covers_the_same_editor_account() {
         use super::accounts::Profile;
         use crate::{
@@ -702,7 +768,8 @@ mod tests {
             2,
         );
         provider.auth = CopilotAuthStore::for_test_login("Work");
-        let (profile, initial) = Profile::connect(&db, " @Work ", provider, None).unwrap();
+        let (profile, initial) =
+            Profile::connect_with_provider(&db, "Work", provider, None).unwrap();
         let profile = Arc::new(profile);
         assert_eq!(initial.account_label.as_deref(), Some("Work"));
         assert_eq!(initial.snapshot.provider_id, profile.id);
@@ -753,7 +820,7 @@ mod tests {
         assert_eq!(server.finish().lock().unwrap().as_slice(), ["/user"]);
         let (mut another, server) = routed_provider(None, vec![route("/user", 200, user)], 1);
         another.auth = CopilotAuthStore::for_test_login("work");
-        assert!(Profile::connect(&db, "work", another, None)
+        assert!(Profile::connect_with_provider(&db, "work", another, None)
             .err()
             .unwrap()
             .contains("already connected"));

@@ -393,14 +393,19 @@ fn token_from_keyring(raw: &[u8]) -> Option<CopilotToken> {
     }
 }
 
-fn run_gh_token_command(timeout: Duration, login: Option<&str>) -> Option<CopilotToken> {
+fn gh_token_command(login: Option<&str>) -> Option<std::process::Command> {
     let mut child = background_command("gh");
-    child.args(["auth", "token", "--hostname", "github.com"]);
+    child.args(["auth", "token", "--hostname"]);
     if let Some(login) = login {
+        let (name, host) = super::accounts::split_login(login)?;
         child
-            .args(["--user", login])
+            .args([host, "--user", name])
             .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN");
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_ENTERPRISE_TOKEN")
+            .env_remove("GITHUB_ENTERPRISE_TOKEN");
+    } else {
+        child.arg(super::client::GITHUB);
     }
     child
         .env("GH_PROMPT_DISABLED", "1")
@@ -408,7 +413,11 @@ fn run_gh_token_command(timeout: Duration, login: Option<&str>) -> Option<Copilo
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = child.spawn().ok()?;
+    Some(child)
+}
+
+fn run_gh_token_command(timeout: Duration, login: Option<&str>) -> Option<CopilotToken> {
+    let mut child = gh_token_command(login)?.spawn().ok()?;
     let stdout = child.stdout.take()?;
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -663,6 +672,37 @@ github.com:
 "#;
         assert_eq!(yaml_value(text, "oauth_token").as_deref(), Some("dotcom"));
         assert_eq!(yaml_value(text, "user").as_deref(), Some("octocat"));
+    }
+
+    #[test]
+    fn named_cli_token_uses_its_host_and_never_inherits_an_environment_token() {
+        let command = super::gh_token_command(Some("work@tenant.ghe.com")).unwrap();
+        let arguments = command
+            .get_args()
+            .map(|a| a.to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            arguments,
+            [
+                "auth",
+                "token",
+                "--hostname",
+                "tenant.ghe.com",
+                "--user",
+                "work"
+            ]
+        );
+        for name in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        ] {
+            assert!(command
+                .get_envs()
+                .any(|(key, value)| key == name && value.is_none()));
+        }
+        assert!(super::gh_token_command(Some("work@own.example")).is_none());
     }
 
     #[test]

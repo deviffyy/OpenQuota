@@ -172,7 +172,10 @@
           onSave={(token, login) => onConnect('organization', undefined, token, login)}
         />
       {:else}
-        <p>Enter a username already signed in with GitHub CLI. Your active login stays the same.</p>
+        <p>
+          Enter a username already signed in with GitHub CLI. For Enterprise Cloud, use
+          <code>username@company.ghe.com</code>. Your active login stays the same.
+        </p>
         <form
           oninput={onEdit}
           onsubmit={(event) => {
@@ -188,7 +191,7 @@
             autocomplete="off"
             autocapitalize="none"
             spellcheck="false"
-            maxlength="100"
+            maxlength="172"
             required
             disabled={pending}
           />

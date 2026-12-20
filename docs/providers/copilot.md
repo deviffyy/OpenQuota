@@ -31,7 +31,13 @@ In **Options → Accounts → + → Copilot**, enter a GitHub.com username alrea
 to GitHub CLI. Use a version that supports [selecting a user](https://cli.github.com/manual/gh_auth_token).
 OpenQuota keeps your active CLI and editor logins in place.
 
-OpenQuota stores the username and GitHub user ID locally. It asks GitHub CLI for that
+For [GitHub Enterprise Cloud with data residency](https://docs.github.com/en/enterprise-cloud%40latest/rest/using-the-rest-api/getting-started-with-the-rest-api),
+sign in with `gh auth login --hostname company.ghe.com` and enter `username@company.ghe.com`.
+Use your enterprise's subdomain. OpenQuota uses the CLI login for that host and keeps
+identical usernames on different hosts separate. Self-hosted GitHub Enterprise Server
+is unsupported.
+
+OpenQuota stores the username, host and GitHub user ID locally. It asks GitHub CLI for that
 user's credentials at refresh time and verifies the account with GitHub. When the editor
 or default CLI login matches a connected account, its quota appears once. If multiple
 personal accounts report the same organization's totals, one enabled card shows them.

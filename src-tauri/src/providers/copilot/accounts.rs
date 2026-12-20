@@ -1,8 +1,14 @@
 use std::sync::Arc;
 
-use super::{auth::CopilotToken, require_usage_success, CopilotError, CopilotProvider};
+use super::{
+    auth::CopilotToken,
+    client::{valid_host, GITHUB},
+    require_usage_success, CopilotError, CopilotProvider,
+};
 use crate::{
-    models::{ProviderDefinition, ProviderErrorKind, ProviderSnapshot, SnapshotSource},
+    models::{
+        ProviderDefinition, ProviderErrorKind, ProviderLink, ProviderSnapshot, SnapshotSource,
+    },
     providers::{
         is_account_provider_id, provider_family, CacheIdentity, ProviderError, ProviderRefresh,
         RegistrySnapshot, UsageProvider,
@@ -18,6 +24,36 @@ fn valid_login(login: &str) -> bool {
         && login
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub(super) fn split_login(login: &str) -> Option<(&str, &str)> {
+    let (name, host) = login.split_once('@').unwrap_or((login, GITHUB));
+    (valid_login(name) && valid_host(host)).then_some((name, host))
+}
+
+fn normalize_login(input: &str) -> Result<(&str, String), String> {
+    let input = input.trim().trim_start_matches('@');
+    let (name, host) = input.split_once('@').unwrap_or((input, GITHUB));
+    let host = host.to_ascii_lowercase();
+    if !valid_login(name) || !valid_host(&host) {
+        return Err("Enter a GitHub username or username@company.ghe.com.".into());
+    }
+    Ok((name, host))
+}
+
+#[cfg(test)]
+#[test]
+fn cli_user_preserves_case_and_host_is_canonical() {
+    assert_eq!(
+        normalize_login(" @Work ").unwrap(),
+        ("Work", "github.com".into())
+    );
+    assert_eq!(
+        normalize_login("Work@TEam.ghe.COM").unwrap(),
+        ("Work", "team.ghe.com".into())
+    );
+    assert!(normalize_login("work@company.example").is_err());
+    assert!(normalize_login("work@team.ghe.com@other.ghe.com").is_err());
 }
 
 fn valid_id(id: &str) -> bool {
@@ -42,8 +78,12 @@ impl CopilotProvider {
             .filter(|id| *id > 0)
             .ok_or(CopilotError::InvalidResponse)?;
         Ok(Account {
-            login: login.to_owned(),
-            identity: format!("github:{id}"),
+            login: self.client.qualify(login),
+            identity: if self.client.host == GITHUB {
+                format!("github:{id}")
+            } else {
+                format!("github:{}:{id}", self.client.host)
+            },
         })
     }
 
@@ -84,6 +124,9 @@ impl CopilotProvider {
             )
             .without_snapshot()
         };
+        if split_login(login).is_none_or(|(_, host)| host != self.client.host) {
+            return Err(missing());
+        }
         let token = self.auth.for_login(login).ok_or_else(missing)?;
         let account = self.identify(token.as_str())?;
         if !account.login.eq_ignore_ascii_case(login) {
@@ -119,18 +162,27 @@ impl Profile {
                 }
                 continue;
             }
-            let Some(login) = payload["githubLogin"]
-                .as_str()
-                .filter(|login| valid_login(login))
-            else {
+            let Some(login) = payload["githubLogin"].as_str() else {
                 continue;
             };
-            if valid_id(&id) {
+            let Some((_, host)) = split_login(login) else {
+                continue;
+            };
+            let prefix = if host == GITHUB {
+                "github:".into()
+            } else {
+                format!("github:{host}:")
+            };
+            if valid_id(&id)
+                && identity
+                    .strip_prefix(&prefix)
+                    .is_some_and(|id| id.parse::<u64>().is_ok_and(|n| n > 0))
+            {
                 profiles.push(Arc::new(Self {
                     id,
                     identity,
                     login: login.to_owned(),
-                    provider: CopilotProvider::new()?,
+                    provider: CopilotProvider::for_host(host)?,
                 }) as Arc<dyn UsageProvider>);
             }
         }
@@ -140,13 +192,20 @@ impl Profile {
     pub fn connect(
         storage: &Storage,
         login: &str,
+        catalog: &RegistrySnapshot,
+    ) -> Result<(Self, ProviderRefresh), String> {
+        let (name, host) = normalize_login(login)?;
+        let provider = CopilotProvider::for_host(&host).map_err(|e| e.to_string())?;
+        let login = provider.client.qualify(name);
+        Self::connect_with_provider(storage, &login, provider, Some(catalog))
+    }
+
+    pub(super) fn connect_with_provider(
+        storage: &Storage,
+        login: &str,
         provider: CopilotProvider,
         catalog: Option<&RegistrySnapshot>,
     ) -> Result<(Self, ProviderRefresh), String> {
-        let login = login.trim().trim_start_matches('@');
-        if !valid_login(login) {
-            return Err("Enter your GitHub username.".into());
-        }
         let (account, token) = provider.named_login(login).map_err(|e| e.to_string())?;
         let records = storage
             .load_provider_account_records("copilot")
@@ -221,6 +280,16 @@ impl UsageProvider for Profile {
         definition
     }
 
+    fn link_url(&self, link: &ProviderLink) -> Result<String, String> {
+        if link.url == "https://github.com/settings/billing" {
+            return Ok(format!(
+                "https://{}/settings/billing",
+                self.provider.client.host
+            ));
+        }
+        Ok(link.url.clone())
+    }
+
     fn has_local_credentials(&self) -> bool {
         true
     }
@@ -234,7 +303,9 @@ impl UsageProvider for Profile {
         true
     }
     fn billing_organization(&self) -> Option<String> {
-        self.provider.cached_org_for(&self.identity)
+        self.provider
+            .cached_org_for(&self.identity)
+            .map(|org| self.provider.client.qualify(&org))
     }
     fn account_identity(&self) -> Option<&str> {
         Some(&self.identity)

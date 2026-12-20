@@ -8,9 +8,7 @@ use crate::{
         antigravity::{accounts::Profile as AntigravityProfile, session as antigravity_session},
         api_key::ApiKeyStore,
         codex::{browser, profiles::CodexProfiles},
-        copilot::{
-            accounts::Profile as CopilotProfile, organization::Organization, CopilotProvider,
-        },
+        copilot::{accounts::Profile as CopilotProfile, organization::Organization},
         devin::accounts::Profile as DevinProfile,
         is_account_provider_id,
         key_profiles::KeyProfile,
@@ -96,12 +94,7 @@ pub async fn add_copilot_account(
     let db = storage.inner().clone();
     let catalog = settings.registry().snapshot();
     let (profile, reading) = tauri::async_runtime::spawn_blocking(move || {
-        CopilotProfile::connect(
-            &db,
-            &login,
-            CopilotProvider::new().map_err(|e| e.to_string())?,
-            Some(&catalog),
-        )
+        CopilotProfile::connect(&db, &login, &catalog)
     })
     .await
     .map_err(|_| "Could not verify the GitHub login.")??;

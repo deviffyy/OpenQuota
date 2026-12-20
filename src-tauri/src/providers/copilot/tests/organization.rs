@@ -95,6 +95,12 @@ fn organization_has_its_own_identity_monthly_report_and_token_lifecycle() {
     assert_eq!(saved[0].billing_organization().as_deref(), Some("example"));
     assert!(saved[0].is_key_profile());
     assert_eq!(saved[0].definition().metrics.len(), 2);
+    let link = saved[0].definition().links.pop().unwrap();
+    assert_eq!(link.url, "https://github.com/organizations");
+    assert_eq!(
+        saved[0].link_url(&link).unwrap(),
+        "https://github.com/organizations/example/settings/billing"
+    );
     assert!(automatic
         .refresh_for_catalog(&registry.snapshot())
         .unwrap()

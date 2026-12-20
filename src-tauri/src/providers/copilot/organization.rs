@@ -6,8 +6,8 @@ use serde_json::Value;
 use super::{client::CopilotClient, mapper, CopilotError};
 use crate::{
     models::{
-        MetricSection, ProviderDefinition, ProviderErrorKind, ProviderSnapshot, ProviderViewState,
-        SnapshotSource, UsageHistory,
+        MetricSection, ProviderDefinition, ProviderErrorKind, ProviderLink, ProviderSnapshot,
+        ProviderViewState, SnapshotSource, UsageHistory,
     },
     providers::{
         api_key::ApiKeyStore, is_account_provider_id, provider_family, rate_limit::RateLimits,
@@ -16,6 +16,8 @@ use crate::{
     settings::allocate_account_provider_id,
     storage::Storage,
 };
+
+const BILLING_ROOT: &str = "https://github.com/organizations";
 
 pub(crate) struct Organization {
     pub id: String,
@@ -225,11 +227,23 @@ impl UsageProvider for Organization {
             metric.id = metric.id.replacen(&definition.id, &self.id, 1);
             metric.default_section = MetricSection::AlwaysVisible;
         }
-        definition.links.truncate(1);
+        definition
+            .links
+            .retain(|link| link.url != "https://github.com/settings/billing");
+        definition
+            .links
+            .push(ProviderLink::new("Organization Billing", BILLING_ROOT));
         definition.id.clone_from(&self.id);
         definition.display_name.push_str(" Organization");
         definition
     }
+    fn link_url(&self, link: &ProviderLink) -> Result<String, String> {
+        if link.url == BILLING_ROOT {
+            return Ok(format!("{BILLING_ROOT}/{}/settings/billing", self.login));
+        }
+        Ok(link.url.clone())
+    }
+
     fn has_local_credentials(&self) -> bool {
         true
     }
