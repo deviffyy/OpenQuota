@@ -181,7 +181,7 @@
         >{pending ? 'Checking…' : `Choose ${selected.name} folder…`}</button
       >
     {:else if catalog.usesCredentialFile(selected.id)}
-      <p>Sign in through Devin CLI in your browser. Your terminal keeps its current account.</p>
+      <p>Sign in with Devin in your browser. Your terminal keeps its current account.</p>
       <button
         class="action primary"
         type="button"

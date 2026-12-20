@@ -1,6 +1,7 @@
 pub(crate) mod accounts;
 mod auth;
 mod client;
+pub(crate) mod login;
 mod mapper;
 
 use chrono::{DateTime, Utc};

@@ -15,6 +15,20 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
+pub(super) fn pkce() -> Result<(Zeroizing<String>, String), &'static str> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use ring::rand::{SecureRandom, SystemRandom};
+    use sha2::{Digest, Sha256};
+
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    SystemRandom::new()
+        .fill(bytes.as_mut())
+        .map_err(|_| "Cannot start browser sign-in.")?;
+    let verifier = Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice()));
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    Ok((verifier, challenge))
+}
+
 pub(super) fn sign_in_client() -> Result<reqwest::Client, &'static str> {
     let builder = reqwest::Client::builder();
     #[cfg(test)]
@@ -141,6 +155,10 @@ fn executable(name: &str) -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(format!("{name}{}", env::consts::EXE_SUFFIX)))
         .find(|exe| exe.is_file())
+}
+
+pub(crate) fn has_devin_cli() -> bool {
+    executable("devin").is_some()
 }
 
 pub(super) fn devin_file(home: &Path) -> PathBuf {

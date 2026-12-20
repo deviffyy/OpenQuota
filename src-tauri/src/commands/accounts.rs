@@ -12,7 +12,7 @@ use crate::{
             accounts::Profile as CopilotProfile, login as github, organization::Organization,
         },
         cursor,
-        devin::accounts::Profile as DevinProfile,
+        devin::{accounts::Profile as DevinProfile, login as devin_login},
         grok, is_account_provider_id,
         key_profiles::KeyProfile,
         opencode::{login, workspaces::Workspace},
@@ -275,6 +275,15 @@ pub async fn sign_in_cli(
         let catalog = settings.registry().snapshot();
         tauri::async_runtime::spawn_blocking(move || {
             CopilotProfile::device_login(&db, &domain, token, expected.as_deref(), &catalog)
+        })
+    } else if family == "devin" && !cli_login::has_devin_cli() {
+        let auth = tokio::select! {
+            biased;
+            _ = &mut cancel => return Ok(None),
+            result = devin_login::sign_in(|url| show_login(&app, &link, url, None)) => result?,
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            DevinProfile::browser_login(&db, auth, expected.as_deref())
         })
     } else if family == "cursor" {
         let token = tokio::select! {

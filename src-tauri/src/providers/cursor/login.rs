@@ -1,9 +1,6 @@
 use std::time::Duration;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::{Client, StatusCode, Url};
-use ring::rand::{SecureRandom, SystemRandom};
-use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 const INVALID: &str = "Cursor could not complete sign-in. Try again or choose a profile folder.";
@@ -15,10 +12,7 @@ struct Attempt {
 
 impl Attempt {
     fn new() -> Result<Self, &'static str> {
-        let mut bytes = [0u8; 32];
-        SystemRandom::new().fill(&mut bytes).map_err(|_| INVALID)?;
-        let verifier = URL_SAFE_NO_PAD.encode(bytes);
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let (verifier, challenge) = crate::providers::cli_login::pkce()?;
         let id = uuid::Uuid::new_v4().to_string();
         let mut authorize =
             Url::parse("https://cursor.com/loginDeepControl").map_err(|_| INVALID)?;
@@ -88,6 +82,8 @@ pub(crate) async fn sign_in(open: impl FnOnce(&str) -> bool) -> Result<Zeroizing
 mod tests {
     use super::*;
     use crate::providers::test_http;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn challenges_are_unique_and_the_browser_never_sees_the_verifier() {

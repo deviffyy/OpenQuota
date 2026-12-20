@@ -874,3 +874,92 @@ fn browser_login_checks_the_team_and_keeps_credentials_out_of_the_catalog() {
     service.change_profile(&id, &identity, None).unwrap();
     assert!(super::accounts::Profile::saved(&db).unwrap().is_empty());
 }
+
+#[test]
+fn direct_sign_in_requires_the_local_host_and_matching_attempt_before_token_exchange() {
+    use super::login;
+    use crate::providers::cli_login;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use sha2::{Digest, Sha256};
+    use tokio::{sync::oneshot, time::timeout};
+
+    let (token_url, requests) = capture_once(200, r#"{"token":"test-session"}"#, Duration::ZERO);
+    let (session, challenge) = tauri::async_runtime::block_on(async {
+        let (send, receive) = oneshot::channel();
+        let login = login::authorize(&token_url, |link| send.send(link.to_owned()).is_ok());
+        let browser = async {
+            let link = reqwest::Url::parse(&receive.await.unwrap()).unwrap();
+            assert_eq!(link.origin().ascii_serialization(), "https://app.devin.ai");
+            assert_eq!(link.path(), "/auth/cli/continue");
+            let params: std::collections::HashMap<_, _> = link.query_pairs().collect();
+            assert_eq!(params["code_challenge_method"], "S256");
+            assert_eq!(params["prompt"], "select_account");
+            assert!(!params.contains_key("code_verifier"));
+            let redirect = &params["redirect_uri"];
+            assert!(redirect.starts_with("http://127.0.0.1:") && redirect.ends_with("/callback"));
+            let state = &params["state"];
+            let client = cli_login::sign_in_client().unwrap();
+            let valid = format!("{redirect}?state={state}&code=one-time");
+            let wrong_host = client
+                .get(&valid)
+                .header("host", "example.invalid")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(wrong_host.status(), 404);
+            for target in [
+                format!("{redirect}?state=unrelated&code=x"),
+                format!("{redirect}?state={state}&code=x&code=y"),
+                format!("{redirect}?state={state}&state={state}&code=x"),
+                redirect.replace("/callback", "/favicon.ico"),
+            ] {
+                assert_eq!(client.get(target).send().await.unwrap().status(), 404);
+            }
+            let response = client.get(&valid).send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            let text = response.text().await.unwrap();
+            assert!(!text.contains("one-time") && !text.contains(state.as_ref()));
+            params["code_challenge"].to_string()
+        };
+        timeout(Duration::from_secs(15), async {
+            tokio::join!(login, browser)
+        })
+        .await
+        .unwrap()
+    });
+    let session = session.unwrap();
+    assert_eq!(session.api_key, "devin-session-token$test-session");
+    assert!(session.api_server_url.is_none());
+    let sent = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    let (_, body) = sent.split_once("\r\n\r\n").unwrap();
+    let exchange: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(exchange["code"], "one-time");
+    assert_eq!(
+        challenge,
+        URL_SAFE_NO_PAD.encode(Sha256::digest(
+            exchange["code_verifier"].as_str().unwrap().as_bytes()
+        ))
+    );
+}
+
+#[test]
+fn cancelling_a_direct_devin_login_closes_the_private_listener() {
+    use tokio::{net::TcpStream, sync::oneshot, time::timeout};
+    tauri::async_runtime::block_on(async {
+        let (send, receive) = oneshot::channel();
+        let address = tokio::select! {
+            _ = super::login::sign_in(|url| {
+                let url = reqwest::Url::parse(url).unwrap();
+                let (_, redirect) = url.query_pairs().find(|(name,_)| name=="redirect_uri").unwrap();
+                let address = redirect.strip_prefix("http://").unwrap().strip_suffix("/callback").unwrap().to_owned();
+                send.send(address).is_ok()
+            }) => panic!("unexpected sign-in completion"),
+            address = receive => address.unwrap(),
+        };
+        assert!(timeout(Duration::from_secs(5), TcpStream::connect(address))
+            .await
+            .unwrap()
+            .is_err());
+    });
+}

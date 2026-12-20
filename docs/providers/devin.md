@@ -22,14 +22,19 @@ platform-specific locations are selected automatically.
 
 ## Additional accounts
 
-Choose **Options → Accounts → + → Devin → Sign in with Devin**. OpenQuota uses
-[Devin CLI](https://docs.devin.ai/cli/reference/commands) to open the browser. Before sign-in it
-checks that the CLI will save the login in a separate temporary folder. If the CLI cannot confirm
-the path, use the file option below. Your usual CLI login stays in place.
+Choose **Options → Accounts → Add account → Devin → Sign in with Devin**. Select the
+account in your browser. Your usual terminal login stays in place.
 
-OpenQuota checks the account and team, keeps the new login in your system keyring and removes
-the temporary folder. **Sign in again** requires the same account and team. **Remove account…**
-deletes the saved login from this device.
+- When [Devin CLI](https://docs.devin.ai/cli/reference/commands) is installed, OpenQuota
+  first checks that the CLI can save its login in a separate temporary folder. If the CLI
+  cannot confirm the path, use the file option below.
+- Without the CLI, OpenQuota opens Devin directly. Finish in a browser on the same computer
+  so Devin can return to the local sign-in page. If your browser does not open, choose
+  **Open browser** or **Copy link**. Cancelling closes the local connection.
+
+OpenQuota checks the account and team before saving the session in your system keyring.
+**Sign in again** requires the same account and team. **Remove account…** deletes the
+saved login from this device.
 
 ### Link a credentials file instead
 

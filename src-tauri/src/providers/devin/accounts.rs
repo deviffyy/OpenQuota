@@ -114,6 +114,15 @@ impl Profile {
             return Err(invalid.into());
         }
         let auth = load_credentials_file(file).ok_or(invalid)?;
+        Self::browser_login(db, auth, expected)
+    }
+
+    pub fn browser_login(
+        db: &Storage,
+        auth: DevinAuth,
+        expected: Option<&str>,
+    ) -> Result<cli_login::Login, String> {
+        let invalid = "Could not verify this Devin account. Sign in again.";
         let provider = DevinProvider::new().map_err(|e| e.to_string())?;
         let mut reading = verified(
             provider
