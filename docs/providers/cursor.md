@@ -28,8 +28,13 @@ usage, so spend and token totals may briefly lag behind the quota meters.
 
 Open **Options → Accounts → Add account → Cursor** and select **Sign in with Cursor**.
 Approve the account in your browser. OpenQuota checks its quota before saving the session in
-your system keyring. The editor and agent keep their current login. When this session expires,
-use **Sign in again** on the same card. Removing the card deletes its saved session.
+your system keyring. The editor and agent keep their current login. When the sign-in does
+not include an email, OpenQuota asks Cursor for the profile name or email for that card.
+
+OpenQuota tries to renew browser sessions during the last week before expiry. If Cursor
+rejects a session early, OpenQuota tries one renewal and checks the account before reading
+usage again. If Cursor ends the session, use **Sign in again** on the same card.
+Removing the card deletes its saved session.
 
 To use an existing desktop profile instead, choose the folder you passed to `cursor --user-data-dir`. It should contain
 `User/globalStorage/state.vscdb` and have its own signed-in Cursor account.

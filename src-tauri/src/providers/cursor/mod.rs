@@ -4,6 +4,7 @@ pub mod csv;
 pub(crate) mod login;
 pub mod mapper;
 pub(crate) mod profiles;
+pub(crate) mod session;
 
 use super::{
     folder_profile::FolderProfile, CacheIdentity, ProviderError, ProviderRefresh, RegistrySnapshot,
@@ -174,7 +175,7 @@ impl CursorProvider {
     ) -> Result<ProviderSnapshot, CursorError> {
         let current_token = &auth.access_token;
         let usage_response = self.client.fetch_usage(current_token)?;
-        require_success(&usage_response)?;
+        require_success(&usage_response, self.is_browser_profile())?;
         let usage = json_object(&usage_response)?;
         let (plan_name, plan_unavailable) = self.fetch_plan_name(current_token);
 
@@ -361,13 +362,12 @@ fn snapshot(
     }
 }
 
-fn require_success(response: &CursorResponse) -> Result<(), CursorError> {
+fn require_success(response: &CursorResponse, browser: bool) -> Result<(), CursorError> {
     if response.status.is_success() {
         Ok(())
-    } else if matches!(
-        response.status,
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ) {
+    } else if response.status == StatusCode::UNAUTHORIZED
+        || (!browser && response.status == StatusCode::FORBIDDEN)
+    {
         Err(CursorError::TokenExpired)
     } else {
         Err(CursorError::RequestFailed(response.status.as_u16()))
@@ -430,8 +430,13 @@ impl UsageProvider for CursorProvider {
     }
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
-        if let Some((_, source)) = &self.profile {
-            return self.read_account(|| source.load(), Utc::now());
+        if let Some((profile, source)) = &self.profile {
+            return match source {
+                profiles::Source::Folder(home) => {
+                    self.read_account(|| CursorAuthState::from_folder(home), Utc::now())
+                }
+                profiles::Source::Browser(session) => session.read(self, profile, Utc::now()),
+            };
         }
         let auth = CursorAuthState::load().ok_or(CursorError::NotLoggedIn)?;
         Ok(ProviderRefresh {
@@ -448,7 +453,9 @@ impl From<CursorError> for ProviderError {
     fn from(error: CursorError) -> Self {
         use crate::models::ProviderErrorKind as Kind;
         let kind = match error {
-            CursorError::NotLoggedIn | CursorError::TokenExpired => Kind::Authentication,
+            CursorError::NotLoggedIn
+            | CursorError::TokenExpired
+            | CursorError::RequestFailed(403) => Kind::Authentication,
 
             CursorError::RequestFailed(429) => Kind::RateLimited,
             CursorError::ConnectionFailed
@@ -492,12 +499,20 @@ mod tests {
         tokens: u64,
         inspect: impl Fn(&str) + Send + 'static,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
+        usage_server(tokens, false, inspect)
+    }
+
+    fn usage_server(
+        tokens: u64,
+        reject_first: bool,
+        inspect: impl Fn(&str) + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = requests.clone();
         thread::spawn(move || {
-            for _ in 0..5 {
+            for index in 0..(5 + usize::from(reject_first)) {
                 let Ok((mut stream, _)) = listener.accept() else {
                     return;
                 };
@@ -512,7 +527,9 @@ mod tests {
                     .unwrap_or("/")
                     .to_owned();
                 recorded.lock().unwrap().push(path.clone());
-                let (status, content_type, body) = if path.starts_with("/usage") {
+                let (status, content_type, body) = if reject_first && index == 0 {
+                    (401, "application/json", "{}".into())
+                } else if path.starts_with("/usage") {
                     (200, "application/json",
                         r#"{"enabled":true,"billingCycleStart":1782864000000,"billingCycleEnd":1785542400000,"planUsage":{"limit":40000,"remaining":32000,"totalPercentUsed":20,"autoPercentUsed":10,"apiPercentUsed":5}}"#.into())
                 } else if path.starts_with("/plan") {
@@ -644,6 +661,8 @@ mod tests {
             usage_summary: format!("{base}/summary"),
             stripe: format!("{base}/stripe"),
             csv: format!("{base}/csv"),
+            profile: format!("{base}/profile"),
+            renew: format!("{base}/renew"),
         }
     }
 
@@ -716,6 +735,103 @@ mod tests {
     }
 
     #[test]
+    fn only_unauthorized_usage_can_trigger_a_browser_retry() {
+        use super::{require_success, CursorError, CursorResponse, StatusCode};
+        let response = |status| CursorResponse {
+            status,
+            body: vec![],
+        };
+        assert!(matches!(
+            require_success(&response(StatusCode::FORBIDDEN), false),
+            Err(CursorError::TokenExpired)
+        ));
+        assert!(matches!(
+            require_success(&response(StatusCode::FORBIDDEN), true),
+            Err(CursorError::RequestFailed(403))
+        ));
+        assert!(matches!(
+            require_success(&response(StatusCode::UNAUTHORIZED), true),
+            Err(CursorError::TokenExpired)
+        ));
+    }
+
+    #[test]
+    fn browser_renews_before_expiry_or_once_on_unauthorized_and_keeps_a_valid_login_during_outage()
+    {
+        use crate::providers::{api_key::ApiKeyStore, test_http, UsageProvider};
+        let dir = tempdir().unwrap();
+        let pricing = Arc::new(
+            PricingStore::new_without_refresh_for_test(dir.path().join("pricing")).unwrap(),
+        );
+        for (reject_first, offline) in [(false, false), (true, false), (false, true)] {
+            let store = ApiKeyStore::in_memory();
+            let expires = Utc::now() + chrono::Duration::days(if reject_first { 15 } else { 2 });
+            let claims = serde_json::json!({"sub":"oidc|work", "exp":expires.timestamp(), "email":"work@example.invalid"});
+            let current = format!("a.{}.c", URL_SAFE_NO_PAD.encode(claims.to_string()));
+            let new = jwt("oidc|work");
+            let previous = super::session::encode(&current, Some("rotate-only")).unwrap();
+            store.save(&previous).unwrap();
+            let sent = if offline {
+                current.clone()
+            } else {
+                new.clone()
+            };
+            let first = current.clone();
+            let (base, requests) = usage_server(100, reject_first, move |request| {
+                assert!(
+                    request.contains(&sent)
+                        || (reject_first
+                            && request.starts_with("POST /usage")
+                            && request.contains(&first))
+                );
+                assert!(!request.contains("rotate-only"));
+            });
+            let renew = if offline {
+                test_http::serve_once(503, &[], "{}")
+            } else {
+                test_http::serve_once(
+                    200,
+                    &[],
+                    &serde_json::json!({"access_token":new}).to_string(),
+                )
+            };
+            let mut endpoints = local_endpoints(&base);
+            endpoints.renew = renew;
+            if !offline {
+                endpoints.profile = test_http::serve_once(200, &[], r#"{"name":"Work"}"#);
+            }
+            let provider = CursorProvider {
+                pricing: pricing.clone(),
+                client: CursorClient::with_endpoints(endpoints).unwrap(),
+                profile: Some((
+                    super::FolderProfile {
+                        id: "cursor@1234abcd".into(),
+                        identity: crate::hashing::sha256_hex(b"work"),
+                    },
+                    super::profiles::Source::Browser(super::session::Browser::new(store.clone())),
+                )),
+            };
+            let result = provider.refresh_for_service().unwrap();
+            assert_eq!(
+                result.account_label.as_deref(),
+                Some(if offline {
+                    "work@example.invalid"
+                } else {
+                    "Work"
+                })
+            );
+            assert_eq!(
+                super::session::parts(store.load().unwrap().unwrap().as_str()),
+                (if offline { current.as_str() } else { &new }, "rotate-only")
+            );
+            assert_eq!(
+                requests.lock().unwrap().len(),
+                5 + usize::from(reject_first)
+            );
+        }
+    }
+
+    #[test]
     fn browser_session_checks_identity_before_fetching_and_restores_without_a_folder() {
         use crate::{
             providers::{api_key::ApiKeyStore, UsageProvider},
@@ -731,7 +847,15 @@ mod tests {
         let (base, requests) = routing_server(100, move |r| assert!(r.contains(&sent)));
         let make = || CursorProvider {
             pricing: pricing.clone(),
-            client: CursorClient::with_endpoints(local_endpoints(&base)).unwrap(),
+            client: CursorClient::with_endpoints(Endpoints {
+                profile: crate::providers::test_http::serve_once(
+                    200,
+                    &[],
+                    r#"{"email":"work@example.invalid"}"#,
+                ),
+                ..local_endpoints(&base)
+            })
+            .unwrap(),
             profile: None,
         };
         let grant = || zeroize::Zeroizing::new(token.clone());
@@ -739,6 +863,10 @@ mod tests {
         assert!(requests.lock().unwrap().is_empty());
         let (provider, reading, session) = make().connect(&db, grant(), None).unwrap();
         assert!(provider.is_browser_profile());
+        assert_eq!(
+            reading.account_label.as_deref(),
+            Some("work@example.invalid")
+        );
         assert_eq!(session.as_str(), token);
         assert_eq!(requests.lock().unwrap().len(), 5);
         let id = &reading.snapshot.provider_id;
@@ -755,7 +883,7 @@ mod tests {
         let mut changed = make();
         changed.profile = Some((
             super::FolderProfile::resolve(&db, "cursor", key.into()).unwrap(),
-            super::profiles::Source::Browser(store),
+            super::profiles::Source::Browser(super::session::Browser::new(store)),
         ));
         assert!(changed.refresh().unwrap_err().discards_snapshot());
         assert_eq!(requests.lock().unwrap().len(), 5);

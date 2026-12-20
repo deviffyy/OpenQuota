@@ -40,6 +40,7 @@ impl Attempt {
 #[serde(rename_all = "camelCase")]
 struct Grant {
     access_token: String,
+    refresh_token: Option<String>,
 }
 
 async fn check(client: &Client, poll: &Url) -> Result<Option<Zeroizing<String>>, &'static str> {
@@ -57,7 +58,9 @@ async fn check(client: &Client, poll: &Url) -> Result<Option<Zeroizing<String>>,
             {
                 return Err(INVALID);
             }
-            Ok(Some(token))
+            super::session::encode(&token, grant.refresh_token.as_deref())
+                .map(Some)
+                .ok_or(INVALID)
         }
         _ => Err(INVALID),
     }

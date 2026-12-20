@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 
-use super::{auth, client, CursorAuthState, CursorProvider};
+use super::{auth, client, session::Browser, CursorAuthState, CursorProvider};
 use crate::providers::{api_key::ApiKeyStore, cli_login, is_account_provider_id, provider_family};
 use crate::{
     models::ProviderErrorKind,
@@ -15,29 +15,20 @@ use zeroize::Zeroizing;
 
 pub(super) enum Source {
     Folder(std::path::PathBuf),
-    Browser(ApiKeyStore),
+    Browser(Browser),
 }
 
 impl Source {
-    pub(super) fn load(&self) -> Option<CursorAuthState> {
-        match self {
-            Self::Folder(home) => CursorAuthState::from_folder(home),
-            Self::Browser(store) => store.load().ok().flatten().map(|value| CursorAuthState {
-                access_token: value.as_str().to_owned(),
-            }),
-        }
-    }
-
     fn browser(id: &str) -> Self {
-        Self::Browser(ApiKeyStore::new_with_sources(id, &[], &[]))
+        Self::Browser(Browser::new(ApiKeyStore::new_with_sources(id, &[], &[])))
     }
 }
 
-fn login_error(message: &str) -> ProviderError {
+pub(super) fn login_error(message: &str) -> ProviderError {
     ProviderError::new(ProviderErrorKind::Authentication, message).without_snapshot()
 }
 
-fn identity(token: &str) -> Result<String, ProviderError> {
+pub(super) fn identity(token: &str) -> Result<String, ProviderError> {
     client::user_id(token)
         .map(|id| crate::hashing::sha256_hex(id.as_bytes()))
         .ok_or_else(|| login_error("Cursor did not identify this account. Sign in again."))
@@ -97,21 +88,27 @@ impl CursorProvider {
         token: Zeroizing<String>,
         expected: Option<&str>,
     ) -> Result<cli_login::Login, String> {
-        let load = || {
-            Some(CursorAuthState {
-                access_token: token.to_string(),
-            })
-        };
-        let key = identity(&token).map_err(|e| e.to_string())?;
+        let access = super::session::parts(&token).0;
+        let key = identity(access).map_err(|e| e.to_string())?;
         if expected.is_some_and(|old| old != key) {
             return Err("Sign in with the original Cursor account or add another account.".into());
         }
         let profile = FolderProfile::resolve(storage, "cursor", key)?;
         let source = Source::browser(&profile.id);
         self.profile = Some((profile, source));
-        let reading = self
-            .read_account(load, chrono::Utc::now())
+        let mut reading = self
+            .read_account(
+                || {
+                    Some(CursorAuthState {
+                        access_token: access.to_owned(),
+                    })
+                },
+                chrono::Utc::now(),
+            )
             .map_err(|e| e.to_string())?;
+        if let Some((_, Source::Browser(browser))) = &self.profile {
+            reading.account_label = browser.label(&self.client, access, reading.account_label);
+        }
         Ok((Arc::new(self), reading, token))
     }
 

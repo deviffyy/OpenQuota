@@ -40,6 +40,8 @@ pub(super) struct Endpoints {
     pub usage_summary: String,
     pub stripe: String,
     pub csv: String,
+    pub profile: String,
+    pub renew: String,
 }
 
 impl Default for Endpoints {
@@ -52,6 +54,8 @@ impl Default for Endpoints {
             usage_summary: USAGE_SUMMARY_URL.into(),
             stripe: STRIPE_URL.into(),
             csv: CSV_URL.into(),
+            profile: "https://cursor.com/api/auth/me".into(),
+            renew: "https://api2.cursor.sh/oauth/token".into(),
         }
     }
 }
@@ -78,6 +82,55 @@ impl CursorClient {
             .build()
             .map_err(|_| CursorError::ConnectionFailed)?;
         Ok(Self { client, endpoints })
+    }
+
+    pub(super) fn profile_name(&self, token: &str) -> Option<String> {
+        let session = session(token)?;
+        let response = self
+            .send(
+                "profile",
+                self.client
+                    .get(&self.endpoints.profile)
+                    .header(
+                        "Cookie",
+                        format!("WorkosCursorSessionToken={}", session.session_token),
+                    )
+                    .timeout(Duration::from_secs(6)),
+            )
+            .ok()?;
+        if !response.status.is_success() {
+            return None;
+        }
+        let profile = response.json()?;
+        ["email", "name"]
+            .into_iter()
+            .filter_map(|field| profile[field].as_str().map(str::trim))
+            .find(|value| {
+                !value.is_empty()
+                    && value.chars().count() <= 120
+                    && !value.chars().any(char::is_control)
+            })
+            .map(str::to_owned)
+    }
+
+    pub(super) fn renew(&self, refresh: &str) -> Result<CursorResponse, CursorError> {
+        // Use a no-redirect client for the refresh grant. The CSV endpoint can redirect.
+        let builder = Client::builder().redirect(reqwest::redirect::Policy::none());
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let client = builder
+            .timeout(Duration::from_secs(12))
+            .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| CursorError::ConnectionFailed)?;
+        self.send(
+            "renew",
+            client.post(&self.endpoints.renew).json(&serde_json::json!({
+                "grant_type": "refresh_token",
+                "client_id": "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB",
+                "refresh_token": refresh
+            })),
+        )
     }
 
     pub fn fetch_usage(&self, access_token: &str) -> Result<CursorResponse, CursorError> {
@@ -216,7 +269,9 @@ impl CursorClient {
                 &e.rest_usage,
                 &e.usage_summary,
                 &e.stripe,
-                &e.csv
+                &e.csv,
+                &e.profile,
+                &e.renew,
             ]
             .iter()
             .all(|url| url.starts_with("http://127.0.0.1:")));
@@ -281,6 +336,8 @@ mod tests {
             usage_summary: format!("{base}/summary"),
             stripe: format!("{base}/stripe"),
             csv: format!("{base}/csv"),
+            profile: format!("{base}/profile"),
+            renew: format!("{base}/renew"),
         })
         .unwrap()
     }
