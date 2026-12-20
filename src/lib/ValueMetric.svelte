@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick, type Snippet } from 'svelte';
   import { formatMetricValue } from './metricFormat';
-  import { formatReset } from './pacing';
+  import { formatExpiry, formatReset } from './pacing';
   import Icon from './Icon.svelte';
   import ResetCreditsDetail from './ResetCreditsDetail.svelte';
   import type { ValueMetric, ResetTarget } from './types';
@@ -10,13 +10,23 @@
     label: string;
     heading?: Snippet;
     resetTarget?: ResetTarget;
+    resetDates?: 'tooltip' | 'inline' | 'hidden';
     metric: ValueMetric | null;
     now: number;
     resetDisplay: 'countdown' | 'exact';
     timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
   }
 
-  let { label, heading, metric, now, resetDisplay, timeFormat, resetTarget }: Props = $props();
+  let {
+    label,
+    heading,
+    metric,
+    now,
+    resetDisplay,
+    timeFormat,
+    resetTarget,
+    resetDates = 'tooltip',
+  }: Props = $props();
   let detailOpen = $state(false);
   let detailTop = $state(8);
   let showTimer: ReturnType<typeof setTimeout> | undefined;
@@ -32,7 +42,7 @@
       .join(' · ') ?? 'No data',
   );
   const tooltip = $derived.by(() => {
-    if (!metric) return undefined;
+    if (!metric || (metric.id === 'rateLimitResets' && resetDates !== 'tooltip')) return undefined;
     if (metric.expiriesAt.length && !showsResetDetail) {
       const sorted = [...metric.expiriesAt].sort();
       const lines = sorted.map((expiry, index) => {
@@ -163,6 +173,16 @@
   {/if}
 </div>
 
+{#if resetDates === 'inline' && metric?.id === 'rateLimitResets' && metric.values[0]?.number > 0}
+  <div class="credit-expiries">
+    {#each [...metric.expiriesAt].sort() as expiry, index (index)}
+      <time datetime={expiry}>{formatExpiry(expiry, now, resetDisplay, timeFormat)}</time>
+    {:else}
+      Expiry times unavailable
+    {/each}
+  </div>
+{/if}
+
 {#if detailOpen && showsResetDetail && metric && resetTarget}
   {#key JSON.stringify([resetTarget.providerId, resetTarget.name])}
     <ResetCreditsDetail
@@ -181,6 +201,14 @@
 {/if}
 
 <style>
+  .credit-expiries {
+    display: grid;
+    gap: 2px;
+    padding: 0 14px 6px;
+    color: var(--secondary);
+    font-size: 11px;
+    line-height: 14px;
+  }
   :global {
     .value-row {
       display: flex;

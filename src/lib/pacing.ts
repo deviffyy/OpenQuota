@@ -81,6 +81,18 @@ export function formatReset(
   return formatDeadline('Resets', reset, now, mode, timeFormat);
 }
 
+export function formatExpiry(
+  value: string,
+  now: number,
+  mode: 'countdown' | 'exact',
+  timeFormat: TimeFormat,
+) {
+  const expiry = Date.parse(value);
+  if (!Number.isFinite(expiry)) return 'Expiry time unavailable';
+  if (expiry <= now) return 'Expired';
+  return formatDeadline('Expires', expiry, now, mode, timeFormat);
+}
+
 export function formatLimit(
   value: number | null,
   now: number,

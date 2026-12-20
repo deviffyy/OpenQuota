@@ -83,8 +83,10 @@ heading to move the whole card or an account name to change the order inside it.
 For a single overview, turn on **Combine Codex accounts** in **Options → Accounts**. Each
 percentage averages the accounts reporting that limit. A count such as **1/2** means only one
 account contributed. The reset time is the next known reset, and a reset credit total is
-read-only. Select a limit name to compare the accounts reporting it, including each reset
-time. Expand **2 accounts** to see individual limits, actions and pins.
+read-only. Hover over a limit to preview each account’s usage and reset time. Select the
+limit name to keep the comparison open. **Rate Limit Resets** lists available credits and
+known expiry times under each account. Expand **2 accounts** to see individual limits,
+actions and pins.
 
 The tray and menu bar combine matching pinned limits too. A limit contributes when visible on
 the dashboard or pinned on that account. Turning the option off restores the individual

@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { formatLimit, formatReset, paceTooltip, projectPace } from './pacing';
+import { formatExpiry, formatLimit, formatReset, paceTooltip, projectPace } from './pacing';
 import type { QuotaWindow } from './types';
 
 const now = new Date('2026-07-10T12:00:00Z').getTime();
+
+it('formats credit expiries without treating expired credits as upcoming resets', () => {
+  const future = '2026-07-10T13:30:00Z';
+  expect(formatExpiry(future, now, 'countdown', 'system')).toBe('Expires in 1h 30m');
+  expect(formatExpiry(future, now, 'exact', 'system')).toMatch(/^Expires /);
+  expect(formatExpiry('2026-07-10T12:00:00Z', now, 'countdown', 'system')).toBe('Expired');
+  expect(formatExpiry('unknown', now, 'exact', 'system')).toBe('Expiry time unavailable');
+});
+
 function quota(
   usedPercent: number,
   elapsedFraction: number,

@@ -357,6 +357,82 @@ describe('OpenQuota dashboard', () => {
     },
   );
 
+  it.each([false, true])(
+    'previews combined readings without expanding the card (privacy %s)',
+    async (hidden) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const { saved, catalog, active } = combinedCodexAccounts();
+      const work = structuredClone(codexState);
+      work.snapshot!.providerId = active;
+      work.accountLabel = 'work@example.invalid';
+      saved.settings.hideAccountNames = hidden;
+      catalog.accountAliases = { [active]: 'Codex Account 1' };
+      mockInvoke((cmd, args) => {
+        if (cmd === 'get_app_settings') return Promise.resolve(saved);
+        if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+          return Promise.resolve({ providers: { codex: codexState, [active]: work } });
+        return fallback(cmd, args);
+      }, catalog);
+      render(App);
+      const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
+      const row = summary.getByRole('group', { name: 'Session options' });
+      const button = summary.getByRole('button', { name: 'Session by account' });
+      const preview = () => summary.queryByRole('tooltip', { name: 'Session by account' });
+      vi.useFakeTimers();
+      try {
+        await fireEvent.pointerEnter(row, { pointerType: 'mouse' });
+        await vi.advanceTimersByTimeAsync(399);
+        expect(preview()).toBeNull();
+        await fireEvent.pointerLeave(row);
+        await vi.advanceTimersByTimeAsync(401);
+        expect(preview()).toBeNull();
+        const reveal = async () => {
+          await fireEvent.pointerEnter(row, { pointerType: 'mouse' });
+          await vi.advanceTimersByTimeAsync(400);
+          expect(preview()).toBeVisible();
+        };
+        await reveal();
+        expect(button).toHaveAttribute('aria-expanded', 'false');
+        expect(preview()!.querySelectorAll('[role="progressbar"]')).toHaveLength(2);
+        expect(preview()).toHaveTextContent(hidden ? 'Account 1' : work.accountLabel);
+        if (hidden) expect(preview()!.outerHTML).not.toContain(work.accountLabel);
+        await fireEvent.pointerLeave(row);
+        await vi.advanceTimersByTimeAsync(150);
+        await fireEvent.pointerEnter(preview()!);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(preview()).toBeVisible();
+        await fireEvent.pointerLeave(preview()!);
+        await vi.advanceTimersByTimeAsync(180);
+        expect(preview()).toBeNull();
+        await reveal();
+        await fireEvent.keyDown(document, { key: 'Escape' });
+        expect(preview()).toBeNull();
+        expect(mocks.invoke).not.toHaveBeenCalledWith('dismiss_main_window');
+        await fireEvent.pointerEnter(row, { pointerType: 'mouse' });
+        await fireEvent.scroll(document);
+        await vi.advanceTimersByTimeAsync(400);
+        expect(preview()).toBeVisible();
+        await fireEvent.scroll(preview()!);
+        expect(preview()).toBeVisible();
+        await fireEvent.scroll(document);
+        expect(preview()).toBeNull();
+        await reveal();
+        await fireEvent.blur(window);
+        expect(preview()).toBeNull();
+        await reveal();
+        await fireEvent.click(button);
+        await fireEvent.pointerLeave(row);
+        await vi.advanceTimersByTimeAsync(400);
+        expect(preview()).toBeNull();
+        expect(button).toHaveAttribute('aria-expanded', 'true');
+        expect(summary.getByRole('group', { name: 'Session by account' })).toBeVisible();
+        expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('moves a combined limit without changing the underlying account layouts', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const { saved, catalog, active } = combinedCodexAccounts();
@@ -491,11 +567,17 @@ describe('OpenQuota dashboard', () => {
     const original = structuredClone(saved.settings.providers);
     const personal = structuredClone(codexState);
     personal.snapshot!.quotas[0].usedPercent = 100;
+    const sharedExpiry = '2099-01-01T12:00:00Z';
+    personal.snapshot!.valueMetrics.find((m) => m.id === 'rateLimitResets')!.expiriesAt = [
+      sharedExpiry,
+      sharedExpiry,
+    ];
     const work = structuredClone(codexState);
     work.accountLabel = 'work@example.invalid';
     work.snapshot!.providerId = id;
     work.snapshot!.plan = 'Business';
     work.snapshot!.quotas = [{ ...work.snapshot!.quotas[0], usedPercent: 99.7 }];
+    work.snapshot!.valueMetrics.find((m) => m.id === 'rateLimitResets')!.expiriesAt = [];
     mockInvoke(
       (cmd, args) => {
         if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
@@ -550,9 +632,13 @@ describe('OpenQuota dashboard', () => {
     expect(weekly.getAllByRole('progressbar')).toHaveLength(1);
     expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
     await fireEvent.click(summary.getByRole('button', { name: 'More Codex limits' }));
-    expect(summary.getByText('4 available')).toBeVisible();
+    expect(summary.getByText('4 available')).not.toHaveAttribute('data-tooltip');
     const resets = await expandLimit('Rate Limit Resets by account');
     expect(resets.getAllByText('2 available')).toHaveLength(2);
+    const dates = resets.getAllByText(/^Expires /);
+    expect(dates).toHaveLength(2);
+    for (const date of dates) expect(date).toHaveAttribute('datetime', sharedExpiry);
+    expect(resets.getByText('Expiry times unavailable')).toBeVisible();
     expect(resets.getByText('work@example.invalid')).toBeVisible();
     expect(summary.queryByRole('button', { name: /reset.*credit|claim/i })).not.toBeInTheDocument();
     await fireEvent.click(summary.getByRole('button', { name: 'Show Codex accounts' }));
