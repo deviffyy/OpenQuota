@@ -49,9 +49,12 @@ uploaded by OpenQuota.
 
 ## Use the Claude Code status line for a separate profile
 
-For a dedicated Claude Code configuration directory, you can have Claude Code report
-limits locally. This mode reads the last five-hour and seven-day percentages and reset
-times that Claude Code supplied. It has no access to model-specific limits or plan details.
+For a separate profile, Claude Code can report limits locally through its status line.
+This requires [Claude Code 2.1.80 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#2180)
+and a supported plan. Earlier versions can link a profile without reporting limits.
+After the first response in a session, [Claude Code can report](https://code.claude.com/docs/en/statusline)
+the five-hour and seven-day percentages and reset times. Either window can be absent.
+The status line does not report model-specific limits or plan details.
 
 For a new login, open **Accounts → Add account → Claude Code → Set up new profile…**.
 Choose an empty folder outside your default Claude Code configuration. OpenQuota creates

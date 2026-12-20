@@ -447,7 +447,10 @@ impl ClaudeProvider {
         let (usage, mut warnings) = self.local_history(now, &pricing);
         self.ensure_account_identity_current()?;
         if quotas.is_empty() {
-            warnings.push("Waiting for Claude Code to report current limits.".into());
+            warnings.push(
+                "No limits reported yet. Use Claude Code 2.1.80 or later with a supported plan."
+                    .into(),
+            );
         }
         Ok(self.provider_refresh(
             ProviderSnapshot {
@@ -1172,8 +1175,7 @@ mod tests {
             keychain_literal: String::new(),
         };
         let now = Utc::now();
-        let input = serde_json::json!({"rate_limits":{"seven_day":{"used_percentage":12,"resets_at":now.timestamp()+500}}});
-        super::statusline::capture(root, input.to_string().as_bytes(), now).unwrap();
+        super::statusline::capture(root, b"{}".as_slice(), now).unwrap();
         let runtime = ClaudeProvider::new_scoped(
             ClaudeRuntimeConfig {
                 definition: definition(),
@@ -1189,7 +1191,18 @@ mod tests {
         );
         assert!(runtime.has_local_credentials());
         assert_eq!(runtime.cache_identity(), CacheIdentity::Unavailable);
+        let waiting = runtime.refresh_for_service().unwrap().snapshot;
+        assert!(waiting.quotas.is_empty());
+        assert!(waiting.warnings.iter().any(|w| w.contains("2.1.80")));
+
+        let input = serde_json::json!({"rate_limits":{"seven_day":{"used_percentage":12,"resets_at":now.timestamp()+500}}});
+        super::statusline::capture(root, input.to_string().as_bytes(), now).unwrap();
         let loaded = runtime.refresh_for_service().unwrap();
+        assert!(!loaded
+            .snapshot
+            .warnings
+            .iter()
+            .any(|w| w.contains("2.1.80")));
         assert_eq!(loaded.snapshot.quotas[0].used_percent, 12.0);
         assert_eq!(loaded.snapshot.refreshed_at, now);
         assert_eq!(loaded.source, SnapshotSource::Cache);

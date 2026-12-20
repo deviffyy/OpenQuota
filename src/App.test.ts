@@ -2416,6 +2416,7 @@ describe('OpenQuota dashboard', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
       await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
       await fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+      expect(await screen.findByText(/Limits require Claude Code 2\.1\.80 or later/)).toBeVisible();
       expect(writeText).not.toHaveBeenCalled();
       await fireEvent.click(
         await screen.findByRole('button', { name: 'Copy status line settings' }),

@@ -59,8 +59,8 @@
   {:else}
     {#if !failed}
       <p>
-        For a new login, pick an empty folder. OpenQuota will create
-        <code>settings.json</code> there with the Claude Code status line.
+        Limits require Claude Code 2.1.80 or later. For a new login, choose an empty folder.
+        OpenQuota creates <code>settings.json</code> there with the status line.
       </p>
       <button type="button" class="primary" disabled={!settings || pending} onclick={onSetup}>
         Set up new profile…
