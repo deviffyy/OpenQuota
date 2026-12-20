@@ -90,12 +90,14 @@
     console: 'OpenCode',
     githubDevice: 'GitHub',
     grokDevice: 'xAI',
+    googleCode: 'Google',
   };
   let connectionError = $state<string | null>(null);
   const signingIn = $derived(
     accountPending === 'cliLogin' ||
       accountPending === 'githubDevice' ||
       accountPending === 'grokDevice' ||
+      accountPending === 'googleCode' ||
       accountPending === 'browser' ||
       accountPending === 'device' ||
       accountPending === 'console',
@@ -297,6 +299,13 @@
     loginPrompt = null;
     void cancelAccountSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
   }
+  function codeSignIn(id: string) {
+    if (!catalog.isBrowserProfile(id) || catalog.isKeyProfile(id)) return;
+    if (catalog.usesGoogleSignIn(id)) return () => void changeAccount('googleCode', id);
+    if (!catalog.supportsDeviceCode(id)) return;
+    const method = catalog.usesCliSignIn(id) ? 'grokDevice' : 'device';
+    return () => void changeAccount(method, id);
+  }
   async function changeAccount(action: AccountAction, id?: string, key = '', name?: string) {
     if (accountPending) return false;
     const origin = screen;
@@ -326,10 +335,16 @@
         const family = catalog.groupId(id);
         state = await saveKeyProfile(family, key, family === id ? null : id, name);
       } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id, name);
-      else if (action === 'cliLogin' || action === 'githubDevice' || action === 'grokDevice') {
+      else if (
+        action === 'cliLogin' ||
+        action === 'githubDevice' ||
+        action === 'grokDevice' ||
+        action === 'googleCode'
+      ) {
         if (!id) return false;
         const family = catalog.groupId(id);
-        const options = action === 'grokDevice' ? { deviceCode: true } : key ? { host: key } : {};
+        const useCode = action === 'grokDevice' || action === 'googleCode';
+        const options = useCode ? { useCode } : key ? { host: key } : {};
         state = await signInCli(family, family === id ? undefined : id, options);
       } else if (action === 'console') state = await signInOpenCode(id);
       else if (action === 'folder') state = await addCodexProfile();
@@ -1194,15 +1209,7 @@
                         screen.slice(9),
                       )
                   : undefined}
-                onDevice={catalog.isBrowserProfile(screen.slice(9)) &&
-                !catalog.isKeyProfile(screen.slice(9)) &&
-                catalog.supportsDeviceCode(screen.slice(9))
-                  ? () =>
-                      void changeAccount(
-                        catalog.usesCliSignIn(screen.slice(9)) ? 'grokDevice' : 'device',
-                        screen.slice(9),
-                      )
-                  : undefined}
+                onCode={codeSignIn(screen.slice(9))}
                 cancelSignIn={signingIn ? cancelSignIn : undefined}
                 onRemove={catalog.isConnectedProfile(screen.slice(9))
                   ? () => (removeAccountId = screen.slice(9))

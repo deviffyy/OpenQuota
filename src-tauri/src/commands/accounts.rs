@@ -5,6 +5,7 @@ use tauri_plugin_opener::OpenerExt;
 use crate::{
     commands::bootstrap::{get_bootstrap_state, BootstrapState},
     providers::{
+        antigravity,
         api_key::ApiKeyStore,
         cli_login,
         codex::{browser, profiles::CodexProfiles},
@@ -224,7 +225,7 @@ pub async fn link_devin_profile(
 #[tauri::command]
 pub async fn sign_in_cli(
     family: String,
-    device_code: Option<bool>,
+    use_code: Option<bool>,
     host: Option<String>,
     app: AppHandle,
     service: State<'_, Arc<ProviderService>>,
@@ -253,10 +254,11 @@ pub async fn sign_in_cli(
         .state::<Arc<crate::pricing::PricingStore>>()
         .inner()
         .clone();
-    let check = if device_code.unwrap_or(false) {
-        if family != "grok" {
-            return Err("Unknown device sign-in provider.".into());
-        }
+    let use_code = use_code.unwrap_or_default();
+    if use_code && !matches!(family.as_str(), "grok" | "antigravity") {
+        return Err("Unknown code sign-in provider.".into());
+    }
+    let check = if use_code && family == "grok" {
         let session = tokio::select! {
             biased;
             _ = &mut cancel => return Ok(None),
@@ -297,7 +299,18 @@ pub async fn sign_in_cli(
                 .connect(&db, token, expected.as_deref())
         })
     } else {
-        let Some(home) = cli_login::login(&family, &mut cancel).await? else {
+        let home = if use_code {
+            antigravity::code::login(&mut cancel, |url| {
+                let code = app
+                    .state::<crate::providers::AccountSignIn>()
+                    .request_code(&link)?;
+                show_login(&app, &link, url, None).then_some(code)
+            })
+            .await?
+        } else {
+            cli_login::login(&family, &mut cancel).await?
+        };
+        let Some(home) = home else {
             return Ok(None);
         };
         let expected_family = family.clone();
@@ -689,6 +702,22 @@ pub async fn remove_key_profile(
 #[tauri::command]
 pub fn cancel_account_sign_in(pending: State<'_, crate::providers::AccountSignIn>) {
     pending.cancel();
+}
+
+#[tauri::command]
+pub fn submit_sign_in_code(
+    window: tauri::WebviewWindow,
+    pending: State<'_, crate::providers::AccountSignIn>,
+    id: String,
+    code: String,
+) -> Result<(), String> {
+    let code = zeroize::Zeroizing::new(code);
+    if window.label() != crate::window::MAIN_WINDOW || !antigravity::code::valid_code(&code) {
+        return Err("Invalid sign-in code.".into());
+    }
+    pending
+        .submit_code(&id, code)
+        .ok_or_else(|| "This sign-in has ended.".into())
 }
 
 fn show_login(

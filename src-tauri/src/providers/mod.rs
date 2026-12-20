@@ -62,6 +62,7 @@ pub(crate) struct AccountSignIn(Mutex<Option<PendingSignIn>>);
 struct PendingSignIn {
     cancel: oneshot::Sender<()>,
     link: Weak<SignInLink>,
+    code: Option<oneshot::Sender<zeroize::Zeroizing<String>>>,
 }
 
 // The sign-in task is the only owner of this validated link. Finishing the
@@ -88,6 +89,7 @@ impl AccountSignIn {
         *pending = Some(PendingSignIn {
             cancel: send,
             link: Arc::downgrade(&link),
+            code: None,
         });
         Ok((receive, link))
     }
@@ -101,6 +103,35 @@ impl AccountSignIn {
             .filter(|link| link.id == id && link.url.get().is_some())
     }
 
+    pub fn request_code(
+        &self,
+        link: &Arc<SignInLink>,
+    ) -> Option<oneshot::Receiver<zeroize::Zeroizing<String>>> {
+        let mut pending = self.0.lock().ok()?;
+        let attempt = pending.as_mut()?;
+        if attempt.cancel.is_closed()
+            || !attempt.link.ptr_eq(&Arc::downgrade(link))
+            || attempt.code.is_some()
+        {
+            return None;
+        }
+        let (send, receive) = oneshot::channel();
+        attempt.code = Some(send);
+        Some(receive)
+    }
+
+    pub fn submit_code(&self, id: &str, code: zeroize::Zeroizing<String>) -> Option<()> {
+        let mut pending = self.0.lock().ok()?;
+        let attempt = pending.as_mut()?;
+        let link = attempt.link.upgrade()?;
+        if attempt.cancel.is_closed() || link.id != id || link.url.get().is_none() {
+            return None;
+        }
+        let send = attempt.code.take()?;
+        attempt.link = Weak::new();
+        send.send(code).ok()
+    }
+
     pub fn cancel(&self) {
         if let Ok(mut pending) = self.0.lock() {
             if let Some(attempt) = pending.take() {
@@ -108,6 +139,29 @@ impl AccountSignIn {
             }
         }
     }
+}
+
+#[test]
+fn only_the_prompted_attempt_can_receive_a_single_code() {
+    let state = AccountSignIn::default();
+    let (_rx, first) = state.begin().unwrap();
+    let mut old = state.request_code(&first).unwrap();
+    state.cancel();
+    let (_rx, second) = state.begin().unwrap();
+    second
+        .url
+        .set("https://example.invalid".to_string().into())
+        .unwrap();
+    let code = || zeroize::Zeroizing::new("test".to_string());
+    assert!(state.submit_code(&second.id, code()).is_none());
+    assert!(state.request_code(&first).is_none());
+    let mut current = state.request_code(&second).unwrap();
+    assert!(state.submit_code(&first.id, code()).is_none());
+    assert!(state.submit_code(&second.id, code()).is_some());
+    assert!(state.link(&second.id).is_none());
+    assert!(state.submit_code(&second.id, code()).is_none());
+    assert_eq!(current.try_recv().unwrap().as_str(), "test");
+    assert!(old.try_recv().is_err());
 }
 
 #[test]

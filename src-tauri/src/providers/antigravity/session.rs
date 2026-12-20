@@ -148,7 +148,7 @@ pub(super) fn command(home: &Path) -> Result<Command, ProviderError> {
     Ok(isolated(&exe, home))
 }
 
-pub(crate) async fn login(cancel: &mut oneshot::Receiver<()>) -> Result<Option<TempDir>, String> {
+pub(super) async fn login_command() -> Result<(TempDir, Command), String> {
     let (home, mut cmd) = tauri::async_runtime::spawn_blocking(|| {
         let home = temporary_home()?;
         let cmd = command(home.path())?;
@@ -158,6 +158,11 @@ pub(crate) async fn login(cancel: &mut oneshot::Receiver<()>) -> Result<Option<T
     .map_err(|_| INSTALL)?
     .map_err(|e| e.to_string())?;
     cmd.arg("login");
+    Ok((home, cmd))
+}
+
+pub(crate) async fn login(cancel: &mut oneshot::Receiver<()>) -> Result<Option<TempDir>, String> {
+    let (home, cmd) = login_command().await?;
     wait_for_login("Antigravity", home, cmd, cancel).await
 }
 

@@ -1,4 +1,5 @@
 pub(crate) mod accounts;
+pub(crate) mod code;
 mod mapper;
 pub(crate) mod session;
 

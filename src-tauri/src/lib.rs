@@ -544,6 +544,7 @@ pub fn run() {
             commands::accounts::sign_in_cli,
             commands::accounts::cancel_account_sign_in,
             commands::accounts::account_sign_in_link,
+            commands::accounts::submit_sign_in_code,
             commands::accounts::remove_codex_profile,
             commands::provider::open_provider_link,
             commands::provider::get_provider_api_key_state,

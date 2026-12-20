@@ -3,6 +3,7 @@
     | 'cliLogin'
     | 'githubDevice'
     | 'grokDevice'
+    | 'googleCode'
     | 'browser'
     | 'device'
     | 'folder'
@@ -141,6 +142,12 @@
         class="action primary"
         disabled={pending}
         onclick={() => onConnect('cliLogin', selected?.id)}>Sign in with Google</button
+      >
+      <button
+        class="choice"
+        type="button"
+        disabled={pending}
+        onclick={() => onConnect('googleCode', selected?.id)}>Use a sign-in code</button
       >
     {:else if selected.id === 'claude'}
       <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile', 'claude')} />

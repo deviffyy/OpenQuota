@@ -17,6 +17,11 @@ Use Antigravity CLI 1.6.1 or later. Open **Options → Accounts → + → Antigr
 **Sign in with Google**. Finish sign-in in your browser. OpenQuota checks the account's quota
 before saving it. Use **Sign in again** on the card to reconnect the same Google account.
 
+If the browser doesn't return to the app, cancel and choose **Use a sign-in code**. You can
+reopen the same sign-in page or copy its link to another browser. Paste the code from that
+page into OpenQuota and choose **Continue**. Keep both the link and the code private. OpenQuota
+passes the code to the CLI process that started the sign-in. Cancelling closes that process.
+
 Each linked account uses a separate system keyring entry. The CLI works in a temporary folder
 for each sign-in and refresh. OpenQuota removes that folder when the operation ends. Removing
 a card clears its saved session and leaves the terminal's login in place.

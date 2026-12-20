@@ -31,7 +31,7 @@ export function getBootstrapState() {
 export function signInCli(
   family: string,
   providerId: string | undefined,
-  options: { host?: string; deviceCode?: boolean },
+  options: { host?: string; useCode?: boolean },
 ) {
   return invoke<BootstrapState | null>('sign_in_cli', {
     family,
@@ -48,6 +48,10 @@ export type LoginPrompt = { id: string; code: string | null; opened: boolean };
 
 export function accountSignInLink(id: string, open: boolean) {
   return invoke<string | null>('account_sign_in_link', { id, open });
+}
+
+export function submitSignInCode(id: string, code: string) {
+  return invoke<void>('submit_sign_in_code', { id, code });
 }
 
 export function onAccountLoginPrompt(handler: PayloadHandler<LoginPrompt>) {

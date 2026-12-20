@@ -33,7 +33,7 @@
     pending?: boolean;
     onReconnect?: () => void;
     onRelink?: () => void;
-    onDevice?: () => void;
+    onCode?: () => void;
     cancelSignIn?: () => void;
     onReorderStart: () => void;
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
@@ -55,7 +55,7 @@
     pending = false,
     onReconnect,
     onRelink,
-    onDevice,
+    onCode,
     cancelSignIn,
     onReorderStart,
     onReorderEnd,
@@ -207,8 +207,12 @@
           <button class="reconnect" type="button" onclick={cancelSignIn ?? onReconnect}
             >{cancelSignIn ? 'Cancel sign-in' : 'Sign in again'}</button
           >
-          {#if onDevice && !cancelSignIn}
-            <button class="reconnect" type="button" onclick={onDevice}>Use device code</button>
+          {#if onCode && !cancelSignIn}
+            <button class="reconnect" type="button" onclick={onCode}
+              >{catalog.usesGoogleSignIn(provider.id)
+                ? 'Use a sign-in code'
+                : 'Use device code'}</button
+            >
           {/if}
         {:else if onConsole && (!onReplaceKey || cancelSignIn)}
           <button class="reconnect" type="button" onclick={cancelSignIn ?? onConsole}

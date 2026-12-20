@@ -1025,10 +1025,20 @@ describe('OpenQuota dashboard', () => {
         expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', {
           family,
           providerId: id,
-          deviceCode: true,
+          useCode: true,
         });
       } else {
         expect(screen.queryByText('Use device code')).not.toBeInTheDocument();
+      }
+      if (family === 'antigravity') {
+        await click('Use a sign-in code');
+        expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', {
+          family,
+          providerId: id,
+          useCode: true,
+        });
+      } else {
+        expect(screen.queryByText('Use a sign-in code')).not.toBeInTheDocument();
       }
       await click('Sign in again');
       expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', { family, providerId: id });
@@ -1589,6 +1599,56 @@ describe('OpenQuota dashboard', () => {
     expect(JSON.stringify(mocks.invoke.mock.calls)).not.toContain('never-submit');
   });
 
+  it('sends a Google sign-in code only to the current attempt and clears the input', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let cancel!: () => void;
+    mockInvoke((command, args) => {
+      if (command === 'sign_in_cli')
+        return new Promise((resolve) => (cancel = () => resolve(null)));
+      if (command === 'submit_sign_in_code') return Promise.resolve();
+      if (command === 'cancel_account_sign_in') {
+        cancel();
+        return Promise.resolve();
+      }
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    const click = async (name: string) =>
+      fireEvent.click(await screen.findByRole('button', { name }));
+    for (const name of ['Accounts', 'Add account', 'Antigravity', 'Use a sign-in code'])
+      await click(name);
+    expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', {
+      family: 'antigravity',
+      providerId: null,
+      useCode: true,
+    });
+    const prompt = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')![1];
+    prompt({ payload: { id: 'attempt-1', code: null, opened: false } });
+    await click('Open browser');
+    expect(mocks.invoke).toHaveBeenCalledWith('account_sign_in_link', {
+      id: 'attempt-1',
+      open: true,
+    });
+    const input = await screen.findByLabelText('Google sign-in code');
+    expect(input).toHaveAttribute('type', 'password');
+    await fireEvent.input(input, { target: { value: '  test-code  ' } });
+    await click('Continue');
+    expect(mocks.invoke).toHaveBeenCalledWith('submit_sign_in_code', {
+      id: 'attempt-1',
+      code: 'test-code',
+    });
+    expect(input).toHaveValue('');
+    expect(screen.queryByText('test-code')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open browser' })).not.toBeInTheDocument();
+    await click('Cancel sign-in');
+    await click('Use a sign-in code');
+    prompt({ payload: { id: 'attempt-2', code: null, opened: true } });
+    expect(await screen.findByLabelText('Google sign-in code')).toHaveValue('');
+    await click('Cancel sign-in');
+    expect(screen.queryByLabelText('Google sign-in code')).not.toBeInTheDocument();
+  });
+
   it('keeps Grok device approval separate from the CLI and clears the code on cancellation', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const catalog = structuredClone(providerCatalog);
@@ -1618,7 +1678,7 @@ describe('OpenQuota dashboard', () => {
     expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', {
       family: 'grok',
       providerId: null,
-      deviceCode: true,
+      useCode: true,
     });
     const prompt = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')![1];
     prompt({ payload: { id: 'grok-id', code: 'TEST-CODE', opened: false } });
