@@ -38,6 +38,7 @@ tempfile = "3"
 thiserror = "2"
 tiny-skia = { version = "0.12", default-features = false, features = ["simd", "std"] }
 tokio = { version = "1", features = ["sync", "time", "io-util", "process", "macros"] }
+uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
 zeroize = "1.8"
 

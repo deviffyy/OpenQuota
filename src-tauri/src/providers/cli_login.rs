@@ -1,4 +1,4 @@
-//! Browser sign-ins use a disposable home, separate from the user's CLI.
+//! Browser sessions are independent from the user's CLI and editor logins.
 use super::{antigravity, api_key::ApiKeyStore, devin, ProviderRefresh, UsageProvider};
 use crate::{
     child_process::{background_command, output_with_timeout},
@@ -14,6 +14,18 @@ use std::{
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
+
+pub(super) fn sign_in_client() -> Result<reqwest::Client, &'static str> {
+    let builder = reqwest::Client::builder();
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder
+        .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Cannot start browser sign-in.")
+}
 
 pub(super) fn private_home() -> std::io::Result<TempDir> {
     let mut builder = tempfile::Builder::new();
@@ -255,7 +267,9 @@ pub(crate) fn change(
     match super::provider_family(id) {
         "antigravity" => antigravity::accounts::Profile::change(id, value, commit),
         "grok" => super::grok::profiles::change(id, value, commit),
-        "devin" => ApiKeyStore::new_with_sources(id, &[], &[]).change_with(value, commit),
+        "cursor" | "devin" => {
+            ApiKeyStore::new_with_sources(id, &[], &[]).change_with(value, commit)
+        }
         _ => Err("Unknown sign-in provider.".into()),
     }
 }

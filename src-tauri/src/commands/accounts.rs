@@ -9,6 +9,7 @@ use crate::{
         cli_login,
         codex::{browser, profiles::CodexProfiles},
         copilot::{accounts::Profile as CopilotProfile, organization::Organization},
+        cursor,
         devin::accounts::Profile as DevinProfile,
         is_account_provider_id,
         key_profiles::KeyProfile,
@@ -243,24 +244,37 @@ pub async fn sign_in_cli(
         .map(str::to_owned);
     let _dialog = popup.native_dialog();
     let mut cancel = app.state::<crate::providers::AccountSignIn>().begin()?;
-    let Some(home) = cli_login::login(&family, &mut cancel).await? else {
-        return Ok(None);
-    };
     let db = app.state::<Arc<Storage>>().inner().clone();
     let pricing = app
         .state::<Arc<crate::pricing::PricingStore>>()
         .inner()
         .clone();
-    let expected_family = family.clone();
-    let check = tauri::async_runtime::spawn_blocking(move || {
-        cli_login::prepare(
-            &expected_family,
-            &db,
-            &pricing,
-            home.path(),
-            expected.as_deref(),
-        )
-    });
+    let check = if family == "cursor" {
+        let token = tokio::select! {
+            biased;
+            _ = &mut cancel => return Ok(None),
+            result = cursor::login::sign_in(|url| show_login(&app, url, None)) => result?,
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            cursor::CursorProvider::new(pricing)
+                .map_err(|e| e.to_string())?
+                .connect(&db, token, expected.as_deref())
+        })
+    } else {
+        let Some(home) = cli_login::login(&family, &mut cancel).await? else {
+            return Ok(None);
+        };
+        let expected_family = family.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            cli_login::prepare(
+                &expected_family,
+                &db,
+                &pricing,
+                home.path(),
+                expected.as_deref(),
+            )
+        })
+    };
     let (profile, reading, session) = tokio::select! {
         biased;
         _ = &mut cancel => return Ok(None),
@@ -313,15 +327,17 @@ pub async fn remove_linked_account(
     provider_id: String,
 ) -> Result<BootstrapState, String> {
     let family = provider_family(&provider_id);
-    if !matches!(family, "copilot" | "devin" | "antigravity" | "grok")
-        || !is_account_provider_id(&provider_id)
+    if !matches!(
+        family,
+        "copilot" | "devin" | "antigravity" | "grok" | "cursor"
+    ) || !is_account_provider_id(&provider_id)
     {
         return Err("Unknown linked account.".into());
     }
     {
         let _guard = settings.lock_command_mutation().await;
         if settings.catalog().key_profile_ids.contains(&provider_id)
-            || (family == "grok"
+            || (matches!(family, "grok" | "cursor")
                 && !settings
                     .catalog()
                     .browser_profile_ids
@@ -754,7 +770,7 @@ pub async fn link_local_profile(
     family: String,
     provider_id: Option<String>,
 ) -> Result<Option<BootstrapState>, String> {
-    use crate::providers::{claude, cursor, grok};
+    use crate::providers::{claude, grok};
     let (family, title) = match family.as_str() {
         "claude" => ("claude", "Select a Claude Code configuration folder"),
         "cursor" => ("cursor", "Select a Cursor user data folder"),

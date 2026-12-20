@@ -207,6 +207,8 @@ impl ProviderService {
                     crate::settings::ProfileSource::Folder(_) => {
                         previous.is_local_profile()
                             && runtime.is_local_profile()
+                            && !previous.is_browser_profile()
+                            && !runtime.is_browser_profile()
                             && previous.account_identity() == Some(identity)
                     }
                     crate::settings::ProfileSource::File(_) => {

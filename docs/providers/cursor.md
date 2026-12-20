@@ -26,8 +26,12 @@ usage, so spend and token totals may briefly lag behind the quota meters.
 
 ## Track another account
 
-If you use a separate Cursor user data folder, open **Options → Accounts → Add account → Cursor**.
-Choose the folder you passed to `cursor --user-data-dir`. It should contain
+Open **Options → Accounts → Add account → Cursor** and select **Sign in with Cursor**.
+Approve the account in your browser. OpenQuota checks its quota before saving the session in
+your system keyring. The editor and agent keep their current login. When this session expires,
+use **Sign in again** on the same card. Removing the card deletes its saved session.
+
+To use an existing desktop profile instead, choose the folder you passed to `cursor --user-data-dir`. It should contain
 `User/globalStorage/state.vscdb` and have its own signed-in Cursor account.
 
 OpenQuota reads that folder's desktop login and checks the account before saving the connection.

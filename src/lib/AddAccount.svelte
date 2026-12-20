@@ -135,22 +135,24 @@
     {:else if selected.id === 'claude'}
       <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile', 'claude')} />
     {:else if catalog.usesProfileFolder(selected.id)}
-      {#if catalog.usesCliSignIn(selected.id)}
+      {#if selected.id === 'grok'}
         <p>
           Sign in with Grok CLI to check quotas. To include local usage history, choose the
           account’s <code>GROK_HOME</code> folder.
         </p>
+      {:else}
+        <p>
+          Sign in separately for quota and usage history, or choose a profile created with
+          <code>cursor --user-data-dir</code>. Your editor stays signed in.
+        </p>
+      {/if}
+      {#if catalog.usesCliSignIn(selected.id)}
         <button
           class="action primary"
           type="button"
           disabled={pending}
-          onclick={() => onConnect('cliLogin', selected?.id)}>Sign in with Grok</button
+          onclick={() => onConnect('cliLogin', selected?.id)}>Sign in with {selected.name}</button
         >
-      {:else}
-        <p>
-          Choose the user data folder you opened with <code>cursor --user-data-dir</code> and signed in
-          to separately. OpenQuota reads its quota and usage history without changing the login.
-        </p>
       {/if}
       <button
         class={catalog.usesCliSignIn(selected.id) ? 'choice' : 'action primary'}

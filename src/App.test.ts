@@ -754,6 +754,7 @@ describe('OpenQuota dashboard', () => {
     ['antigravity', 'Antigravity', 'Google'],
     ['devin', 'Devin', 'Devin'],
     ['grok', 'Grok', 'Grok'],
+    ['cursor', 'Cursor', 'Cursor'],
   ])(
     'keeps %s sign-in, reconnect and removal on the selected account',
     async (family, name, login) => {
@@ -800,8 +801,8 @@ describe('OpenQuota dashboard', () => {
             catalog: {
               ...catalog,
               providers: [...catalog.providers, extra],
-              profileProviderIds: family === 'grok' ? [] : [id],
-              localProfileIds: family === 'grok' ? [id] : [],
+              profileProviderIds: catalog.profileFolderFamilies?.includes(family) ? [] : [id],
+              localProfileIds: catalog.profileFolderFamilies?.includes(family) ? [id] : [],
               browserProfileIds: [id],
             },
           });
@@ -821,7 +822,8 @@ describe('OpenQuota dashboard', () => {
       await click('Add account');
       await click(name);
       if (family === 'devin') expect(screen.getByText('Choose credentials file…')).toBeVisible();
-      if (family === 'grok') expect(screen.getByText('Choose Grok folder…')).toBeVisible();
+      if (catalog.profileFolderFamilies?.includes(family))
+        expect(screen.getByText('Choose ' + name + ' folder…')).toBeVisible();
       await click('Sign in with ' + login);
       expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', { family, providerId: null });
       expect(
@@ -1027,7 +1029,7 @@ describe('OpenQuota dashboard', () => {
       const initial = structuredClone(providerCatalog);
       const base = { ...initial.providers[0], id: family, displayName: name, metrics: [] };
       initial.providers.push(base);
-      if (family !== 'cursor') initial.cliSignInFamilies = [family];
+      initial.cliSignInFamilies = [family];
       if (folder) initial.profileFolderFamilies = [family];
       else initial.credentialFileFamilies = [family];
       const id = family + '@1234abcd';

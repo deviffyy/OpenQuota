@@ -132,7 +132,9 @@ impl ProviderRegistry {
             catalog: ProviderCatalog {
                 cli_sign_in_families: definitions
                     .iter()
-                    .filter(|d| matches!(d.id.as_str(), "antigravity" | "devin" | "grok"))
+                    .filter(|d| {
+                        matches!(d.id.as_str(), "antigravity" | "devin" | "grok" | "cursor")
+                    })
                     .map(|d| d.id.clone())
                     .collect(),
                 google_sign_in_families: definitions

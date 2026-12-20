@@ -1,6 +1,7 @@
 use std::{path::Path, sync::Arc};
 
 use super::{auth, client, CursorAuthState, CursorProvider};
+use crate::providers::{api_key::ApiKeyStore, cli_login, is_account_provider_id, provider_family};
 use crate::{
     models::ProviderErrorKind,
     pricing::PricingStore,
@@ -10,13 +11,34 @@ use crate::{
     },
     storage::Storage,
 };
+use zeroize::Zeroizing;
+
+pub(super) enum Source {
+    Folder(std::path::PathBuf),
+    Browser(ApiKeyStore),
+}
+
+impl Source {
+    pub(super) fn load(&self) -> Option<CursorAuthState> {
+        match self {
+            Self::Folder(home) => CursorAuthState::from_folder(home),
+            Self::Browser(store) => store.load().ok().flatten().map(|value| CursorAuthState {
+                access_token: value.as_str().to_owned(),
+            }),
+        }
+    }
+
+    fn browser(id: &str) -> Self {
+        Self::Browser(ApiKeyStore::new_with_sources(id, &[], &[]))
+    }
+}
 
 fn login_error(message: &str) -> ProviderError {
     ProviderError::new(ProviderErrorKind::Authentication, message).without_snapshot()
 }
 
-fn identity(auth: &CursorAuthState) -> Result<String, ProviderError> {
-    client::user_id(&auth.access_token)
+fn identity(token: &str) -> Result<String, ProviderError> {
+    client::user_id(token)
         .map(|id| crate::hashing::sha256_hex(id.as_bytes()))
         .ok_or_else(|| login_error("Cursor did not identify this account. Sign in again."))
 }
@@ -28,8 +50,20 @@ pub(crate) fn saved(
     let mut saved = Vec::new();
     for (profile, path) in FolderProfile::saved(storage, "cursor")? {
         let mut provider = CursorProvider::new(pricing.clone())?;
-        provider.profile = Some((profile, path));
+        provider.profile = Some((profile, Source::Folder(path)));
         saved.push(Arc::new(provider) as Arc<dyn UsageProvider>);
+    }
+    for (identity, id, payload) in storage.load_provider_account_records("cursor")? {
+        if provider_family(&id) == "cursor"
+            && is_account_provider_id(&id)
+            && serde_json::from_str::<serde_json::Value>(&payload)
+                .is_ok_and(|v| v["cliLogin"] == true && v["profileHome"].is_null())
+        {
+            let mut provider = CursorProvider::new(pricing.clone())?;
+            let source = Source::browser(&id);
+            provider.profile = Some((FolderProfile { id, identity }, source));
+            saved.push(Arc::new(provider));
+        }
     }
     Ok(saved)
 }
@@ -57,13 +91,37 @@ pub(crate) fn prepare(
 }
 
 impl CursorProvider {
+    pub(crate) fn connect(
+        mut self,
+        storage: &Storage,
+        token: Zeroizing<String>,
+        expected: Option<&str>,
+    ) -> Result<cli_login::Login, String> {
+        let load = || {
+            Some(CursorAuthState {
+                access_token: token.to_string(),
+            })
+        };
+        let key = identity(&token).map_err(|e| e.to_string())?;
+        if expected.is_some_and(|old| old != key) {
+            return Err("Sign in with the original Cursor account or add another account.".into());
+        }
+        let profile = FolderProfile::resolve(storage, "cursor", key)?;
+        let source = Source::browser(&profile.id);
+        self.profile = Some((profile, source));
+        let reading = self
+            .read_account(load, chrono::Utc::now())
+            .map_err(|e| e.to_string())?;
+        Ok((Arc::new(self), reading, token))
+    }
+
     pub(super) fn bind(&mut self, storage: &Storage, home: &Path) -> Result<(), String> {
         let auth =
             CursorAuthState::from_folder(home).ok_or("Sign in to Cursor in this folder first.")?;
-        let identity = identity(&auth).map_err(|error| error.to_string())?;
+        let identity = identity(&auth.access_token).map_err(|error| error.to_string())?;
         self.profile = Some((
             FolderProfile::resolve(storage, "cursor", identity)?,
-            home.into(),
+            Source::Folder(home.into()),
         ));
         Ok(())
     }
@@ -73,13 +131,23 @@ impl CursorProvider {
         load: impl Fn() -> Option<CursorAuthState>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<ProviderRefresh, ProviderError> {
-        let auth =
-            load().ok_or_else(|| login_error("Sign in to Cursor and refresh this account."))?;
-        let identity = identity(&auth)?;
+        let auth = load().ok_or_else(|| {
+            login_error(if self.is_browser_profile() {
+                "Sign in to this Cursor account again."
+            } else {
+                "Sign in to Cursor and refresh this account."
+            })
+        })?;
+        if self.is_browser_profile()
+            && auth::token_expiration(&auth.access_token).is_some_and(|exp| exp <= now)
+        {
+            return Err(login_error("Sign in to this Cursor account again."));
+        }
+        let identity = identity(&auth.access_token)?;
         let profile = self.profile.as_ref().map(|(profile, _)| profile);
         if profile.is_some_and(|profile| profile.identity != identity) {
             return Err(login_error(
-                "The Cursor account changed. Relink the original folder or add a new account.",
+                "The Cursor account changed. Reconnect the original login or add a new account.",
             ));
         }
         // Quotas and the exported history must all belong to this login.
@@ -91,7 +159,9 @@ impl CursorProvider {
         }
         let snapshot = reading.map_err(|error| {
             let error = ProviderError::from(error);
-            if profile.is_none() || error.kind() == ProviderErrorKind::Authentication {
+            if self.is_browser_profile() && error.kind() == ProviderErrorKind::Authentication {
+                login_error("Sign in to this Cursor account again.")
+            } else if profile.is_none() || error.kind() == ProviderErrorKind::Authentication {
                 error.without_snapshot()
             } else {
                 error

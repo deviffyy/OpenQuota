@@ -116,7 +116,7 @@ pub fn token_subject(token: Option<&str>) -> Option<String> {
         .and_then(non_empty)
 }
 
-fn token_expiration(token: &str) -> Option<DateTime<Utc>> {
+pub(super) fn token_expiration(token: &str) -> Option<DateTime<Utc>> {
     let seconds = jwt_payload(token)?.get("exp").and_then(number)?;
     DateTime::from_timestamp(seconds as i64, 0)
 }

@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod client;
 pub mod csv;
+pub(crate) mod login;
 pub mod mapper;
 pub(crate) mod profiles;
 
@@ -154,7 +155,7 @@ pub enum CursorError {
 pub struct CursorProvider {
     pricing: Arc<PricingStore>,
     client: CursorClient,
-    profile: Option<(FolderProfile, std::path::PathBuf)>,
+    profile: Option<(FolderProfile, profiles::Source)>,
 }
 
 impl CursorProvider {
@@ -391,6 +392,10 @@ impl UsageProvider for CursorProvider {
         self.profile.is_some()
     }
 
+    fn is_browser_profile(&self) -> bool {
+        matches!(&self.profile, Some((_, profiles::Source::Browser(_))))
+    }
+
     fn supports_account_names(&self) -> bool {
         self.profile.is_some()
     }
@@ -425,8 +430,8 @@ impl UsageProvider for CursorProvider {
     }
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
-        if let Some((_, home)) = &self.profile {
-            return self.read_account(|| CursorAuthState::from_folder(home), Utc::now());
+        if let Some((_, source)) = &self.profile {
+            return self.read_account(|| source.load(), Utc::now());
         }
         let auth = CursorAuthState::load().ok_or(CursorError::NotLoggedIn)?;
         Ok(ProviderRefresh {
@@ -708,6 +713,52 @@ mod tests {
             std::fs::remove_file(home.join("User/globalStorage/state.vscdb")).unwrap();
             assert!(provider.refresh().unwrap_err().discards_snapshot());
         }
+    }
+
+    #[test]
+    fn browser_session_checks_identity_before_fetching_and_restores_without_a_folder() {
+        use crate::{
+            providers::{api_key::ApiKeyStore, UsageProvider},
+            storage::Storage,
+        };
+        let dir = tempdir().unwrap();
+        let db = Storage::open(&dir.path().join("cache.db")).unwrap();
+        let pricing = Arc::new(
+            PricingStore::new_without_refresh_for_test(dir.path().join("pricing")).unwrap(),
+        );
+        let token = jwt("oidc|work");
+        let sent = token.clone();
+        let (base, requests) = routing_server(100, move |r| assert!(r.contains(&sent)));
+        let make = || CursorProvider {
+            pricing: pricing.clone(),
+            client: CursorClient::with_endpoints(local_endpoints(&base)).unwrap(),
+            profile: None,
+        };
+        let grant = || zeroize::Zeroizing::new(token.clone());
+        assert!(make().connect(&db, grant(), Some("other")).is_err());
+        assert!(requests.lock().unwrap().is_empty());
+        let (provider, reading, session) = make().connect(&db, grant(), None).unwrap();
+        assert!(provider.is_browser_profile());
+        assert_eq!(session.as_str(), token);
+        assert_eq!(requests.lock().unwrap().len(), 5);
+        let id = &reading.snapshot.provider_id;
+        let key = provider.account_identity().unwrap();
+        assert_eq!(Some(key), reading.cache_identity.as_deref());
+        db.save_provider_account_record("cursor", key, id, r#"{"cliLogin":true}"#)
+            .unwrap();
+        let saved = super::profiles::saved(&db, &pricing).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].is_browser_profile());
+        assert_eq!(saved[0].account_identity(), Some(key));
+        let store = ApiKeyStore::in_memory();
+        store.save(&jwt("oidc|personal")).unwrap();
+        let mut changed = make();
+        changed.profile = Some((
+            super::FolderProfile::resolve(&db, "cursor", key.into()).unwrap(),
+            super::profiles::Source::Browser(store),
+        ));
+        assert!(changed.refresh().unwrap_err().discards_snapshot());
+        assert_eq!(requests.lock().unwrap().len(), 5);
     }
 
     #[test]
