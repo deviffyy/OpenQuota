@@ -753,12 +753,14 @@ describe('OpenQuota dashboard', () => {
   it.each([
     ['antigravity', 'Antigravity', 'Google'],
     ['devin', 'Devin', 'Devin'],
+    ['grok', 'Grok', 'Grok'],
   ])(
     'keeps %s sign-in, reconnect and removal on the selected account',
     async (family, name, login) => {
       const fallback = mocks.invoke.getMockImplementation()!;
       const id = family + '@1234abcd';
       const catalog = structuredClone(providerCatalog);
+      catalog.cliSignInFamilies = [family];
       if (family !== 'antigravity') {
         const base = structuredClone(catalog.providers.find((p) => p.id === 'antigravity')!);
         base.id = family;
@@ -766,7 +768,8 @@ describe('OpenQuota dashboard', () => {
         for (const metric of base.metrics)
           metric.id = metric.id.replace('antigravity.', family + '.');
         catalog.providers.push(base);
-        catalog.credentialFileFamilies = ['devin'];
+        if (family === 'devin') catalog.credentialFileFamilies = ['devin'];
+        else catalog.profileFolderFamilies = [family];
       }
       const extra = structuredClone(catalog.providers.find((p) => p.id === family)!);
       extra.id = id;
@@ -797,7 +800,8 @@ describe('OpenQuota dashboard', () => {
             catalog: {
               ...catalog,
               providers: [...catalog.providers, extra],
-              profileProviderIds: [id],
+              profileProviderIds: family === 'grok' ? [] : [id],
+              localProfileIds: family === 'grok' ? [id] : [],
               browserProfileIds: [id],
             },
           });
@@ -817,6 +821,7 @@ describe('OpenQuota dashboard', () => {
       await click('Add account');
       await click(name);
       if (family === 'devin') expect(screen.getByText('Choose credentials file…')).toBeVisible();
+      if (family === 'grok') expect(screen.getByText('Choose Grok folder…')).toBeVisible();
       await click('Sign in with ' + login);
       expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', { family, providerId: null });
       expect(
@@ -1022,6 +1027,7 @@ describe('OpenQuota dashboard', () => {
       const initial = structuredClone(providerCatalog);
       const base = { ...initial.providers[0], id: family, displayName: name, metrics: [] };
       initial.providers.push(base);
+      if (family !== 'cursor') initial.cliSignInFamilies = [family];
       if (folder) initial.profileFolderFamilies = [family];
       else initial.credentialFileFamilies = [family];
       const id = family + '@1234abcd';

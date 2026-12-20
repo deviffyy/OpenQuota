@@ -14,6 +14,21 @@ use serde_json::{Map, Value};
 use tempfile::NamedTempFile;
 
 use super::GrokError;
+use crate::providers::api_key::ApiKeyStore;
+use std::sync::Mutex;
+use zeroize::Zeroizing;
+
+// Serialize credential rotation with removal and reauthentication, never with HTTP.
+static WRITE: Mutex<()> = Mutex::new(());
+
+pub(crate) fn change(
+    id: &str,
+    value: Option<&str>,
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _guard = WRITE.lock().map_err(|_| GrokError::AuthWrite.to_string())?;
+    ApiKeyStore::new_with_sources(id, &[], &[]).change_with(value, commit)
+}
 
 const DEFAULT_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 const REFRESH_BUFFER_MINUTES: i64 = 5;
@@ -42,14 +57,40 @@ pub struct GrokAuthState {
     pub token: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct GrokAuthStore {
-    path: PathBuf,
+pub enum GrokAuthStore {
+    File(PathBuf),
+    Keyring(ApiKeyStore),
 }
 
 impl GrokAuthStore {
     pub fn for_path(path: PathBuf) -> Self {
-        Self { path }
+        Self::File(path)
+    }
+
+    pub fn is_managed(&self) -> bool {
+        matches!(self, Self::Keyring(_))
+    }
+
+    fn document(&self) -> Result<String, GrokError> {
+        match self {
+            Self::File(path) if !path.is_file() => Err(GrokError::NotLoggedIn),
+            Self::File(path) => fs::read_to_string(path).map_err(|_| GrokError::InvalidAuth),
+            Self::Keyring(store) => store
+                .load()
+                .map_err(|_| GrokError::AuthWrite)?
+                .map(|secret| secret.as_str().to_owned())
+                .ok_or(GrokError::NotLoggedIn),
+        }
+    }
+
+    // Only retain the credential used for billing and its renewal. The CLI's
+    // id_token and other provider logins have no place in this account.
+    pub(super) fn session(state: &GrokAuthState) -> Result<Zeroizing<String>, GrokError> {
+        let mut entry = state.entry.clone();
+        entry.id_token = None;
+        let text = serde_json::to_string(&serde_json::json!({&state.entry_key:entry}))
+            .map_err(|_| GrokError::InvalidAuth)?;
+        Ok(Zeroizing::new(text))
     }
 
     pub fn has_local_credentials(&self) -> bool {
@@ -58,10 +99,7 @@ impl GrokAuthStore {
     }
 
     pub fn load_candidates(&self) -> Result<Vec<GrokAuthState>, GrokError> {
-        if !self.path.is_file() {
-            return Err(GrokError::NotLoggedIn);
-        }
-        let text = fs::read_to_string(&self.path).map_err(|_| GrokError::InvalidAuth)?;
+        let text = self.document()?;
         let document = parse_auth_document(&text).ok_or(GrokError::InvalidAuth)?;
         let entries = document.as_object().ok_or(GrokError::InvalidAuth)?;
         let candidates = entries
@@ -144,7 +182,7 @@ impl GrokAuthStore {
         &self,
         state: &GrokAuthState,
     ) -> Result<(String, Value), GrokError> {
-        let text = fs::read_to_string(&self.path).map_err(|_| GrokError::LoginChanged)?;
+        let text = self.document().map_err(|_| GrokError::LoginChanged)?;
         let document = parse_auth_document(&text).ok_or(GrokError::InvalidAuth)?;
         let current: GrokAuthEntry = serde_json::from_value(document[&state.entry_key].clone())
             .map_err(|_| GrokError::LoginChanged)?;
@@ -155,6 +193,19 @@ impl GrokAuthStore {
     }
 
     pub fn save(&self, state: &mut GrokAuthState) -> Result<(), GrokError> {
+        let path = match self {
+            Self::File(path) => path,
+            Self::Keyring(store) => {
+                let _guard = WRITE.lock().map_err(|_| GrokError::AuthWrite)?;
+                self.current_document(state)?;
+                state.entry.id_token = None;
+                store
+                    .save(&Self::session(state)?)
+                    .map_err(|_| GrokError::AuthWrite)?;
+                state.original.clone_from(&state.entry);
+                return Ok(());
+            }
+        };
         let (original_text, mut document) = self.current_document(state)?;
         let entry = document
             .get_mut(&state.entry_key)
@@ -165,7 +216,7 @@ impl GrokAuthStore {
         set_optional_string(entry, "id_token", state.entry.id_token.as_deref());
         set_optional_string(entry, "expires_at", state.entry.expires_at.as_deref());
 
-        write_private_json_atomic(&self.path, &original_text, &document)?;
+        write_private_json_atomic(path, &original_text, &document)?;
         state.original.clone_from(&state.entry);
         Ok(())
     }

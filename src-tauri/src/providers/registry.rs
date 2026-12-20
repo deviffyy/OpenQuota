@@ -130,6 +130,11 @@ impl ProviderRegistry {
         Ok(Self(RwLock::new(Arc::new(RegistrySnapshot {
             runtimes,
             catalog: ProviderCatalog {
+                cli_sign_in_families: definitions
+                    .iter()
+                    .filter(|d| matches!(d.id.as_str(), "antigravity" | "devin" | "grok"))
+                    .map(|d| d.id.clone())
+                    .collect(),
                 google_sign_in_families: definitions
                     .iter()
                     .filter(|d| d.id == "antigravity")

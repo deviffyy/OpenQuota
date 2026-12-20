@@ -96,8 +96,10 @@ Open **Options → Accounts** to manage [Codex profiles](docs/providers/codex.md
 [Claude Code accounts](docs/providers/claude.md), [Cursor profiles](docs/providers/cursor.md#track-another-account),
 [Antigravity accounts](docs/providers/antigravity.md#track-another-account),
 [OpenCode workspaces](docs/providers/opencode.md),
-[Copilot logins](docs/providers/copilot.md), [Devin CLI accounts](docs/providers/devin.md)
+[Copilot logins](docs/providers/copilot.md), [Devin accounts](docs/providers/devin.md)
 and [Grok profiles](docs/providers/grok.md#track-another-account).
+For Devin or Grok, sign in through the provider's CLI in your browser or link an existing
+profile. Browser sign-in keeps your current terminal account active.
 Existing logins are still detected automatically. Select the provider icon beside a group
 of accounts to refresh that group, manage accounts or combine Codex or Claude limits.
 Select a combined limit to compare readings, or expand the card to inspect each account.

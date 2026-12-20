@@ -824,6 +824,10 @@ fn browser_login_checks_the_team_and_keeps_credentials_out_of_the_catalog() {
     let dir = tempdir().unwrap();
     let db = Arc::new(Storage::open(&dir.path().join("profiles.db")).unwrap());
     let file = cli_login::devin_file(dir.path());
+    let pricing = Arc::new(
+        crate::pricing::PricingStore::new_without_refresh_for_test(dir.path().join("pricing"))
+            .unwrap(),
+    );
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     let body = include_str!("fixtures/user_status.json");
     let mut other: Value = serde_json::from_str(body).unwrap();
@@ -834,7 +838,8 @@ fn browser_login_checks_the_team_and_keeps_credentials_out_of_the_catalog() {
         || {},
     );
     write_credentials(&file, "browser-only", Some(&base));
-    let (profile, initial, secret) = cli_login::prepare("devin", &db, dir.path(), None).unwrap();
+    let (profile, initial, secret) =
+        cli_login::prepare("devin", &db, &pricing, dir.path(), None).unwrap();
     assert!(profile.is_browser_profile());
     assert!(secret.contains("browser-only"));
     let id = initial.snapshot.provider_id.clone();
@@ -857,10 +862,11 @@ fn browser_login_checks_the_team_and_keeps_credentials_out_of_the_catalog() {
     let saved = super::accounts::Profile::saved(&db).unwrap();
     assert_eq!(saved.len(), 1);
     assert!(saved[0].is_browser_profile());
-    let (_, renewed, _) = cli_login::prepare("devin", &db, dir.path(), Some(&identity)).unwrap();
+    let (_, renewed, _) =
+        cli_login::prepare("devin", &db, &pricing, dir.path(), Some(&identity)).unwrap();
     assert_eq!(renewed.snapshot.provider_id, id);
     assert!(
-        cli_login::prepare("devin", &db, dir.path(), Some(&identity))
+        cli_login::prepare("devin", &db, &pricing, dir.path(), Some(&identity))
             .err()
             .unwrap()
             .contains("same Devin")

@@ -210,6 +210,7 @@ export interface ProviderCatalog {
   githubCliFamilies?: string[];
   credentialFileFamilies?: string[];
   profileFolderFamilies?: string[];
+  cliSignInFamilies?: string[];
   googleSignInFamilies?: string[];
   accountAliases?: Record<string, string>;
   apiKeyProviderIds?: string[];

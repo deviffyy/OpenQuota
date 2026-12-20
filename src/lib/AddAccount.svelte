@@ -53,7 +53,7 @@
     ...catalog.profileFolderFamilies.map((id) => ({
       id,
       name: catalog.displayName(id),
-      hint: 'Profile folder',
+      hint: catalog.usesCliSignIn(id) ? 'Browser or profile folder' : 'Profile folder',
     })),
     ...catalog.githubCliFamilies.map((id) => ({
       id,
@@ -134,17 +134,25 @@
     {:else if selected.id === 'claude'}
       <ClaudeProfileSetup {pending} onChoose={() => onConnect('localProfile', 'claude')} />
     {:else if catalog.usesProfileFolder(selected.id)}
-      <p>
-        {#if selected.id === 'cursor'}
+      {#if catalog.usesCliSignIn(selected.id)}
+        <p>
+          Sign in with Grok CLI to check quotas. To include local usage history, choose the
+          account’s <code>GROK_HOME</code> folder.
+        </p>
+        <button
+          class="action primary"
+          type="button"
+          disabled={pending}
+          onclick={() => onConnect('cliLogin', selected?.id)}>Sign in with Grok</button
+        >
+      {:else}
+        <p>
           Choose the user data folder you opened with <code>cursor --user-data-dir</code> and signed in
-          to separately.
-        {:else}
-          Choose a separate GROK_HOME folder where you’ve signed in with <code>grok login</code>.
-        {/if}
-        OpenQuota reads its quota and usage history without changing the login.
-      </p>
+          to separately. OpenQuota reads its quota and usage history without changing the login.
+        </p>
+      {/if}
       <button
-        class="action primary"
+        class={catalog.usesCliSignIn(selected.id) ? 'choice' : 'action primary'}
         type="button"
         disabled={pending}
         onclick={() => onConnect('localProfile', selected?.id)}

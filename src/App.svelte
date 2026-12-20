@@ -296,7 +296,8 @@
       let state;
       if (action === 'remove' && id) {
         if (catalog.isKeyProfile(id)) state = await removeKeyProfile(id);
-        else if (catalog.isLocalProfile(id)) state = await removeLocalProfile(id);
+        else if (catalog.isLocalProfile(id) && !catalog.isBrowserProfile(id))
+          state = await removeLocalProfile(id);
         else if (
           catalog.usesCliSignIn(id) ||
           catalog.usesGitHubCli(id) ||
@@ -1159,7 +1160,8 @@
                   ? () => void changeAccount('console', screen.slice(9))
                   : undefined}
                 pending={accountPending !== null}
-                onRelink={catalog.isLocalProfile(screen.slice(9))
+                onRelink={catalog.isLocalProfile(screen.slice(9)) &&
+                !catalog.isBrowserProfile(screen.slice(9))
                   ? () => void changeAccount('localProfile', screen.slice(9))
                   : catalog.usesCredentialFile(screen.slice(9)) &&
                       !catalog.isBrowserProfile(screen.slice(9)) &&

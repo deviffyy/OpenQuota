@@ -822,3 +822,111 @@ fn header(request: &str, expected_name: &str) -> Option<String> {
             .then(|| value.trim().to_owned())
     })
 }
+
+#[test]
+fn browser_sign_in_binds_one_login_without_copying_private_fields_or_history() {
+    let server = TestServer::new(2, |request| {
+        if request.starts_with("GET /credits ") {
+            (200, CREDITS.into())
+        } else {
+            (200, "{}".into())
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("unified.jsonl");
+    fs::write(&log, include_str!("fixtures/usage.jsonl")).unwrap();
+    let login = login_for("work", 1).replace(
+        "\"custom_field\"",
+        "\"id_token\":\"never-store\",\"custom_field\"",
+    );
+    let (provider, db) = build_provider(&dir, server.client(), &login, log.clone());
+    let pricing = provider.pricing.clone();
+    let (linked, reading, secret) = provider.browser_login(None).unwrap();
+    assert!(linked.is_browser_profile() && linked.is_local_profile());
+    assert_eq!(reading.snapshot.quotas[0].used_percent, 99.0);
+    assert!(reading.snapshot.usage.today.is_none());
+    assert!(!secret.contains("never-store") && !secret.contains("custom_field"));
+    let mut replacement =
+        GrokProvider::at_root(db.clone(), pricing.clone(), server.client(), dir.path());
+    replacement.now = Arc::new(now);
+    fs::write(dir.path().join("auth.json"), login_for("other", 1)).unwrap();
+    assert!(replacement
+        .browser_login(linked.account_identity())
+        .err()
+        .unwrap()
+        .contains("same Grok account"));
+    let id = &reading.snapshot.provider_id;
+    let identity = linked.account_identity().unwrap();
+    db.save_provider_account_record("grok", identity, id, r#"{"cliLogin":true}"#)
+        .unwrap();
+    let all = super::profiles::saved(&db, &pricing).unwrap();
+    assert_eq!(all.len(), 1);
+    assert!(all[0].is_browser_profile());
+    assert_eq!(all[0].account_identity(), Some(identity));
+    server.finish();
+}
+
+#[test]
+fn browser_rotation_cannot_revive_sign_out_or_cross_account_boundaries() {
+    use crate::providers::api_key::ApiKeyStore;
+    for scenario in ["normal", "remove", "change"] {
+        let store = ApiKeyStore::in_memory();
+        store.save(&login_for("work", 1)).unwrap();
+        let vault = store.clone();
+        let mut count = 0;
+        let server = TestServer::new(if scenario == "normal" { 4 } else { 2 }, move |request| {
+            if request.starts_with("GET /credits ") {
+                count += 1;
+                return if count == 1 {
+                    (401, "{}".into())
+                } else {
+                    (200, CREDITS.into())
+                };
+            }
+            if request.starts_with("POST /token ") {
+                if scenario == "remove" {
+                    vault.delete().unwrap();
+                }
+                let subject = if scenario == "change" {
+                    "another"
+                } else {
+                    "work"
+                };
+                let data: serde_json::Value = serde_json::from_str(&login_for(subject, 2)).unwrap();
+                return (200,serde_json::json!({"access_token":data["https://auth.x.ai::client-id"]["key"],"refresh_token":"rotated","id_token":"private","expires_in":3600}).to_string());
+            }
+            (200, "{}".into())
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (mut provider, _) = build_provider(
+            &dir,
+            server.client(),
+            &login_for("local", 1),
+            dir.path().join("unified.jsonl"),
+        );
+        provider.auth = GrokAuthStore::Keyring(store.clone());
+        provider.log_usage = None;
+        provider.bind().unwrap();
+        let result = provider.refresh_for_service();
+        if scenario == "normal" {
+            assert!(result.is_ok());
+            let value = store.load().unwrap().unwrap();
+            assert!(value.as_str().contains("rotated") && !value.as_str().contains("private"));
+        } else {
+            assert!(result.err().unwrap().discards_snapshot());
+            if scenario == "remove" {
+                assert!(store.load().unwrap().is_none())
+            } else {
+                assert_eq!(
+                    store.load().unwrap().unwrap().as_str(),
+                    login_for("work", 1).trim()
+                );
+            }
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("auth.json")).unwrap(),
+            login_for("local", 1)
+        );
+        server.finish();
+    }
+}

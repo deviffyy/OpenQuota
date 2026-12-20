@@ -16,6 +16,7 @@ export class ProviderCatalogIndex {
   readonly githubCliFamilies: readonly string[];
   readonly credentialFileFamilies: readonly string[];
   readonly profileFolderFamilies: readonly string[];
+  readonly cliSignInFamilies: readonly string[];
   readonly googleSignInFamilies: readonly string[];
   readonly #providersById: Map<string, ProviderDefinition>;
   readonly #profileIds: Set<string>;
@@ -39,6 +40,7 @@ export class ProviderCatalogIndex {
     this.credentialFileFamilies = catalog.credentialFileFamilies ?? [];
     this.profileFolderFamilies = catalog.profileFolderFamilies ?? [];
     this.googleSignInFamilies = catalog.googleSignInFamilies ?? [];
+    this.cliSignInFamilies = catalog.cliSignInFamilies ?? this.googleSignInFamilies;
     this.providers = hideAccountNames
       ? catalog.providers.map((provider) => {
           const alias = this.#accountAliases[provider.id];
@@ -94,7 +96,7 @@ export class ProviderCatalogIndex {
   }
 
   usesCliSignIn(id: string) {
-    return this.usesGoogleSignIn(id) || this.usesCredentialFile(id);
+    return this.cliSignInFamilies.includes(this.groupId(id));
   }
 
   usesGoogleSignIn(id: string) {
@@ -204,7 +206,7 @@ export class ProviderCatalogIndex {
     if (state?.error) return 'Needs attention';
     if (this.isOrganizationProfile(id)) return 'Organization token';
     if (usesKey) return this.isApiKeyProfile(id) ? 'Saved API key' : 'Default API key';
-    if (this.isLocalProfile(id))
+    if (this.isLocalProfile(id) && !this.isBrowserProfile(id))
       return this.usesProfileFolder(id) ? 'Profile folder' : 'Claude Code status line';
     if (this.isKeyProfile(id)) return this.isBrowserProfile(id) ? 'OpenCode Console' : 'Go API key';
     if (this.isBrowserProfile(id))

@@ -132,7 +132,7 @@ pub struct GrokProvider {
     cache_scope: Option<String>,
     profile: Option<FolderProfile>,
     client: GrokClient,
-    log_usage: GrokLogUsageScanner,
+    log_usage: Option<GrokLogUsageScanner>,
     now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
 }
 
@@ -178,7 +178,9 @@ impl GrokProvider {
             profile: None,
             cache_scope: None,
             client,
-            log_usage: GrokLogUsageScanner::for_path(root.join("logs").join("unified.jsonl")),
+            log_usage: Some(GrokLogUsageScanner::for_path(
+                root.join("logs").join("unified.jsonl"),
+            )),
             now: Arc::new(Utc::now),
         }
     }
@@ -199,7 +201,7 @@ impl GrokProvider {
             profile: None,
             cache_scope: None,
             client,
-            log_usage,
+            log_usage: Some(log_usage),
             now: Arc::new(move || now),
         }
     }
@@ -266,7 +268,8 @@ impl GrokProvider {
         now: DateTime<Utc>,
     ) -> Result<ProviderSnapshot, GrokError> {
         let mut warnings = Vec::new();
-        if self.profile.is_some() {
+        let read_only = self.profile.is_some() && !self.auth.is_managed();
+        if read_only {
             if self.auth.is_expired(state, now) {
                 return Err(GrokError::RenewProfile);
             }
@@ -290,7 +293,7 @@ impl GrokProvider {
             credits.status,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
         ) {
-            if self.profile.is_some() {
+            if read_only {
                 return Err(GrokError::RenewProfile);
             }
             self.refresh_access_token(state, now, &mut warnings)?;
@@ -303,18 +306,19 @@ impl GrokProvider {
             .ok()
             .as_ref()
             .and_then(plan_name);
-        let pricing = self.pricing.current();
-        let usage = scan_or_cached_usage(
-            &self.storage,
-            self.provider_id(),
-            self.cache_identity(),
-            "Grok",
-            || {
-                self.log_usage
-                    .scan(&self.storage, self.provider_id(), now, &pricing)
-            },
-            &mut warnings,
-        );
+        let usage = if let Some(log_usage) = &self.log_usage {
+            let pricing = self.pricing.current();
+            scan_or_cached_usage(
+                &self.storage,
+                self.provider_id(),
+                self.cache_identity(),
+                "Grok",
+                || log_usage.scan(&self.storage, self.provider_id(), now, &pricing),
+                &mut warnings,
+            )
+        } else {
+            Default::default()
+        };
         Ok(ProviderSnapshot {
             provider_id: self.provider_id().into(),
             plan,
@@ -349,6 +353,11 @@ impl GrokProvider {
             refreshed.expires_in,
             now,
         );
+        if self.profile.as_ref().is_some_and(|profile| {
+            auth::login(state).is_none_or(|(identity, _)| identity != profile.identity)
+        }) {
+            return Err(GrokError::LoginChanged);
+        }
         if let Err(error) = self.auth.save(state) {
             if !matches!(error, GrokError::AuthWrite) {
                 return Err(GrokError::LoginChanged);
@@ -375,6 +384,10 @@ impl UsageProvider for GrokProvider {
 
     fn is_local_profile(&self) -> bool {
         self.profile.is_some()
+    }
+
+    fn is_browser_profile(&self) -> bool {
+        self.auth.is_managed()
     }
 
     fn supports_account_names(&self) -> bool {
@@ -406,7 +419,18 @@ impl UsageProvider for GrokProvider {
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         self.read(self.profile.is_some())
-            .map_err(ProviderError::from)
+            .map_err(|error| match error {
+                GrokError::Expired | GrokError::InvalidAuth | GrokError::NotLoggedIn
+                    if self.auth.is_managed() =>
+                {
+                    ProviderError::new(
+                        ProviderErrorKind::Authentication,
+                        "Sign in to this Grok account again.",
+                    )
+                    .without_snapshot()
+                }
+                _ => ProviderError::from(error),
+            })
     }
 
     fn refresh_for_catalog(

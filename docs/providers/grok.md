@@ -25,6 +25,18 @@ Spend history is estimated locally from Grok's usage log and is not uploaded by 
 
 ## Track another account
 
+Choose **Options → Accounts → + → Grok → Sign in with Grok** for quota tracking.
+OpenQuota runs `grok login --oauth` with a private temporary
+[`GROK_HOME`](https://docs.grok.com/build/settings/reference). This requires Grok CLI with
+browser sign-in support. Your normal terminal login stays in place. OpenQuota verifies the
+account and saves its session in the system keyring. **Sign in again** requires the same account.
+**Remove account…** deletes the saved session from this device.
+
+### Include local usage history
+
+Browser sign-in does not connect a log folder. To include the other account's usage history,
+link its existing CLI folder instead.
+
 1. In a separate terminal, set [`GROK_HOME`](https://docs.grok.com/build/settings/reference)
    to an empty folder for the other account. Run [`grok login`](https://docs.grok.com/build/cli/reference)
    in that terminal. You can also use an existing folder dedicated to that account.

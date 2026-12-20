@@ -229,9 +229,19 @@ pub async fn sign_in_cli(
         return Ok(None);
     };
     let db = app.state::<Arc<Storage>>().inner().clone();
+    let pricing = app
+        .state::<Arc<crate::pricing::PricingStore>>()
+        .inner()
+        .clone();
     let expected_family = family.clone();
     let check = tauri::async_runtime::spawn_blocking(move || {
-        cli_login::prepare(&expected_family, &db, home.path(), expected.as_deref())
+        cli_login::prepare(
+            &expected_family,
+            &db,
+            &pricing,
+            home.path(),
+            expected.as_deref(),
+        )
     });
     let (profile, reading, session) = tokio::select! {
         biased;
@@ -285,14 +295,20 @@ pub async fn remove_linked_account(
     provider_id: String,
 ) -> Result<BootstrapState, String> {
     let family = provider_family(&provider_id);
-    if !matches!(family, "copilot" | "devin" | "antigravity")
+    if !matches!(family, "copilot" | "devin" | "antigravity" | "grok")
         || !is_account_provider_id(&provider_id)
     {
         return Err("Unknown linked account.".into());
     }
     {
         let _guard = settings.lock_command_mutation().await;
-        if settings.catalog().key_profile_ids.contains(&provider_id) {
+        if settings.catalog().key_profile_ids.contains(&provider_id)
+            || (family == "grok"
+                && !settings
+                    .catalog()
+                    .browser_profile_ids
+                    .contains(&provider_id))
+        {
             return Err("Unknown linked account.".into());
         }
         let identity = settings
@@ -733,7 +749,9 @@ pub async fn link_local_profile(
             settings
                 .registry()
                 .runtime(id)
-                .filter(|p| p.is_local_profile() && provider_family(id) == family)
+                .filter(|p| {
+                    p.is_local_profile() && !p.is_browser_profile() && provider_family(id) == family
+                })
                 .ok_or("Unknown local profile.")
         })
         .transpose()?;
@@ -823,6 +841,7 @@ pub async fn remove_local_profile(
             .runtime(&provider_id)
             .filter(|p| {
                 p.is_local_profile()
+                    && !p.is_browser_profile()
                     && matches!(provider_family(&provider_id), "claude" | "cursor" | "grok")
             })
             .ok_or("Unknown local profile.")?;

@@ -104,7 +104,7 @@ pub(super) async fn wait_for_login(
 fn executable(name: &str) -> Option<PathBuf> {
     let mut dirs = Vec::new();
     #[cfg(windows)]
-    if let Some(data) = env::var_os("LOCALAPPDATA") {
+    if let Some(data) = env::var_os("LOCALAPPDATA").filter(|_| name == "devin") {
         dirs.push(PathBuf::from(data).join("devin/cli/bin"));
     }
     #[cfg(unix)]
@@ -113,6 +113,14 @@ fn executable(name: &str) -> Option<PathBuf> {
             dirs.push(PathBuf::from(home).join(".local/bin"));
         }
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
+    if name == "grok" {
+        if let Some(home) = crate::provider_environment::value("GROK_HOME") {
+            dirs.push(PathBuf::from(home).join("bin"));
+        }
+        if let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) {
+            dirs.push(PathBuf::from(home).join(".grok/bin"));
+        }
     }
     if let Some(paths) = env::var_os("PATH") {
         dirs.extend(env::split_paths(&paths));
@@ -182,12 +190,25 @@ fn verified_devin_command(exe: &Path, home: &Path) -> Result<Command, String> {
     Ok(cmd)
 }
 
+fn grok_command(exe: &Path, home: &Path) -> Command {
+    let mut cmd = isolated(exe, home);
+    cmd.env("GROK_HOME", home).args(["login", "--oauth"]);
+    cmd
+}
+
 pub(crate) async fn login(
     family: &str,
     cancel: &mut oneshot::Receiver<()>,
 ) -> Result<Option<TempDir>, String> {
     match family {
         "antigravity" => antigravity::session::login(cancel).await,
+        "grok" => {
+            let exe = executable("grok")
+                .ok_or("Install Grok CLI to sign in, or choose an existing folder.")?;
+            let home = private_home().map_err(|_| "Cannot prepare a private Grok folder.")?;
+            let cmd = grok_command(&exe, home.path());
+            wait_for_login("Grok", home, cmd, cancel).await
+        }
         "devin" => {
             let (home, cmd) = tauri::async_runtime::spawn_blocking(|| {
                 let exe = executable("devin").ok_or(
@@ -209,7 +230,8 @@ pub(crate) type Login = (Arc<dyn UsageProvider>, ProviderRefresh, Zeroizing<Stri
 
 pub(crate) fn prepare(
     family: &str,
-    db: &Storage,
+    db: &Arc<Storage>,
+    pricing: &Arc<crate::pricing::PricingStore>,
     home: &Path,
     expected: Option<&str>,
 ) -> Result<Login, String> {
@@ -219,6 +241,7 @@ pub(crate) fn prepare(
                 antigravity::accounts::Profile::prepare(db, home, expected)?;
             Ok((Arc::new(profile), reading, session))
         }
+        "grok" => super::grok::profiles::login(db.clone(), pricing.clone(), home, expected),
         "devin" => devin::accounts::Profile::prepare(db, &devin_file(home), expected),
         _ => Err("Unknown sign-in provider.".into()),
     }
@@ -231,6 +254,7 @@ pub(crate) fn change(
 ) -> Result<(), String> {
     match super::provider_family(id) {
         "antigravity" => antigravity::accounts::Profile::change(id, value, commit),
+        "grok" => super::grok::profiles::change(id, value, commit),
         "devin" => ApiKeyStore::new_with_sources(id, &[], &[]).change_with(value, commit),
         _ => Err("Unknown sign-in provider.".into()),
     }
