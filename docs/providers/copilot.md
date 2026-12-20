@@ -27,8 +27,9 @@ billing information. These values describe the whole organization.
 
 ## Additional accounts
 
-In **Options → Accounts → + → Copilot**, enter a GitHub.com username already signed in
-to GitHub CLI. Use a version that supports [selecting a user](https://cli.github.com/manual/gh_auth_token).
+In **Options → Accounts → + → Copilot**, select a saved GitHub CLI login or enter a
+username. OpenQuota lists names from GitHub CLI's local configuration when account names
+are visible. It checks the selected account when you connect. Use a version that supports [selecting a user](https://cli.github.com/manual/gh_auth_token).
 OpenQuota keeps your active CLI and editor logins in place.
 
 For [GitHub Enterprise Cloud with data residency](https://docs.github.com/en/enterprise-cloud%40latest/rest/using-the-rest-api/getting-started-with-the-rest-api),

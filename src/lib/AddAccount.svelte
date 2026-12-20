@@ -14,6 +14,7 @@
 </script>
 
 <script lang="ts">
+  import { listCopilotLogins } from './backend';
   import type { ProviderCatalogIndex } from './metrics';
   import ProviderIcon from './ProviderIcon.svelte';
   import Icon from './Icon.svelte';
@@ -184,10 +185,26 @@
           onSave={(token, login) => onConnect('organization', undefined, token, login)}
         />
       {:else}
-        <p>
-          Enter a username already signed in with GitHub CLI. For Enterprise Cloud, use
-          <code>username@company.ghe.com</code>. Your active login stays the same.
-        </p>
+        {#if !catalog.hideAccountNames}
+          {#await listCopilotLogins() then logins}
+            {#if logins.length}
+              <p>Choose a GitHub CLI account. Your active login stays the same.</p>
+              <div class="customize-list" role="group" aria-label="GitHub CLI accounts">
+                {#each logins as login (login)}
+                  <button
+                    type="button"
+                    class="choice"
+                    disabled={pending}
+                    onclick={() => onConnect('github', login)}
+                  >
+                    <span class="login">{login}</span><Icon name="chevron-right" size={13} />
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          {/await}
+        {/if}
+        <p>Enter a signed-in GitHub CLI username or <code>username@company.ghe.com</code>.</p>
         <form
           oninput={onEdit}
           onsubmit={(event) => {
@@ -286,6 +303,9 @@
     justify-content: space-between;
     gap: 11px;
     text-align: left;
+  }
+  .login {
+    overflow-wrap: anywhere;
   }
   .choice + .choice {
     border-top: 1px solid var(--separator);

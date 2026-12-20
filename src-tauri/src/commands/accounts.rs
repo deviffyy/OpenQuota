@@ -84,6 +84,24 @@ pub async fn save_copilot_organization(
 }
 
 #[tauri::command]
+pub async fn list_copilot_logins(
+    settings: State<'_, Arc<SettingsService>>,
+) -> Result<Vec<String>, String> {
+    if settings.get().hide_account_names {
+        return Ok(Vec::new());
+    }
+    let names =
+        tauri::async_runtime::spawn_blocking(crate::providers::copilot::accounts::saved_logins)
+            .await
+            .map_err(|_| "Could not list GitHub CLI accounts.")?;
+    Ok(if settings.get().hide_account_names {
+        Vec::new()
+    } else {
+        names
+    })
+}
+
+#[tauri::command]
 pub async fn add_copilot_account(
     app: AppHandle,
     storage: State<'_, Arc<Storage>>,

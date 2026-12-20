@@ -65,6 +65,10 @@ export function saveCopilotOrganization(token: string, organization?: string, pr
   });
 }
 
+export function listCopilotLogins() {
+  return invoke<string[]>('list_copilot_logins').catch(() => []);
+}
+
 export function addCopilotAccount(login: string) {
   return invoke<BootstrapState>('add_copilot_account', { login });
 }

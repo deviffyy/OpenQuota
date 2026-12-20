@@ -528,6 +528,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap::get_bootstrap_state,
             commands::accounts::add_codex_profile,
+            commands::accounts::list_copilot_logins,
             commands::accounts::add_copilot_account,
             commands::accounts::save_copilot_organization,
             commands::accounts::link_devin_profile,

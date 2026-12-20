@@ -56,6 +56,86 @@ fn cli_user_preserves_case_and_host_is_canonical() {
     assert!(normalize_login("work@team.ghe.com@other.ghe.com").is_err());
 }
 
+// Read only mapping keys directly under a supported host's "users" section.
+// No status requests or keyring reads until the user selects a login. Unknown
+// config layouts fall back to the manual username field.
+pub(super) fn login_choices(text: &str) -> Vec<String> {
+    let mut logins = std::collections::BTreeMap::new();
+    let mut host = None;
+    let mut host_field = None;
+    let mut in_users = false;
+    let mut user_indent = None;
+    for line in text.lines() {
+        let row = line.trim_start_matches(' ').trim_end();
+        if row.is_empty() || row.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent == 0 {
+            host = row.strip_suffix(':').filter(|value| valid_host(value));
+            host_field = None;
+            in_users = false;
+            continue;
+        }
+        let Some(domain) = host else { continue };
+        if indent == *host_field.get_or_insert(indent) {
+            in_users = row == "users:";
+            user_indent = None;
+            continue;
+        }
+        if !in_users || *user_indent.get_or_insert(indent) != indent {
+            continue;
+        }
+        let Some((name, tail)) = row.split_once(':') else {
+            continue;
+        };
+        if !matches!(tail.trim(), "" | "{}") || !valid_login(name) {
+            continue;
+        }
+        let login = if domain == GITHUB {
+            name.to_owned()
+        } else {
+            format!("{name}@{domain}")
+        };
+        logins.entry(login.to_ascii_lowercase()).or_insert(login);
+    }
+    logins.into_values().collect()
+}
+
+pub(crate) fn saved_logins() -> Vec<String> {
+    super::auth::CopilotAuthStore::new().saved_logins()
+}
+
+#[test]
+fn chooser_reads_only_user_keys_on_supported_hosts() {
+    let config = "github.com:
+    oauth_token: not-a-name
+    users:
+        Tester:
+            oauth_token: private
+            nested:
+        tester: {}
+        work_user: {}
+    user: Tester
+    unrelated:
+        another: {}
+        users:
+            ignored: {}
+company.ghe.com:
+  users:
+    Tester: {}
+    not-a-user: private
+example.org:
+  users:
+    ignored: {}
+";
+    assert_eq!(
+        login_choices(config),
+        ["Tester", "Tester@company.ghe.com", "work_user"]
+    );
+    assert!(login_choices("github.com:\n  user: someone\n  oauth_token: private").is_empty());
+}
+
 fn valid_id(id: &str) -> bool {
     provider_family(id) == "copilot" && is_account_provider_id(id)
 }

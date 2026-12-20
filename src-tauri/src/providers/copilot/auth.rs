@@ -255,6 +255,13 @@ impl CopilotAuthStore {
         self.load().is_some()
     }
 
+    pub(super) fn saved_logins(&self) -> Vec<String> {
+        self.gh_config_texts()
+            .next()
+            .map(|text| super::accounts::login_choices(&text))
+            .unwrap_or_default()
+    }
+
     fn gh_config_texts(&self) -> impl Iterator<Item = String> + '_ {
         self.paths
             .gh_configs

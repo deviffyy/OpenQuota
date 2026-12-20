@@ -1176,6 +1176,45 @@ describe('OpenQuota dashboard', () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith('remove_linked_account', expect.anything());
   });
 
+  it.each([false, true])(
+    'selects a GitHub CLI login only when names are visible, privacy %s',
+    async (hidden) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const catalog = structuredClone(providerCatalog);
+      catalog.providers.push({
+        ...catalog.providers[0],
+        id: 'copilot',
+        displayName: 'Copilot',
+        metrics: [],
+      });
+      catalog.githubCliFamilies = ['copilot'];
+      const saved = structuredClone(settingsState);
+      saved.settings.hideAccountNames = hidden;
+      mockInvoke((command, args) => {
+        if (command === 'get_app_settings') return Promise.resolve(saved);
+        if (command === 'list_copilot_logins')
+          return Promise.resolve(['alex', 'alex@work.ghe.com']);
+        if (command === 'add_copilot_account') return Promise.reject('Check this account.');
+        return fallback(command, args);
+      }, catalog);
+      render(App);
+      await fireEvent.click(await screen.findByLabelText('Open options'));
+      for (const name of ['Accounts', 'Add account', 'Copilot'])
+        await fireEvent.click(await screen.findByRole('button', { name }));
+      expect(screen.getByLabelText('GitHub username')).toBeVisible();
+      if (hidden) {
+        expect(mocks.invoke).not.toHaveBeenCalledWith('list_copilot_logins');
+        expect(screen.queryByText('alex')).not.toBeInTheDocument();
+      } else {
+        await fireEvent.click(await screen.findByRole('button', { name: 'alex@work.ghe.com' }));
+        expect(mocks.invoke).toHaveBeenCalledWith('add_copilot_account', {
+          login: 'alex@work.ghe.com',
+        });
+        expect(await screen.findByRole('alert')).toHaveTextContent('Check this account.');
+      }
+    },
+  );
+
   it('connects and removes a named Copilot login without a key or a Codex sign-in', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const initial = structuredClone(providerCatalog);
