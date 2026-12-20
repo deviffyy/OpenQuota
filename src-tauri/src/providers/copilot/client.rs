@@ -33,6 +33,7 @@ pub(super) struct CopilotClient {
     usage_url: String,
     orgs_url: String,
     api_base_url: String,
+    token_url: String,
 }
 
 impl CopilotClient {
@@ -49,6 +50,7 @@ impl CopilotClient {
             &format!("{base}copilot_internal/user"),
             &format!("{base}user/orgs?per_page=100"),
             &base,
+            format!("https://{host}/login/oauth/access_token"),
             Duration::from_secs(15),
         )?;
         client.host = host.to_owned();
@@ -67,6 +69,7 @@ impl CopilotClient {
         usage_url: &str,
         orgs_url: &str,
         api_base_url: &str,
+        token_url: String,
         timeout: Duration,
     ) -> Result<Self, CopilotError> {
         let client = Client::builder()
@@ -83,7 +86,40 @@ impl CopilotClient {
             usage_url: usage_url.to_owned(),
             orgs_url: orgs_url.to_owned(),
             api_base_url: api_base_url.to_owned(),
+            token_url,
         })
+    }
+
+    pub(super) fn renew(
+        &self,
+        id: &str,
+        refresh: &str,
+    ) -> Result<super::login::Grant, CopilotError> {
+        // Refresh tokens are single-use. Never repeat a POST on a redirect.
+        let builder = Client::builder().redirect(reqwest::redirect::Policy::none());
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let response = builder
+            .timeout(Duration::from_secs(15))
+            .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| CopilotError::ConnectionFailed)?
+            .post(&self.token_url)
+            .header("Accept", "application/json")
+            .form(&[
+                ("client_id", id),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh),
+            ])
+            .send()
+            .map_err(|_| CopilotError::ConnectionFailed)?;
+        match response.status() {
+            StatusCode::OK => response.json().map_err(|_| CopilotError::InvalidResponse),
+            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                Err(CopilotError::InvalidToken)
+            }
+            status => Err(CopilotError::RequestFailed(status.as_u16())),
+        }
     }
 
     pub(super) fn fetch_usage(&self, token: &str) -> Result<CopilotResponse, CopilotError> {
@@ -232,7 +268,14 @@ impl CopilotClient {
         api_base_url: &str,
         timeout: Duration,
     ) -> Self {
-        Self::with_endpoints(usage_url, orgs_url, api_base_url, timeout).unwrap()
+        Self::with_endpoints(
+            usage_url,
+            orgs_url,
+            api_base_url,
+            format!("{api_base_url}login/oauth/access_token"),
+            timeout,
+        )
+        .unwrap()
     }
 }
 
@@ -260,6 +303,14 @@ mod tests {
     fn enterprise_credentials_use_only_the_matching_github_cloud_tenant() {
         let client = CopilotClient::for_host("example-2.ghe.com").unwrap();
         assert_eq!(client.api_base_url, "https://api.example-2.ghe.com/");
+        assert_eq!(
+            client.token_url,
+            "https://example-2.ghe.com/login/oauth/access_token"
+        );
+        assert_eq!(
+            CopilotClient::new().unwrap().token_url,
+            "https://github.com/login/oauth/access_token"
+        );
         assert_eq!(
             client.usage_url,
             "https://api.example-2.ghe.com/copilot_internal/user"
@@ -301,8 +352,15 @@ mod tests {
                     break;
                 }
                 request.extend_from_slice(&chunk[..count]);
-                if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let length = String::from_utf8_lossy(&request[..end])
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                        .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
                 }
             }
             let _ = sender.send(String::from_utf8_lossy(&request).into_owned());
@@ -313,6 +371,33 @@ mod tests {
             let _ = stream.write_all(response.as_bytes());
         });
         (format!("http://{address}"), receiver, handle)
+    }
+
+    #[test]
+    fn refresh_uses_the_device_form_without_a_secret_and_never_follows_redirects() {
+        let (url, request, handle) =
+            capture_once(r#"{"access_token":"fresh","refresh_token":"next","expires_in":28800}"#);
+        let client =
+            CopilotClient::for_test(&url, &url, &format!("{url}/"), Duration::from_secs(1));
+        let grant = client.renew("test-app", "private+value").unwrap();
+        assert_eq!(grant.access_token.as_deref(), Some("fresh"));
+        let request = request.recv_timeout(Duration::from_secs(2)).unwrap();
+        handle.join().unwrap();
+        let (head, form) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /login/oauth/access_token HTTP/"));
+        assert!(!head.to_ascii_lowercase().contains("authorization:"));
+        assert!(!head.contains("private"));
+        assert_eq!(
+            form,
+            "client_id=test-app&grant_type=refresh_token&refresh_token=private%2Bvalue"
+        );
+        let url = test_http::serve_once(307, &[("Location", "http://127.0.0.1:1/")], "");
+        let client =
+            CopilotClient::for_test(&url, &url, &format!("{url}/"), Duration::from_secs(1));
+        assert!(matches!(
+            client.renew("test-app", "private"),
+            Err(CopilotError::RequestFailed(307))
+        ));
     }
 
     #[test]

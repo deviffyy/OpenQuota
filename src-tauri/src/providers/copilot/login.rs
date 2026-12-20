@@ -1,8 +1,8 @@
 use std::time::Duration;
 
+use super::session::Session;
 use reqwest::{header::ACCEPT, Client};
 use serde::Deserialize;
-use zeroize::Zeroizing;
 
 use super::client::{valid_host, GITHUB};
 
@@ -10,16 +10,18 @@ const INVALID: &str =
     "GitHub could not complete sign-in. Try again or choose a GitHub CLI account.";
 const EXPIRED: &str = "GitHub sign-in expired. Request a new code.";
 
-// A device-enabled OAuth app registration supplies the public client ID at build time.
+// Public device client. Distributors can use their own application or opt out with an empty ID.
+const OPENQUOTA_CLIENT_ID: &str = "Ov23liuBf9qKH19f85NO";
+
 pub(crate) fn client_id() -> Option<&'static str> {
-    option_env!("OPENQUOTA_GITHUB_CLIENT_ID")
-        .map(str::trim)
-        .filter(|id| {
-            !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        })
+    let id = option_env!("OPENQUOTA_GITHUB_CLIENT_ID")
+        .unwrap_or(OPENQUOTA_CLIENT_ID)
+        .trim();
+    (!id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    .then_some(id)
 }
 
 pub(crate) fn domain(input: Option<&str>, expected: Option<&str>) -> Result<String, &'static str> {
@@ -77,14 +79,17 @@ impl Challenge {
 }
 
 #[derive(Deserialize)]
-struct Grant {
-    access_token: Option<String>,
-    error: Option<String>,
+pub(super) struct Grant {
+    pub access_token: Option<String>,
+    pub refresh_token: Option<String>,
+    pub expires_in: Option<u64>,
+    pub refresh_token_expires_in: Option<u64>,
+    pub error: Option<String>,
     interval: Option<u64>,
 }
 
 impl Grant {
-    fn result(self, interval: &mut u64) -> Result<Option<Zeroizing<String>>, &'static str> {
+    fn result(self, interval: &mut u64, id: &str) -> Result<Option<Session>, &'static str> {
         match self.error.as_deref() {
             Some("authorization_pending") => Ok(None),
             Some("slow_down") => {
@@ -96,12 +101,7 @@ impl Grant {
             Some("access_denied") => Err("GitHub sign-in was declined."),
             Some("expired_token") => Err(EXPIRED),
             Some(_) => Err(INVALID),
-            None => self
-                .access_token
-                .filter(|v| !v.is_empty())
-                .map(Zeroizing::new)
-                .map(Some)
-                .ok_or(INVALID),
+            None => Session::from_grant(self, id).map(Some).ok_or(INVALID),
         }
     }
 }
@@ -127,7 +127,7 @@ async fn post<T: serde::de::DeserializeOwned>(
 pub(crate) async fn sign_in(
     host: &str,
     open: impl FnOnce(&str, &str) -> bool,
-) -> Result<Zeroizing<String>, String> {
+) -> Result<Session, String> {
     let id = client_id().ok_or("This build supports GitHub CLI sign-in only.")?;
     let client = crate::providers::cli_login::sign_in_client()?;
     let challenge: Challenge = post(
@@ -152,7 +152,7 @@ pub(crate) async fn sign_in(
                 ],
             )
             .await?;
-            if let Some(token) = grant.result(&mut interval)? {
+            if let Some(token) = grant.result(&mut interval, id)? {
                 return Ok(token);
             }
         }
@@ -196,7 +196,7 @@ mod tests {
         let mut read = |json: &str| {
             serde_json::from_str::<Grant>(json)
                 .unwrap()
-                .result(&mut interval)
+                .result(&mut interval, "test-app")
         };
         assert!(read(r#"{"error":"authorization_pending"}"#)
             .unwrap()
@@ -206,12 +206,9 @@ mod tests {
             .is_none());
         assert!(read(r#"{"error":"slow_down"}"#).unwrap().is_none());
         assert!(read(r#"{"error":"access_denied","access_token":"private"}"#).is_err());
-        assert_eq!(read(r#"{"error":"expired_token"}"#).unwrap_err(), EXPIRED);
+        assert_eq!(read(r#"{"error":"expired_token"}"#).err().unwrap(), EXPIRED);
         assert_eq!(
-            read(r#"{"access_token":"grant"}"#)
-                .unwrap()
-                .unwrap()
-                .as_str(),
+            read(r#"{"access_token":"grant"}"#).unwrap().unwrap().access,
             "grant"
         );
         assert_eq!(interval, 17);

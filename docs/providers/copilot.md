@@ -29,16 +29,19 @@ billing information. These values describe the whole organization.
 
 ### Browser sign-in
 
-Builds with **Sign in with GitHub** let you add an account with a device code. For Enterprise
-Cloud, choose **Use GitHub Enterprise** and enter your `company.ghe.com` hostname.
-Confirm the code on GitHub. OpenQuota verifies the account and checks Copilot usage before
-saving a session in the system keyring. Reconnect with the same account on the same host.
-Removing the card deletes the saved session from this device.
+Open **Options → Accounts → Add account → Copilot → Sign in with GitHub**.
+For Enterprise Cloud, choose **Use GitHub Enterprise** and enter your `company.ghe.com`
+hostname. Confirm the code on GitHub. OpenQuota requests `read:user`, verifies the user
+and checks Copilot usage before saving the session in the system keyring. If GitHub
+restricts usage access for the app, you can still choose a GitHub CLI login.
 
-To enable this option, build with `OPENQUOTA_GITHUB_CLIENT_ID` set to the public client ID of
-your registered OAuth app with [device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)
-enabled. No client secret is needed. OpenQuota requests `read:user`. GitHub may restrict
-Copilot usage access for the app. The GitHub CLI option remains available in every build.
+OpenQuota renews expiring sessions when you check usage near or after the access token’s
+expiry. If the refresh token expires or you revoke access, choose **Sign in again** with
+the same user and host. Removing the card deletes the saved session from this device.
+
+Custom builds can set `OPENQUOTA_GITHUB_CLIENT_ID` at compile time to use their own
+[device-enabled OAuth app](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow).
+Set it to an empty string to turn off device sign-in. No client secret is needed.
 
 ### GitHub CLI
 

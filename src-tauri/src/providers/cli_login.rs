@@ -267,7 +267,8 @@ pub(crate) fn change(
     match super::provider_family(id) {
         "antigravity" => antigravity::accounts::Profile::change(id, value, commit),
         "grok" => super::grok::profiles::change(id, value, commit),
-        "copilot" | "cursor" | "devin" => {
+        "copilot" => super::copilot::session::change(id, value, commit),
+        "cursor" | "devin" => {
             ApiKeyStore::new_with_sources(id, &[], &[]).change_with(value, commit)
         }
         _ => Err("Unknown sign-in provider.".into()),

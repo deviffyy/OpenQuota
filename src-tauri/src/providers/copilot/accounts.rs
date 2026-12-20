@@ -1,6 +1,6 @@
+use super::session::{self, Session};
 use crate::providers::{api_key::ApiKeyStore, cli_login};
 use std::sync::Arc;
-use zeroize::Zeroizing;
 
 use super::{
     auth::CopilotToken,
@@ -302,7 +302,7 @@ impl Profile {
     pub(crate) fn device_login(
         storage: &Storage,
         host: &str,
-        token: Zeroizing<String>,
+        token: Session,
         expected: Option<&str>,
         catalog: &RegistrySnapshot,
     ) -> Result<cli_login::Login, String> {
@@ -313,20 +313,26 @@ impl Profile {
     pub(super) fn verify_device(
         storage: &Storage,
         provider: CopilotProvider,
-        token: Zeroizing<String>,
+        token: Session,
         expected: Option<&str>,
         catalog: Option<&RegistrySnapshot>,
     ) -> Result<cli_login::Login, String> {
-        let account = provider.identify(&token).map_err(|e| e.to_string())?;
+        let account = provider
+            .identify(&token.access)
+            .map_err(|e| e.to_string())?;
         if expected.is_some_and(|old| old != account.identity) {
             return Err("Sign in to the original GitHub account or add another account.".into());
         }
         let profile = Self::bind(storage, account, provider, true)?;
-        let reading = profile.read(&token, catalog).map_err(|e| match e.kind() {
+        let reading = profile.read(&token.access, catalog).map_err(|e| match e.kind() {
             ProviderErrorKind::Authentication => "GitHub did not grant access to Copilot usage. Check your seat or choose a GitHub CLI account.".to_owned(),
             _ => e.to_string(),
         })?;
-        Ok((Arc::new(profile), reading, token))
+        Ok((
+            Arc::new(profile),
+            reading,
+            token.encode().map_err(|e| e.to_string())?,
+        ))
     }
 
     fn bind(
@@ -367,25 +373,26 @@ impl Profile {
         catalog: Option<&RegistrySnapshot>,
     ) -> Result<ProviderRefresh, ProviderError> {
         if let Some(store) = &self.session {
-            let missing = || {
-                ProviderError::new(
-                    ProviderErrorKind::Authentication,
-                    "Sign in to this GitHub account again.",
-                )
-                .without_snapshot()
-            };
-            let token = store.load().ok().flatten().ok_or_else(missing)?;
-            let account = self
-                .provider
-                .identify(token.as_str())
-                .map_err(|e| match e {
-                    CopilotError::InvalidToken => missing(),
-                    _ => ProviderError::from(e),
-                })?;
-            if account.identity != self.identity {
-                return Err(missing());
+            let previous = store
+                .load()
+                .map_err(|_| session::storage_error())?
+                .ok_or_else(session::sign_in_again)?;
+            let saved = Session::decode(previous.as_str())?;
+            let rotation = saved.renew_if_due(&self.provider.client)?;
+            let access = &rotation.as_ref().unwrap_or(&saved).access;
+            let account = self.provider.identify(access);
+            if matches!(account, Err(CopilotError::InvalidToken))
+                || account.as_ref().is_ok_and(|a| a.identity != self.identity)
+            {
+                return Err(session::sign_in_again());
             }
-            let mut reading = self.read(token.as_str(), catalog)?;
+            // GitHub already invalidated the old pair. Retain the replacement even if
+            // the user lookup is transiently unavailable. Every read verifies identity.
+            if let Some(rotated) = &rotation {
+                rotated.save_rotation(store, previous.as_str())?;
+            }
+            let account = account?;
+            let mut reading = self.read(access, catalog)?;
             reading.account_label = Some(account.login);
             return Ok(reading);
         }

@@ -811,6 +811,14 @@ mod tests {
         assert!(registry.definition("codex").unwrap().fallback_enabled);
         assert!(registry.definition("claude").unwrap().fallback_enabled);
         assert!(registry.definition("cursor").unwrap().fallback_enabled);
+        assert_eq!(
+            catalog
+                .cli_sign_in_families
+                .iter()
+                .any(|id| id == "copilot"),
+            copilot::login::client_id().is_some()
+        );
+        assert!(catalog.github_cli_families.iter().any(|id| id == "copilot"));
         for provider_id in [
             "antigravity",
             "copilot",

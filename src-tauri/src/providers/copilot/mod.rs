@@ -4,6 +4,7 @@ mod client;
 pub(crate) mod login;
 mod mapper;
 pub(crate) mod organization;
+pub(crate) mod session;
 
 use std::{
     ops::ControlFlow,
@@ -406,6 +407,7 @@ fn require_usage_success(response: &CopilotResponse) -> Result<(), CopilotError>
 
 #[cfg(test)]
 mod tests {
+    mod device;
     mod organization;
     use std::{
         io::{Read, Write},
@@ -766,7 +768,7 @@ mod tests {
             let result = Profile::verify_device(
                 &db,
                 provider,
-                zeroize::Zeroizing::new("test-session".into()),
+                super::session::Session::decode("test-session").unwrap(),
                 expected,
                 None,
             );
