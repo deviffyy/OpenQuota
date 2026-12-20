@@ -928,6 +928,22 @@ mod tests {
     }
 
     #[test]
+    fn combined_tray_places_a_later_accounts_pin_before_the_next_shared_limit() {
+        let (catalog, mut settings, state) = combined_fixture();
+        settings.combined_accounts.push("codex".into());
+        settings.providers[0].metrics[0].enabled = false;
+        settings.providers[0].metrics[0].pinned = false;
+        let before = settings.providers.clone();
+        for order in [vec![], vec!["weekly".into()]] {
+            settings.combined_limit_order.insert("codex".into(), order);
+            let combined = resolved_groups(&state, &settings, &catalog);
+            assert_eq!(text_groups(&combined)[0].values, ["35%", "60%"]);
+            assert_eq!(bar_fractions(&combined), [0.35, 0.6]);
+        }
+        assert_eq!(settings.providers, before);
+    }
+
+    #[test]
     fn combined_order_follows_the_group_without_reordering_individual_pins() {
         let (catalog, mut settings, state) = combined_fixture();
         let separate = resolved_groups(&state, &settings, &catalog);

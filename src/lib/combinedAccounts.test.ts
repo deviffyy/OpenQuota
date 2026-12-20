@@ -3,6 +3,7 @@ import { codexState, providerCatalogIndex } from '../test/appFixtures';
 import {
   combinedLimits,
   combinedPlan,
+  mergeLimitOrder,
   moveCombinedLimit,
   type AccountReading,
 } from './combinedAccounts';
@@ -10,7 +11,7 @@ import type { QuotaWindow } from './types';
 
 const now = Date.parse('2026-08-10T09:00:00Z');
 const limits = (...accounts: AccountReading[]) =>
-  combinedLimits(accounts, providerCatalogIndex, now);
+  combinedLimits(accounts, providerCatalogIndex, now).rows;
 
 function account(changes: Partial<QuotaWindow> = {}, id = 'codex.session'): AccountReading {
   const snapshot = structuredClone(codexState.snapshot!);
@@ -23,6 +24,20 @@ function account(changes: Partial<QuotaWindow> = {}, id = 'codex.session'): Acco
 }
 
 describe('combined account limits', () => {
+  it('slots newly reported limits before their next shared row without reordering saved limits', () => {
+    const saved = ['weekly', 'absent', 'session'];
+    expect(mergeLimitOrder(saved, ['session', 'credits', 'extra', 'weekly', 'last'])).toEqual([
+      'credits',
+      'extra',
+      'weekly',
+      'absent',
+      'session',
+      'last',
+    ]);
+    expect(saved).toEqual(['weekly', 'absent', 'session']);
+    expect(mergeLimitOrder([], ['session', 'weekly', 'weekly'])).toEqual(['session', 'weekly']);
+  });
+
   it('reorders visible limits without moving absent ones', () => {
     const order = ['session', 'credits', 'weekly'];
     expect(moveCombinedLimit(order, ['session', 'weekly'], 'weekly', 'session')).toEqual([

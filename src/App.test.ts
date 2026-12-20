@@ -332,6 +332,30 @@ describe('OpenQuota dashboard', () => {
     },
   );
 
+  it.each([false, true])(
+    'keeps a session above the weekly limit when only the second account reports it (saved order %s)',
+    async (savedOrder) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const { saved, catalog, active } = combinedCodexAccounts();
+      if (savedOrder) saved.settings.combinedLimitOrder = { codex: ['weekly'] };
+      const first = structuredClone(codexState);
+      first.snapshot!.quotas = first.snapshot!.quotas.filter((q) => q.id !== 'session');
+      const second = structuredClone(codexState);
+      second.snapshot!.providerId = active;
+      mockInvoke((cmd, args) => {
+        if (cmd === 'get_app_settings') return Promise.resolve(saved);
+        if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+          return Promise.resolve({ providers: { codex: first, [active]: second } });
+        return fallback(cmd, args);
+      }, catalog);
+      render(App);
+      const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
+      const buttons = summary.getAllByRole('button', { name: /^Move combined/ });
+      expect(buttons[0]).toHaveAccessibleName('Move combined Session · 1/2');
+      expect(buttons[1]).toHaveAccessibleName('Move combined Weekly');
+    },
+  );
+
   it('moves a combined limit without changing the underlying account layouts', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const { saved, catalog, active } = combinedCodexAccounts();

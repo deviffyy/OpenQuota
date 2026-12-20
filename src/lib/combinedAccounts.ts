@@ -20,6 +20,20 @@ export interface AccountReading {
   demandMetrics: MetricLayout[];
 }
 
+// Keep existing rows in place. Walk backwards so a new row can be inserted
+// before the next shared limit, even when several consecutive rows are new.
+export function mergeLimitOrder(existing: string[], incoming: string[]) {
+  const order = [...existing];
+  let before = order.length;
+  for (let i = incoming.length - 1; i >= 0; i--) {
+    const id = incoming[i];
+    const index = order.indexOf(id);
+    if (index < 0) order.splice(before, 0, id);
+    else before = index;
+  }
+  return order;
+}
+
 export function moveCombinedLimit(
   order: string[],
   visible: string[],
@@ -114,9 +128,12 @@ export function combinedLimits(
   accounts: AccountReading[],
   catalog: ProviderCatalogIndex,
   now: number,
+  saved: string[] = [],
 ) {
   const groups = new Map<string, Group>();
+  let order: string[] = [];
   for (const { snapshot, alwaysMetrics, demandMetrics } of accounts) {
+    const reported: string[] = [];
     for (const layout of [...alwaysMetrics, ...demandMetrics]) {
       const source = catalog.metric(layout.id)?.source;
       if (!source || !('sourceId' in source) || source.kind === 'status') continue;
@@ -125,6 +142,7 @@ export function combinedLimits(
         source.kind !== 'value' && snapshot.quotas.find((q) => q.id === source.sourceId);
       if (quota) {
         if (!usable(quota, now)) continue;
+        reported.push(quota.id);
         // Never pool different periods, currencies or count units.
         const key = JSON.stringify([quota.id, quota.format, quota.unit, quota.periodSeconds]);
         const group = groups.get(key);
@@ -136,6 +154,7 @@ export function combinedLimits(
       } else if (source.kind !== 'quota') {
         const metric = snapshot.valueMetrics.find((m) => m.id === source.sourceId);
         if (!metric?.values.length) continue;
+        reported.push(metric.id);
         const key = 'value:' + metric.id;
         const group = groups.get(key);
         const member = { providerId: snapshot.providerId, data: metric };
@@ -145,11 +164,13 @@ export function combinedLimits(
         } else groups.set(key, { kind: 'value', always, members: [member] });
       }
     }
+    order = mergeLimitOrder(order, reported);
   }
-  return [...groups].map(([key, group]) => {
+  const rows = [...groups].map(([key, group]) => {
     const common = { key, count: group.members.length };
     return group.kind === 'quota'
       ? { ...common, ...group, data: combineQuotas(group.members.map((m) => m.data)) }
       : { ...common, ...group, data: combineValues(group.members.map((m) => m.data)) };
   });
+  return { rows, order: mergeLimitOrder(saved, order) };
 }

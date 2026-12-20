@@ -71,13 +71,9 @@
   });
   const warningId = $props.id();
   let showMore = $state(false);
-  const rows = $derived(combinedLimits(accounts, catalog, now));
-  const order = $derived([
-    ...new Set([
-      ...(settings.combinedLimitOrder?.[family] ?? []),
-      ...rows.map((row) => row.data.id),
-    ]),
-  ]);
+  const { rows, order } = $derived(
+    combinedLimits(accounts, catalog, now, settings.combinedLimitOrder?.[family]),
+  );
   const visible = $derived(
     rows
       .filter((row) => row.always || showMore)
