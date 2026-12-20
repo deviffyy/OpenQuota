@@ -256,6 +256,7 @@ fn seats_share_one_billing_reading_and_keep_personal_metrics() {
             id: id.into(),
             identity,
             login: format!("seat{index}"),
+            session: None,
             provider,
         }));
     }

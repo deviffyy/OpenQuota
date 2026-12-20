@@ -28,8 +28,12 @@ export function getBootstrapState() {
   return invoke<BootstrapState>('get_bootstrap_state');
 }
 
-export function signInCli(family: string, providerId?: string) {
-  return invoke<BootstrapState | null>('sign_in_cli', { family, providerId: providerId ?? null });
+export function signInCli(family: string, providerId?: string, host?: string) {
+  return invoke<BootstrapState | null>('sign_in_cli', {
+    family,
+    providerId: providerId ?? null,
+    ...(host ? { host } : {}),
+  });
 }
 
 export function signInCodex(providerId?: string) {

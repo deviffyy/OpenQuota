@@ -8,7 +8,9 @@ use crate::{
         api_key::ApiKeyStore,
         cli_login,
         codex::{browser, profiles::CodexProfiles},
-        copilot::{accounts::Profile as CopilotProfile, organization::Organization},
+        copilot::{
+            accounts::Profile as CopilotProfile, login as github, organization::Organization,
+        },
         cursor,
         devin::accounts::Profile as DevinProfile,
         is_account_provider_id,
@@ -222,6 +224,7 @@ pub async fn link_devin_profile(
 #[tauri::command]
 pub async fn sign_in_cli(
     family: String,
+    host: Option<String>,
     app: AppHandle,
     popup: State<'_, crate::popup::PopupDismissGuard>,
     service: State<'_, Arc<ProviderService>>,
@@ -249,7 +252,18 @@ pub async fn sign_in_cli(
         .state::<Arc<crate::pricing::PricingStore>>()
         .inner()
         .clone();
-    let check = if family == "cursor" {
+    let check = if family == "copilot" {
+        let domain = github::domain(host.as_deref(), expected.as_deref())?;
+        let token = tokio::select! {
+            biased;
+            _ = &mut cancel => return Ok(None),
+            result = github::sign_in(&domain, |url, code| show_login(&app, url, Some(code))) => result?,
+        };
+        let catalog = settings.registry().snapshot();
+        tauri::async_runtime::spawn_blocking(move || {
+            CopilotProfile::device_login(&db, &domain, token, expected.as_deref(), &catalog)
+        })
+    } else if family == "cursor" {
         let token = tokio::select! {
             biased;
             _ = &mut cancel => return Ok(None),
@@ -298,12 +312,14 @@ pub async fn sign_in_cli(
                 .cache_identity
                 .clone()
                 .ok_or("Unknown linked account.")?;
+            let login = reading.account_label.clone();
+            let source = if provider_family(&id) == "copilot" {
+                ProfileSource::GitHub(login.as_deref().ok_or("Missing GitHub account.")?)
+            } else {
+                ProfileSource::CliLogin
+            };
             cli_login::change(&id, Some(&session), || {
-                service.change_profile(
-                    &id,
-                    &identity,
-                    Some((profile, ProfileSource::CliLogin, reading)),
-                )
+                service.change_profile(&id, &identity, Some((profile, source, reading)))
             })
         })
         .await

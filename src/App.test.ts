@@ -755,6 +755,7 @@ describe('OpenQuota dashboard', () => {
     ['devin', 'Devin', 'Devin'],
     ['grok', 'Grok', 'Grok'],
     ['cursor', 'Cursor', 'Cursor'],
+    ['copilot', 'Copilot', 'GitHub'],
   ])(
     'keeps %s sign-in, reconnect and removal on the selected account',
     async (family, name, login) => {
@@ -770,6 +771,7 @@ describe('OpenQuota dashboard', () => {
           metric.id = metric.id.replace('antigravity.', family + '.');
         catalog.providers.push(base);
         if (family === 'devin') catalog.credentialFileFamilies = ['devin'];
+        else if (family === 'copilot') catalog.githubCliFamilies = [family];
         else catalog.profileFolderFamilies = [family];
       }
       const extra = structuredClone(catalog.providers.find((p) => p.id === family)!);
@@ -794,6 +796,7 @@ describe('OpenQuota dashboard', () => {
       };
       account.snapshot!.providerId = id;
       mockInvoke((command, args) => {
+        if (command === 'list_copilot_logins') return Promise.resolve([]);
         if (command === 'sign_in_cli')
           return Promise.resolve({
             settings,
@@ -1216,6 +1219,50 @@ describe('OpenQuota dashboard', () => {
       }
     },
   );
+
+  it('only shows a GitHub code during a requested enterprise login and clears it on cancel', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const catalog = structuredClone(providerCatalog);
+    catalog.providers.push({
+      ...catalog.providers[0],
+      id: 'copilot',
+      displayName: 'Copilot',
+      metrics: [],
+    });
+    catalog.githubCliFamilies = ['copilot'];
+    catalog.cliSignInFamilies = ['copilot'];
+    let cancel: () => void;
+    mockInvoke((command, args) => {
+      if (command === 'list_copilot_logins') return Promise.resolve([]);
+      if (command === 'sign_in_cli')
+        return new Promise((resolve) => (cancel = () => resolve(null)));
+      if (command === 'cancel_account_sign_in') {
+        cancel();
+        return Promise.resolve();
+      }
+      return fallback(command, args);
+    }, catalog);
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    for (const name of ['Accounts', 'Add account', 'Copilot'])
+      await fireEvent.click(await screen.findByRole('button', { name }));
+    await fireEvent.click(screen.getByText('Use GitHub Enterprise'));
+    await fireEvent.input(screen.getByLabelText('Enterprise hostname'), {
+      target: { value: 'company.ghe.com' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Enterprise' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', {
+      family: 'copilot',
+      providerId: null,
+      host: 'company.ghe.com',
+    });
+    const listener = mocks.listen.mock.calls.find(([name]) => name === 'account-device-code')!;
+    listener[1]({ payload: 'TEST-CODE' });
+    expect(await screen.findByText('TEST-CODE')).toBeVisible();
+    expect(screen.getByText(/on the GitHub page/)).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
+    await waitFor(() => expect(screen.queryByText('TEST-CODE')).not.toBeInTheDocument());
+  });
 
   it('connects and removes a named Copilot login without a key or a Codex sign-in', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;

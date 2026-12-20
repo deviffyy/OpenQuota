@@ -1,6 +1,7 @@
 pub(crate) mod accounts;
 mod auth;
 mod client;
+pub(crate) mod login;
 mod mapper;
 pub(crate) mod organization;
 
@@ -748,6 +749,50 @@ mod tests {
     }
 
     #[test]
+    fn device_login_requires_the_original_identity_and_a_readable_seat() {
+        use super::accounts::Profile;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::storage::Storage::open(&dir.path().join("test.db")).unwrap();
+        for (expected, status) in [(Some("github:52"), 200), (None, 403), (None, 200)] {
+            let requests = if expected.is_some() { 1 } else { 2 };
+            let (provider, server) = routed_provider(
+                Some("editor-login"),
+                vec![
+                    route("/copilot_internal/user", status, paid_body()),
+                    route("/user", 200, json!({"login": "Work", "id": 42})),
+                ],
+                requests,
+            );
+            let result = Profile::verify_device(
+                &db,
+                provider,
+                zeroize::Zeroizing::new("test-session".into()),
+                expected,
+                None,
+            );
+            server.finish();
+            if expected.is_some() || status == 403 {
+                assert!(result.is_err());
+                continue;
+            }
+            let (card, reading, _) = result.unwrap();
+            assert!(card.is_browser_profile());
+            assert_eq!(reading.account_label.as_deref(), Some("Work"));
+            assert_eq!(card.account_identity(), Some("github:42"));
+            db.save_provider_account_record(
+                "copilot",
+                "github:42",
+                &card.definition().id,
+                r#"{"githubLogin":"Work","cliLogin":true}"#,
+            )
+            .unwrap();
+            let saved = Profile::saved(&db).unwrap();
+            assert_eq!(saved.len(), 1);
+            assert!(saved[0].is_browser_profile());
+        }
+    }
+
+    #[test]
     fn named_login_persists_only_the_binding_and_covers_the_same_editor_account() {
         use super::accounts::Profile;
         use crate::{
@@ -847,6 +892,7 @@ mod tests {
             id: "copilot@1234aaaa".into(),
             identity: "github:22".into(),
             login: "Work".into(),
+            session: None,
             provider,
         };
         let error = profile.refresh().unwrap_err();

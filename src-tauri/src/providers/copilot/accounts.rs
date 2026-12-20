@@ -1,4 +1,6 @@
+use crate::providers::{api_key::ApiKeyStore, cli_login};
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 use super::{
     auth::CopilotToken,
@@ -221,6 +223,7 @@ pub(crate) struct Profile {
     pub identity: String,
     pub login: String,
     pub(super) provider: CopilotProvider,
+    pub(super) session: Option<ApiKeyStore>,
 }
 
 impl Profile {
@@ -259,6 +262,8 @@ impl Profile {
                     .is_some_and(|id| id.parse::<u64>().is_ok_and(|n| n > 0))
             {
                 profiles.push(Arc::new(Self {
+                    session: (payload["cliLogin"] == true)
+                        .then(|| ApiKeyStore::new_with_sources(&id, &[], &[])),
                     id,
                     identity,
                     login: login.to_owned(),
@@ -287,6 +292,49 @@ impl Profile {
         catalog: Option<&RegistrySnapshot>,
     ) -> Result<(Self, ProviderRefresh), String> {
         let (account, token) = provider.named_login(login).map_err(|e| e.to_string())?;
+        let profile = Self::bind(storage, account, provider, false)?;
+        let reading = profile
+            .read(token.as_str(), catalog)
+            .map_err(|e| e.to_string())?;
+        Ok((profile, reading))
+    }
+
+    pub(crate) fn device_login(
+        storage: &Storage,
+        host: &str,
+        token: Zeroizing<String>,
+        expected: Option<&str>,
+        catalog: &RegistrySnapshot,
+    ) -> Result<cli_login::Login, String> {
+        let provider = CopilotProvider::for_host(host).map_err(|e| e.to_string())?;
+        Self::verify_device(storage, provider, token, expected, Some(catalog))
+    }
+
+    pub(super) fn verify_device(
+        storage: &Storage,
+        provider: CopilotProvider,
+        token: Zeroizing<String>,
+        expected: Option<&str>,
+        catalog: Option<&RegistrySnapshot>,
+    ) -> Result<cli_login::Login, String> {
+        let account = provider.identify(&token).map_err(|e| e.to_string())?;
+        if expected.is_some_and(|old| old != account.identity) {
+            return Err("Sign in to the original GitHub account or add another account.".into());
+        }
+        let profile = Self::bind(storage, account, provider, true)?;
+        let reading = profile.read(&token, catalog).map_err(|e| match e.kind() {
+            ProviderErrorKind::Authentication => "GitHub did not grant access to Copilot usage. Check your seat or choose a GitHub CLI account.".to_owned(),
+            _ => e.to_string(),
+        })?;
+        Ok((Arc::new(profile), reading, token))
+    }
+
+    fn bind(
+        storage: &Storage,
+        account: Account,
+        provider: CopilotProvider,
+        device: bool,
+    ) -> Result<Self, String> {
         let records = storage
             .load_provider_account_records("copilot")
             .map_err(|_| "Could not read saved accounts.")?;
@@ -296,28 +344,51 @@ impl Profile {
         {
             Some((_, id, data))
                 if valid_id(id)
-                    && serde_json::from_str::<serde_json::Value>(data)
-                        .is_ok_and(|v| v.get("githubLogin").is_none()) =>
+                    && serde_json::from_str::<serde_json::Value>(data).is_ok_and(|v| {
+                        v.get("githubLogin").is_none() || (device && v["cliLogin"] == true)
+                    }) =>
             {
                 id.clone()
             }
             Some(_) => return Err("This GitHub account is already connected.".into()),
             None => allocate_account_provider_id(&records, "copilot", &account.identity),
         };
-        let profile = Self {
+        Ok(Self {
+            session: device.then(|| ApiKeyStore::new_with_sources(&id, &[], &[])),
             id,
             identity: account.identity,
             login: account.login,
             provider,
-        };
-        let reading = profile.read(&token, catalog).map_err(|e| e.to_string())?;
-        Ok((profile, reading))
+        })
     }
 
     fn read_linked(
         &self,
         catalog: Option<&RegistrySnapshot>,
     ) -> Result<ProviderRefresh, ProviderError> {
+        if let Some(store) = &self.session {
+            let missing = || {
+                ProviderError::new(
+                    ProviderErrorKind::Authentication,
+                    "Sign in to this GitHub account again.",
+                )
+                .without_snapshot()
+            };
+            let token = store.load().ok().flatten().ok_or_else(missing)?;
+            let account = self
+                .provider
+                .identify(token.as_str())
+                .map_err(|e| match e {
+                    CopilotError::InvalidToken => missing(),
+                    _ => ProviderError::from(e),
+                })?;
+            if account.identity != self.identity {
+                return Err(missing());
+            }
+            let mut reading = self.read(token.as_str(), catalog)?;
+            reading.account_label = Some(account.login);
+            return Ok(reading);
+        }
         let (account, token) = self.provider.named_login(&self.login)?;
         if account.identity != self.identity {
             return Err(ProviderError::new(
@@ -326,21 +397,18 @@ impl Profile {
             )
             .without_snapshot());
         }
-        self.read(&token, catalog)
+        self.read(token.as_str(), catalog)
     }
 
     fn read(
         &self,
-        token: &CopilotToken,
+        token: &str,
         catalog: Option<&RegistrySnapshot>,
     ) -> Result<ProviderRefresh, ProviderError> {
         Ok(ProviderRefresh {
-            snapshot: self.provider.read_usage(
-                token.as_str(),
-                &self.id,
-                &self.identity,
-                catalog,
-            )?,
+            snapshot: self
+                .provider
+                .read_usage(token, &self.id, &self.identity, catalog)?,
             source: SnapshotSource::Live,
             cache_identity: Some(self.identity.clone()),
             account_label: Some(self.login.clone()),
@@ -378,6 +446,9 @@ impl UsageProvider for Profile {
     }
     fn is_connected_profile(&self) -> bool {
         true
+    }
+    fn is_browser_profile(&self) -> bool {
+        self.session.is_some()
     }
     fn joins_active_refresh(&self) -> bool {
         true

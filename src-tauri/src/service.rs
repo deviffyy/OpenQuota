@@ -199,6 +199,7 @@ impl ProviderService {
                             && previous.account_identity() == Some(expected)
                     }
                     crate::settings::ProfileSource::Browser(_)
+                    | crate::settings::ProfileSource::GitHub(_)
                     | crate::settings::ProfileSource::CliLogin => {
                         previous.is_browser_profile()
                             && runtime.is_browser_profile()

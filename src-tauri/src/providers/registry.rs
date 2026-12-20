@@ -134,6 +134,7 @@ impl ProviderRegistry {
                     .iter()
                     .filter(|d| {
                         matches!(d.id.as_str(), "antigravity" | "devin" | "grok" | "cursor")
+                            || (d.id == "copilot" && super::copilot::login::client_id().is_some())
                     })
                     .map(|d| d.id.clone())
                     .collect(),

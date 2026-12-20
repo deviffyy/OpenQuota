@@ -250,7 +250,13 @@ impl SettingsService {
                     payload["githubOrganization"] = Value::String(login.to_owned())
                 }
                 ProfileSource::GitHub(login) => {
-                    payload["githubLogin"] = Value::String(login.to_owned())
+                    payload["githubLogin"] = Value::String(login.to_owned());
+                    if next_registry
+                        .runtime(id)
+                        .is_some_and(|p| p.is_browser_profile())
+                    {
+                        payload["cliLogin"] = Value::Bool(true);
+                    }
                 }
                 ProfileSource::SavedKey(_) | ProfileSource::ReplaceKey(_) => {
                     if let ProfileSource::SavedKey(Some(name)) = source {

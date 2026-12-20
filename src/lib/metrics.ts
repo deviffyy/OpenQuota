@@ -96,7 +96,10 @@ export class ProviderCatalogIndex {
   }
 
   usesCliSignIn(id: string) {
-    return this.cliSignInFamilies.includes(this.groupId(id));
+    return (
+      this.cliSignInFamilies.includes(this.groupId(id)) ||
+      (this.isBrowserProfile(id) && this.usesGitHubCli(id))
+    );
   }
 
   usesGoogleSignIn(id: string) {

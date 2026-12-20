@@ -1,6 +1,7 @@
 <script module lang="ts">
   export type AccountMethod =
     | 'cliLogin'
+    | 'githubDevice'
     | 'browser'
     | 'device'
     | 'folder'
@@ -59,7 +60,9 @@
     ...catalog.githubCliFamilies.map((id) => ({
       id,
       name: catalog.displayName(id),
-      hint: 'GitHub CLI or organization billing',
+      hint: catalog.usesCliSignIn(id)
+        ? 'GitHub, CLI or organization billing'
+        : 'GitHub CLI or organization billing',
     })),
     ...catalog.credentialFileFamilies.map((id) => ({
       id,
@@ -187,6 +190,40 @@
           onSave={(token, login) => onConnect('organization', undefined, token, login)}
         />
       {:else}
+        {#if catalog.usesCliSignIn(selected.id)}
+          <button
+            class="action primary"
+            type="button"
+            disabled={pending}
+            onclick={() => onConnect('githubDevice', selected?.id)}>Sign in with GitHub</button
+          >
+          <details>
+            <summary>Use GitHub Enterprise</summary>
+            <form
+              oninput={onEdit}
+              onsubmit={(event) => {
+                event.preventDefault();
+                const host = String(new FormData(event.currentTarget).get('host') ?? '').trim();
+                if (host && !pending) onConnect('githubDevice', selected?.id, host);
+              }}
+            >
+              <input
+                name="host"
+                placeholder="company.ghe.com"
+                aria-label="Enterprise hostname"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                maxlength="71"
+                required
+                disabled={pending}
+              />
+              <button class="action" type="submit" disabled={pending}
+                >Sign in with Enterprise</button
+              >
+            </form>
+          </details>
+        {/if}
         {#if !catalog.hideAccountNames}
           {#await listCopilotLogins() then logins}
             {#if logins.length}
@@ -279,6 +316,15 @@
     gap: 9px;
     font-size: 15px;
     margin: 8px 6px 10px;
+  }
+  details {
+    margin: 0 6px 12px;
+    font-size: 12px;
+    color: var(--secondary);
+  }
+  summary {
+    cursor: pointer;
+    padding: 4px 0;
   }
   form input {
     width: 100%;

@@ -87,6 +87,7 @@
   let connectionError = $state<string | null>(null);
   const signingIn = $derived(
     accountPending === 'cliLogin' ||
+      accountPending === 'githubDevice' ||
       accountPending === 'browser' ||
       accountPending === 'device' ||
       accountPending === 'console',
@@ -315,10 +316,10 @@
         const family = catalog.groupId(id);
         state = await saveKeyProfile(family, key, family === id ? null : id, name);
       } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id, name);
-      else if (action === 'cliLogin') {
+      else if (action === 'cliLogin' || action === 'githubDevice') {
         if (!id) return false;
         const family = catalog.groupId(id);
-        state = await signInCli(family, family === id ? undefined : id);
+        state = await signInCli(family, family === id ? undefined : id, key);
       } else if (action === 'console') state = await signInOpenCode(id);
       else if (action === 'folder') state = await addCodexProfile();
       else if (action === 'localProfile') {
@@ -918,7 +919,12 @@
     listeners.add(onUsageState((state) => (viewState = state)));
     listeners.add(
       onAccountDeviceCode((code) => {
-        if (accountPending === 'device' || accountPending === 'console') deviceCode = code;
+        if (
+          accountPending === 'device' ||
+          accountPending === 'console' ||
+          accountPending === 'githubDevice'
+        )
+          deviceCode = code;
       }),
     );
     listeners.add(
@@ -1046,8 +1052,11 @@
     <div class="content" class:content--chrome={screen !== 'dashboard'}>
       {#if deviceCode && signingIn && (screen.startsWith('add:') || screen.startsWith('provider:'))}
         <div class="notice device-code" role="status">
-          Enter this code on the {accountPending === 'console' ? 'OpenCode' : 'OpenAI'} page. Keep it
-          private.
+          Enter this code on the {accountPending === 'console'
+            ? 'OpenCode'
+            : accountPending === 'githubDevice'
+              ? 'GitHub'
+              : 'OpenAI'} page. Keep it private.
           <strong>{deviceCode}</strong>
         </div>
       {/if}
@@ -1172,7 +1181,11 @@
                 !catalog.isKeyProfile(screen.slice(9))
                   ? () =>
                       void changeAccount(
-                        catalog.usesCliSignIn(screen.slice(9)) ? 'cliLogin' : 'browser',
+                        catalog.usesGitHubCli(screen.slice(9))
+                          ? 'githubDevice'
+                          : catalog.usesCliSignIn(screen.slice(9))
+                            ? 'cliLogin'
+                            : 'browser',
                         screen.slice(9),
                       )
                   : undefined}
