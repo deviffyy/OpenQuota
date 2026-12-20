@@ -764,7 +764,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let profiles = profiles(dir.path());
         let pending = crate::providers::AccountSignIn::default();
-        let mut cancel = pending.begin().unwrap();
+        let (mut cancel, _link) = pending.begin().unwrap();
         let home = profiles.login_home().unwrap();
         assert!(home.path().starts_with(&profiles.root));
         assert!(pending.begin().is_err());

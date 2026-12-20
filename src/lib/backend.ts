@@ -40,8 +40,14 @@ export function signInCodex(providerId?: string) {
   return invoke<BootstrapState | null>('sign_in_codex', { providerId: providerId ?? null });
 }
 
-export function onAccountDeviceCode(handler: PayloadHandler<string>) {
-  return listen<string>('account-device-code', (event) => handler(event.payload), {
+export type LoginPrompt = { id: string; code: string | null; opened: boolean };
+
+export function accountSignInLink(id: string, open: boolean) {
+  return invoke<string | null>('account_sign_in_link', { id, open });
+}
+
+export function onAccountLoginPrompt(handler: PayloadHandler<LoginPrompt>) {
+  return listen<LoginPrompt>('account-login-prompt', (event) => handler(event.payload), {
     target: 'main',
   });
 }

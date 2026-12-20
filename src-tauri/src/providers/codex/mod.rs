@@ -146,6 +146,8 @@ pub enum CodexError {
     CliUnavailable,
     #[error("Codex could not complete this request. Retry or update the Codex CLI.")]
     CliRequestFailed,
+    #[error("Codex could not start the browser callback. Try a device code.")]
+    LoginPortBusy,
     #[error("Codex is busy. Wait a bit before retrying.")]
     Busy,
     #[error(transparent)]
@@ -420,7 +422,8 @@ impl From<CodexError> for ProviderError {
         use crate::models::ProviderErrorKind as Kind;
 
         let kind = match error {
-            CodexError::SignInFailed
+            CodexError::LoginPortBusy
+            | CodexError::SignInFailed
             | CodexError::SignInTimeout
             | CodexError::SessionExpired
             | CodexError::UnverifiedAccount

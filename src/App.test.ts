@@ -39,6 +39,7 @@ vi.mock('@tauri-apps/api/window', () => ({
 }));
 
 type InvokeArgs = {
+  open?: boolean;
   token?: string;
   settings?: SettingsViewState['settings'];
   key?: string;
@@ -1256,8 +1257,8 @@ describe('OpenQuota dashboard', () => {
       providerId: null,
       host: 'company.ghe.com',
     });
-    const listener = mocks.listen.mock.calls.find(([name]) => name === 'account-device-code')!;
-    listener[1]({ payload: 'TEST-CODE' });
+    const listener = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')!;
+    listener[1]({ payload: { id: 'attempt', code: 'TEST-CODE', opened: true } });
     expect(await screen.findByText('TEST-CODE')).toBeVisible();
     expect(screen.getByText(/on the GitHub page/)).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
@@ -1414,13 +1415,13 @@ describe('OpenQuota dashboard', () => {
       key: null,
       providerId: null,
     });
-    const listener = mocks.listen.mock.calls.find(([name]) => name === 'account-device-code')!;
-    listener[1]({ payload: 'TEST-CODE' });
+    const listener = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')!;
+    listener[1]({ payload: { id: 'attempt', code: 'TEST-CODE', opened: true } });
     expect(await screen.findByText('TEST-CODE')).toBeVisible();
     expect(screen.getByText(/on the OpenCode page/)).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
     await waitFor(() => expect(screen.queryByText('TEST-CODE')).not.toBeInTheDocument());
-    listener[1]({ payload: 'LATE-CODE' });
+    listener[1]({ payload: { id: 'attempt', code: 'LATE-CODE', opened: true } });
     await Promise.resolve();
     expect(screen.queryByText('LATE-CODE')).not.toBeInTheDocument();
   });
@@ -1591,7 +1592,7 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(await screen.findByLabelText('Open options'));
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
-    const listener = mocks.listen.mock.calls.find(([event]) => event === 'account-device-code')!;
+    const listener = mocks.listen.mock.calls.find(([event]) => event === 'account-login-prompt')!;
     expect(listener[2]).toEqual({ target: 'main' });
     await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Use device code' }));
@@ -1599,8 +1600,13 @@ describe('OpenQuota dashboard', () => {
       providerId: null,
       deviceCode: true,
     });
-    listener[1]({ payload: 'EXAM-PLE1' });
+    listener[1]({ payload: { id: 'attempt', code: 'EXAM-PLE1', opened: true } });
     expect(await screen.findByText('EXAM-PLE1')).toBeVisible();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Copy code' }));
+    expect(writeText).toHaveBeenCalledWith('EXAM-PLE1');
+    expect(mocks.invoke).not.toHaveBeenCalledWith('account_sign_in_link', expect.anything());
     await fireEvent.click(screen.getByRole('button', { name: 'Hide OpenQuota' }));
     expect(mocks.invoke).toHaveBeenCalledWith('dismiss_main_window');
     const hidden = mocks.listen.mock.calls.find(([name]) => name === 'main-window-hidden')!;
@@ -1609,10 +1615,62 @@ describe('OpenQuota dashboard', () => {
     expect(screen.getByText('EXAM-PLE1')).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
     await waitFor(() => expect(screen.queryByText('EXAM-PLE1')).not.toBeInTheDocument());
-    listener[1]({ payload: 'LATE-CODE' });
+    listener[1]({ payload: { id: 'attempt', code: 'LATE-CODE', opened: true } });
     await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
     expect(screen.queryByText('LATE-CODE')).not.toBeInTheDocument();
+  });
+
+  it('recovers a blocked browser with the active sign-in link only on request', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const url = 'https://auth.openai.com/authorize?state=example';
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    let cancel: () => void;
+    let attempts = 0;
+    mockInvoke((command, args) => {
+      if (command === 'sign_in_codex')
+        return new Promise((resolve) => (cancel = () => resolve(null)));
+      if (command === 'account_sign_in_link') {
+        if (!args?.open) return Promise.resolve(url);
+        if (!attempts++) return Promise.reject('blocked');
+        return Promise.resolve(null);
+      }
+      if (command === 'cancel_account_sign_in') {
+        cancel();
+        return Promise.resolve();
+      }
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    for (const name of ['Accounts', 'Add account', 'Codex', 'Sign in with ChatGPT'])
+      await fireEvent.click(await screen.findByRole('button', { name }));
+    const listener = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')!;
+    listener[1]({ payload: { id: 'browser-1', code: null, opened: false } });
+    expect(await screen.findByText(/Your browser didn’t open/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Copy code' })).not.toBeInTheDocument();
+    expect(writeText).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalledWith('account_sign_in_link', expect.anything());
+    const open = screen.getByRole('button', { name: 'Open browser' });
+    await fireEvent.click(open);
+    expect(await screen.findByText(/Could not open your browser/)).toBeVisible();
+    expect(mocks.invoke).toHaveBeenCalledWith('account_sign_in_link', {
+      id: 'browser-1',
+      open: true,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('account_sign_in_link', {
+      id: 'browser-1',
+      open: false,
+    });
+    expect(writeText).toHaveBeenCalledWith(url);
+    expect(document.body.textContent).not.toContain(url);
+    await fireEvent.click(open);
+    expect(screen.queryByText(/Your browser didn’t open/)).not.toBeInTheDocument();
+    expect(attempts).toBe(2);
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
+    expect(open).not.toBeInTheDocument();
   });
 
   it.each(['Cancel sign-in', 'Back'])('cancels a pending browser login with %s', async (action) => {

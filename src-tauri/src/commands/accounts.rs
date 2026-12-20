@@ -246,7 +246,7 @@ pub async fn sign_in_cli(
         .and_then(|p| p.account_identity())
         .map(str::to_owned);
     let _dialog = popup.native_dialog();
-    let mut cancel = app.state::<crate::providers::AccountSignIn>().begin()?;
+    let (mut cancel, link) = app.state::<crate::providers::AccountSignIn>().begin()?;
     let db = app.state::<Arc<Storage>>().inner().clone();
     let pricing = app
         .state::<Arc<crate::pricing::PricingStore>>()
@@ -257,7 +257,7 @@ pub async fn sign_in_cli(
         let token = tokio::select! {
             biased;
             _ = &mut cancel => return Ok(None),
-            result = github::sign_in(&domain, |url, code| show_login(&app, url, Some(code))) => result?,
+            result = github::sign_in(&domain, |url, code| show_login(&app, &link, url, Some(code))) => result?,
         };
         let catalog = settings.registry().snapshot();
         tauri::async_runtime::spawn_blocking(move || {
@@ -267,7 +267,7 @@ pub async fn sign_in_cli(
         let token = tokio::select! {
             biased;
             _ = &mut cancel => return Ok(None),
-            result = cursor::login::sign_in(|url| show_login(&app, url, None)) => result?,
+            result = cursor::login::sign_in(|url| show_login(&app, &link, url, None)) => result?,
         };
         tauri::async_runtime::spawn_blocking(move || {
             cursor::CursorProvider::new(pricing)
@@ -289,6 +289,7 @@ pub async fn sign_in_cli(
             )
         })
     };
+    drop(link);
     let (profile, reading, session) = tokio::select! {
         biased;
         _ = &mut cancel => return Ok(None),
@@ -435,9 +436,11 @@ pub async fn add_opencode_workspace(
     let credential = if let Some(key) = key {
         WorkspaceLogin::Key(key)
     } else {
-        let mut receiver = app.state::<crate::providers::AccountSignIn>().begin()?;
-        let Some(session) =
-            login::sign_in(&mut receiver, |url, code| show_login(&app, url, Some(code))).await?
+        let (mut receiver, link) = app.state::<crate::providers::AccountSignIn>().begin()?;
+        let Some(session) = login::sign_in(&mut receiver, |url, code| {
+            show_login(&app, &link, url, Some(code))
+        })
+        .await?
         else {
             return Ok(None);
         };
@@ -666,16 +669,52 @@ pub fn cancel_account_sign_in(pending: State<'_, crate::providers::AccountSignIn
     pending.cancel();
 }
 
-fn show_login(app: &AppHandle, url: &str, code: Option<&str>) -> bool {
-    if let Some(code) = code {
-        if app
-            .emit_to(crate::window::MAIN_WINDOW, "account-device-code", code)
-            .is_err()
-        {
-            return false;
-        }
+fn show_login(
+    app: &AppHandle,
+    link: &crate::providers::SignInLink,
+    url: &str,
+    code: Option<&str>,
+) -> bool {
+    if link
+        .url
+        .set(zeroize::Zeroizing::new(url.to_owned()))
+        .is_err()
+    {
+        return false;
     }
-    app.opener().open_url(url, None::<&str>).is_ok()
+    let opened = app.opener().open_url(url, None::<&str>).is_ok();
+    app.emit_to(
+        crate::window::MAIN_WINDOW,
+        "account-login-prompt",
+        serde_json::json!({
+            "id": link.id, "code": code, "opened": opened,
+        }),
+    )
+    .is_ok()
+}
+
+// Only the active provider can supply the URL. The webview passes an attempt ID.
+#[tauri::command]
+pub fn account_sign_in_link(
+    window: tauri::WebviewWindow,
+    pending: State<'_, crate::providers::AccountSignIn>,
+    id: String,
+    open: bool,
+) -> Result<Option<String>, String> {
+    if window.label() != crate::window::MAIN_WINDOW {
+        return Err("Sign-in unavailable.".into());
+    }
+    let link = pending.link(&id).ok_or("This sign-in has ended.")?;
+    let url = link.url.get().ok_or("This sign-in has ended.")?;
+    if open {
+        window
+            .opener()
+            .open_url(url.as_str(), None::<&str>)
+            .map_err(|_| "Could not open your browser. Copy the link instead.")?;
+        Ok(None)
+    } else {
+        Ok(Some(url.to_string()))
+    }
 }
 
 #[tauri::command]
@@ -689,13 +728,13 @@ pub async fn sign_in_codex(
     device_code: Option<bool>,
 ) -> Result<Option<BootstrapState>, String> {
     let _dialog = popup.native_dialog();
-    let mut cancel = app.state::<crate::providers::AccountSignIn>().begin()?;
+    let (mut cancel, link) = app.state::<crate::providers::AccountSignIn>().begin()?;
     let home = profiles.login_home()?;
     let Some(reading) = browser::sign_in(
         home.path(),
         &mut cancel,
         device_code.unwrap_or_default(),
-        |url, code| show_login(&app, url, code),
+        |url, code| show_login(&app, &link, url, code),
     )
     .await
     .map_err(|e| e.to_string())?
@@ -703,6 +742,7 @@ pub async fn sign_in_codex(
         return Ok(None);
     };
 
+    drop(link);
     // Commit only after verifying the new session. A failed reconnect must
     // leave the old session, card, pins and history intact.
     let saved = {

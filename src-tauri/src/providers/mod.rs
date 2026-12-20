@@ -30,30 +30,88 @@ pub(crate) use registry::RegistrySnapshot;
 
 use crate::models::{ApiKeyStatus, ProviderDefinition, ProviderErrorKind, ProviderSnapshot};
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::oneshot;
 
 #[derive(Default)]
-pub(crate) struct AccountSignIn(Mutex<Option<oneshot::Sender<()>>>);
+pub(crate) struct AccountSignIn(Mutex<Option<PendingSignIn>>);
+
+struct PendingSignIn {
+    cancel: oneshot::Sender<()>,
+    link: Weak<SignInLink>,
+}
+
+// The sign-in task is the only owner of this validated link. Finishing the
+// task or cancelling makes it unavailable to further panel actions.
+pub(crate) struct SignInLink {
+    pub id: String,
+    pub url: OnceLock<zeroize::Zeroizing<String>>,
+}
 
 impl AccountSignIn {
-    pub fn begin(&self) -> Result<oneshot::Receiver<()>, String> {
+    pub fn begin(&self) -> Result<(oneshot::Receiver<()>, Arc<SignInLink>), String> {
         let mut pending = self.0.lock().map_err(|_| "Sign-in unavailable.")?;
-        if pending.as_ref().is_some_and(|tx| !tx.is_closed()) {
+        if pending
+            .as_ref()
+            .is_some_and(|attempt| !attempt.cancel.is_closed())
+        {
             return Err("Another sign-in is in progress.".into());
         }
         let (send, receive) = oneshot::channel();
-        *pending = Some(send);
-        Ok(receive)
+        let link = Arc::new(SignInLink {
+            id: uuid::Uuid::new_v4().to_string(),
+            url: OnceLock::new(),
+        });
+        *pending = Some(PendingSignIn {
+            cancel: send,
+            link: Arc::downgrade(&link),
+        });
+        Ok((receive, link))
+    }
+
+    pub fn link(&self, id: &str) -> Option<Arc<SignInLink>> {
+        let pending = self.0.lock().ok()?;
+        let attempt = pending.as_ref().filter(|p| !p.cancel.is_closed())?;
+        attempt
+            .link
+            .upgrade()
+            .filter(|link| link.id == id && link.url.get().is_some())
     }
 
     pub fn cancel(&self) {
         if let Ok(mut pending) = self.0.lock() {
-            if let Some(send) = pending.take() {
-                let _ = send.send(());
+            if let Some(attempt) = pending.take() {
+                let _ = attempt.cancel.send(());
             }
         }
     }
+}
+
+#[test]
+fn sign_in_link_expires_on_cancel_or_completion_and_cannot_be_reused() {
+    let state = AccountSignIn::default();
+    let (_rx, first) = state.begin().unwrap();
+    assert!(state.link(&first.id).is_none());
+    first
+        .url
+        .set(zeroize::Zeroizing::new("https://example.invalid".into()))
+        .unwrap();
+    assert!(state.link(&first.id).is_some());
+    state.cancel();
+    assert!(state.link(&first.id).is_none());
+    let (rx, second) = state.begin().unwrap();
+    second
+        .url
+        .set(zeroize::Zeroizing::new("https://example.invalid".into()))
+        .unwrap();
+    assert!(state.link(&first.id).is_none());
+    assert!(state.link(&second.id).is_some());
+    drop(rx);
+    assert!(state.link(&second.id).is_none());
+    let (_rx, link) = state.begin().unwrap();
+    let id = link.id.clone();
+    drop(link);
+    assert!(state.link(&id).is_none());
 }
 
 pub fn provider_family(provider_id: &str) -> &str {

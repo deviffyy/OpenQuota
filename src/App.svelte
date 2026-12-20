@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import AccountLoginPrompt from './lib/AccountLoginPrompt.svelte';
   import { clearReorderAnnouncement } from './lib/pointerReorder';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import {
@@ -20,7 +21,8 @@
     removeKeyProfile,
     cancelAccountSignIn,
     signInCodex,
-    onAccountDeviceCode,
+    onAccountLoginPrompt,
+    type LoginPrompt,
     signInCodexWithDevice,
     removeCodexProfile,
     getLogPath,
@@ -92,7 +94,8 @@
       accountPending === 'device' ||
       accountPending === 'console',
   );
-  let deviceCode = $state<string | null>(null);
+  let loginPrompt = $state<LoginPrompt | null>(null);
+  let cancellingLogin = false;
   let removeAccountId = $state<string | null>(null);
   type DetailOrigin = 'accounts' | 'customize' | 'dashboard';
   let detailOrigin = $state<DetailOrigin>('customize');
@@ -284,7 +287,8 @@
       : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.';
   }
   function cancelSignIn() {
-    deviceCode = null;
+    cancellingLogin = true;
+    loginPrompt = null;
     void cancelAccountSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
   }
   async function changeAccount(action: AccountAction, id?: string, key = '', name?: string) {
@@ -350,7 +354,8 @@
       else if (screen === origin) connectionError = message;
       return false;
     } finally {
-      deviceCode = null;
+      loginPrompt = null;
+      cancellingLogin = false;
       accountPending = null;
       if (origin.startsWith('add:') && screen === 'add-account') void focusAccountChoice(origin);
       if (action === 'remove') removeAccountId = null;
@@ -918,13 +923,8 @@
     });
     listeners.add(onUsageState((state) => (viewState = state)));
     listeners.add(
-      onAccountDeviceCode((code) => {
-        if (
-          accountPending === 'device' ||
-          accountPending === 'console' ||
-          accountPending === 'githubDevice'
-        )
-          deviceCode = code;
+      onAccountLoginPrompt((prompt) => {
+        if (signingIn && !cancellingLogin) loginPrompt = prompt;
       }),
     );
     listeners.add(
@@ -1050,15 +1050,17 @@
       </header>
     {/if}
     <div class="content" class:content--chrome={screen !== 'dashboard'}>
-      {#if deviceCode && signingIn && (screen.startsWith('add:') || screen.startsWith('provider:'))}
-        <div class="notice device-code" role="status">
-          Enter this code on the {accountPending === 'console'
-            ? 'OpenCode'
-            : accountPending === 'githubDevice'
-              ? 'GitHub'
-              : 'OpenAI'} page. Keep it private.
-          <strong>{deviceCode}</strong>
-        </div>
+      {#if loginPrompt && signingIn && (screen.startsWith('add:') || screen.startsWith('provider:'))}
+        {#key loginPrompt.id}
+          <AccountLoginPrompt
+            prompt={loginPrompt}
+            provider={accountPending === 'console'
+              ? 'OpenCode'
+              : accountPending === 'githubDevice'
+                ? 'GitHub'
+                : 'OpenAI'}
+          />
+        {/key}
       {/if}
       {#if settingsError || connectionError}<div class="notice notice--blocking" role="alert">
           {settingsError ?? connectionError}
@@ -1427,18 +1429,6 @@
 </main>
 
 <style>
-  .device-code {
-    display: block;
-    text-align: center;
-  }
-  .device-code strong {
-    display: block;
-    margin-top: 5px;
-    font: 600 16px monospace;
-    letter-spacing: 0.08em;
-    overflow-wrap: anywhere;
-    user-select: text;
-  }
   :global {
     .popover {
       position: relative;

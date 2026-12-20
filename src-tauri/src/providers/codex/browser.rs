@@ -190,6 +190,9 @@ impl Server {
                 let mut response = self.next().await?;
                 if response["id"] == self.id && response.get("method").is_none() {
                     if let Some(error) = response.get("error") {
+                        if method == "account/login/start" && login_port_busy(error) {
+                            return Err(CodexError::LoginPortBusy);
+                        }
                         return Err(rpc_error(error));
                     }
                     return response
@@ -209,14 +212,11 @@ impl Server {
         device_code: bool,
         open: impl FnOnce(&str, Option<&str>) -> bool,
     ) -> Result<bool, CodexError> {
-        let kind = if device_code {
-            "chatgptDeviceCode"
-        } else {
-            "chatgpt"
+        let (result, device_code) = tokio::select! {
+            biased;
+            _ = &mut *cancel => return Ok(false),
+            result = start_login(self, device_code) => result?,
         };
-        let result = self
-            .call("account/login/start", json!({"type":kind}))
-            .await?;
         let id = result["loginId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -262,6 +262,39 @@ impl Server {
             let _ = self.child.kill().await;
         }
     }
+}
+
+// Codex currently has no distinct RPC code for an occupied callback port.
+// Match only its exact loopback error before any browser URL has been issued.
+fn login_port_busy(error: &Value) -> bool {
+    error["code"] == -32603
+        && error["data"].is_null()
+        && error["message"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("failed to start login server: Port 127.0.0.1:"))
+            .and_then(|s| s.strip_suffix(" is already in use"))
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some_and(|port| port > 0)
+}
+
+async fn start_login(
+    session: &mut impl Session,
+    device: bool,
+) -> Result<(Value, bool), CodexError> {
+    if !device {
+        match session
+            .request("account/login/start", json!({"type":"chatgpt"}))
+            .await
+        {
+            Ok(result) => return Ok((result, false)),
+            Err(CodexError::LoginPortBusy) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let result = session
+        .request("account/login/start", json!({"type":"chatgptDeviceCode"}))
+        .await?;
+    Ok((result, true))
 }
 
 // Only interpret structured errors. CLI messages can contain URLs and account metadata.
@@ -567,6 +600,43 @@ mod tests {
         assert!(session.read);
         session.switched = false;
         assert!(read(&mut session, "work").is_ok());
+    }
+
+    #[test]
+    fn login_only_falls_back_once_for_an_occupied_loopback_port() {
+        let message = "failed to start login server: Port 127.0.0.1:1457 is already in use";
+        assert!(login_port_busy(&json!({"code":-32603,"message":message})));
+        for error in [
+            json!({"code":-32603,"message":message,"data":{"httpStatusCode":403}}),
+            json!({"code":-32603,"message":message.replace("127.0.0.1","example.com")}),
+            json!({"code":-32603,"message":format!("{message} extra")}),
+            json!({"code":-32001,"message":message}),
+        ] {
+            assert!(!login_port_busy(&error));
+        }
+
+        struct Login(Option<CodexError>, Vec<String>);
+        impl Session for Login {
+            async fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexError> {
+                assert_eq!(method, "account/login/start");
+                self.1.push(params["type"].as_str().unwrap().to_owned());
+                self.0.take().map_or(Ok(Value::Null), Err)
+            }
+        }
+        tauri::async_runtime::block_on(async {
+            let mut login = Login(Some(CodexError::LoginPortBusy), vec![]);
+            assert!(start_login(&mut login, false).await.unwrap().1);
+            assert_eq!(login.1, ["chatgpt", "chatgptDeviceCode"]);
+            let mut denied = Login(Some(CodexError::AccessDenied), vec![]);
+            assert!(matches!(
+                start_login(&mut denied, false).await,
+                Err(CodexError::AccessDenied)
+            ));
+            assert_eq!(denied.1, ["chatgpt"]);
+            let mut device = Login(Some(CodexError::LoginPortBusy), vec![]);
+            assert!(start_login(&mut device, true).await.is_err());
+            assert_eq!(device.1, ["chatgptDeviceCode"]);
+        });
     }
 
     #[test]

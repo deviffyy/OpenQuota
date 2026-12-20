@@ -52,9 +52,11 @@ login stays in place. You can hide the panel while you sign in. Choose **Cancel 
 go back to stop a pending request. If a session expires,
 open its card in **Accounts** and choose **Sign in again** with the same account and workspace.
 
-If browser sign-in cannot return to the app, choose **Use device code**. Enter the temporary code
-on the OpenAI page that opens. Keep this code private. The same option is available when you
-reconnect an account. Both options require the Codex CLI and system keyring.
+During sign-in, use **Open browser** to reopen the page or **Copy link** to open it in another
+browser. If the CLI reports that its local callback port is busy, OpenQuota requests a device
+code instead. You can also choose **Use device code** when adding or reconnecting an account.
+Enter the code on the OpenAI page. Keep the code and link private. Both sign-in methods require
+the Codex CLI and system keyring.
 
 If you already use another Codex home, choose **Use existing folder**.
 Select the folder containing its `auth.json`. This connection reads the file on refresh.
