@@ -5,7 +5,7 @@
   import { reorderFlip } from './motion';
   import { combinedLimits, moveCombinedLimit, type AccountReading } from './combinedAccounts';
   import type { ProviderCatalogIndex } from './metrics';
-  import type { AppSettings } from './types';
+  import type { AppSettings, ResetTarget } from './types';
   import Icon from './Icon.svelte';
   import QuotaMetric from './QuotaMetric.svelte';
   import ValueMetric from './ValueMetric.svelte';
@@ -19,6 +19,7 @@
     label: string;
     accounts: AccountReading[];
     accountName: (providerId: string) => string;
+    liveReading: (providerId: string, name: string) => ResetTarget | undefined;
     settings: AppSettings;
     catalog: ProviderCatalogIndex;
     now: number;
@@ -38,6 +39,7 @@
     label,
     accounts,
     accountName,
+    liveReading,
     settings,
     catalog,
     now,
@@ -242,7 +244,17 @@
         {:else}
           {#each row.members as member (member.providerId)}
             {@const name = accountName(member.providerId)}
-            <ValueMetric label={name} metric={member.data} resetDates="inline" {...display}>
+            <ValueMetric
+              label={name}
+              metric={member.data}
+              resetDates="inline"
+              resetTarget={expanded === row.key &&
+              source === 'rateLimitResets' &&
+              member.data.expiriesAt.length
+                ? liveReading(member.providerId, name)
+                : undefined}
+              {...display}
+            >
               {#snippet heading()}<span class="member" title={name}>{name}</span>{/snippet}
             </ValueMetric>
           {/each}

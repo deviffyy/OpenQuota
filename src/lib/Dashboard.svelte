@@ -168,6 +168,19 @@
     }),
   );
   type Account = (typeof dashboardProviders)[number];
+  function liveReading(providerId: string, name: string) {
+    const state = viewState.providers[providerId];
+    if (
+      state?.source !== 'live' ||
+      state.refreshing ||
+      state.stale ||
+      state.error ||
+      state.covered ||
+      state.snapshot?.providerId !== providerId
+    )
+      return;
+    return { providerId, name, refreshedAt: state.snapshot.refreshedAt };
+  }
   function needsAccountAccess({ state }: Account) {
     return (
       state?.error &&
@@ -645,6 +658,7 @@
           {accounts}
           accountName={(providerId) =>
             catalog.accountTitle(providerId, viewState, settings.providerNames, true).name}
+          {liveReading}
           {settings}
           {catalog}
           {now}
@@ -677,10 +691,7 @@
     state?.error && settings.hideAccountNames
       ? catalog.connectionLabel(provider.id, state)
       : state?.error}
-  {@const liveAccount =
-    state?.source === 'live' && !state.refreshing && !state.stale && !state.error
-      ? { providerId: provider.id, refreshedAt: snapshot.refreshedAt, name: title.name }
-      : undefined}
+  {@const liveAccount = liveReading(provider.id, title.name)}
   {@const dragGroup = grouped ? `accounts:${groupId}` : 'dashboard-providers'}
   {@const dragId = grouped ? provider.id : groupId}
   <section

@@ -85,8 +85,10 @@ percentage averages the accounts reporting that limit. A count such as **1/2** m
 account contributed. The reset time is the next known reset, and a reset credit total is
 read-only. Hover over a limit to preview each account’s usage and reset time. Select the
 limit name to keep the comparison open. **Rate Limit Resets** lists available credits and
-known expiry times under each account. Expand **2 accounts** to see individual limits,
-actions and pins.
+known expiry times under each account. Select the available count next to an account to
+choose a credit. Check the account name in the confirmation before choosing **Use reset**.
+The combined total and hover preview cannot spend a credit. Expand **2 accounts** to see
+individual limits, actions and pins.
 
 The tray and menu bar combine matching pinned limits too. A limit contributes when visible on
 the dashboard or pinned on that account. Turning the option off restores the individual

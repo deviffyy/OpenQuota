@@ -285,6 +285,60 @@ describe('OpenQuota dashboard', () => {
   }
 
   it.each([false, true])(
+    'confirms a reset for just the selected live member of a combined limit (privacy %s)',
+    async (hidden) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const { saved, catalog, active } = combinedCodexAccounts();
+      catalog.accountAliases = { [active]: 'Codex Account 1' };
+      saved.settings.hideAccountNames = hidden;
+      const label = 'team@example.invalid';
+      const name = hidden ? 'Account 1' : label;
+      const work = structuredClone(codexState);
+      work.accountLabel = label;
+      work.snapshot!.providerId = active;
+      const usage = { providers: { codex: { ...codexState, stale: true }, [active]: work } };
+      mockInvoke((cmd, args) => {
+        if (cmd === 'get_app_settings') return Promise.resolve(saved);
+        if (cmd === 'get_usage_state' || cmd === 'refresh_usage') return Promise.resolve(usage);
+        if (cmd === 'claim_codex_reset_credit') return Promise.resolve('nothingToReset');
+        return fallback(cmd, args);
+      }, catalog);
+      render(App);
+      const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
+      await fireEvent.click(summary.getByRole('button', { name: 'More Codex limits' }));
+      const title = 'Rate Limit Resets by account';
+      expect(summary.getByText('4 available').closest('button')).toBeNull();
+      await fireEvent.click(summary.getByRole('button', { name: title }));
+      const rows = within(summary.getByRole('group', { name: title }));
+      expect(rows.getAllByRole('button', { name: /2 available/ })).toHaveLength(1);
+      await fireEvent.click(rows.getByRole('button', { name: name + ': 2 available' }));
+      const select = () =>
+        fireEvent.click(rows.getAllByRole('button', { name: /Use reset expiring/ })[0]);
+      await select();
+      const confirm = () => rows.getByRole('group', { name: 'Use this reset?' });
+      expect(within(confirm()).getByText(name)).toBeVisible();
+      if (hidden) expect(document.body.innerHTML).not.toContain(label);
+      const update = mocks.listen.mock.calls.find(([event]) => event === 'usage-state')![1];
+      const next = structuredClone(usage);
+      const current = next.providers[active].snapshot!;
+      current.refreshedAt = '2026-07-10T10:15:00Z';
+      update({ payload: next });
+      await waitFor(() => expect(rows.queryByText('Use this reset?')).not.toBeInTheDocument());
+      expect(mocks.invoke).not.toHaveBeenCalledWith('claim_codex_reset_credit', expect.anything());
+      await select();
+      await fireEvent.click(within(confirm()).getByRole('button', { name: 'Use reset' }));
+      expect(mocks.invoke).toHaveBeenCalledWith('claim_codex_reset_credit', {
+        request: {
+          providerId: active,
+          refreshedAt: current.refreshedAt,
+          expiresAt: current.valueMetrics[0].expiriesAt[0],
+          redeemRequestId: expect.any(String),
+        },
+      });
+    },
+  );
+
+  it.each([false, true])(
     'opens the right sign-in from combined limits and returns to the dashboard (privacy %s)',
     async (hidden) => {
       const fallback = mocks.invoke.getMockImplementation()!;
