@@ -50,7 +50,8 @@ uploaded by OpenQuota.
 ## Use the Claude Code status line for a separate profile
 
 For a separate profile, Claude Code can report limits locally through its status line.
-This requires [Claude Code 2.1.80 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#2180)
+You can link it even if your default configuration has no Claude.ai login.
+Limit reporting requires [Claude Code 2.1.80 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#2180)
 and a supported plan. Earlier versions can link a profile without reporting limits.
 After the first response in a session, [Claude Code can report](https://code.claude.com/docs/en/statusline)
 the five-hour and seven-day percentages and reset times. Either window can be absent.

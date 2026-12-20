@@ -425,18 +425,23 @@ fn observe_default(home: &Path, config: Option<&str>) -> DefaultAccount {
     } else {
         root.join(".claude.json")
     };
-    let state = match fs::read(&identity_path) {
-        Ok(bytes) => parse_identity(&bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return if root.join(".credentials.json").is_file() {
-                DefaultAccount::Unresolved
-            } else {
-                DefaultAccount::Absent
-            };
-        }
+    let account = match fs::read(identity_path) {
+        Ok(bytes) => match parse_state(&bytes) {
+            Some(state) => state.oauth_account,
+            None => return DefaultAccount::Unresolved,
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return DefaultAccount::Unresolved,
     };
-    state
+    // Claude Code writes settings before sign-in and for non-subscription setups.
+    // Credentials without an identifiable account may still belong to this profile.
+    let Some(account) = account else {
+        return match root.join(".credentials.json").try_exists() {
+            Ok(false) => DefaultAccount::Absent,
+            _ => DefaultAccount::Unresolved,
+        };
+    };
+    account_identity(account)
         .map(|(identity, label)| DefaultAccount::Resolved { identity, label })
         .unwrap_or(DefaultAccount::Unresolved)
 }
@@ -499,9 +504,19 @@ fn should_probe_credential_store(file_backed: bool) -> bool {
     cfg!(target_os = "macos") || !file_backed
 }
 
+fn parse_state(bytes: &[u8]) -> Option<ClaudeStateFile> {
+    // Serde also accepts positional arrays for structs. Only an object is a CLI state file.
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    serde_json::from_slice(bytes).ok()
+}
+
 fn parse_identity(bytes: &[u8]) -> Option<(String, Option<String>)> {
-    let state: ClaudeStateFile = serde_json::from_slice(bytes).ok()?;
-    let account = state.oauth_account?;
+    account_identity(parse_state(bytes)?.oauth_account?)
+}
+
+fn account_identity(account: ClaudeOAuthAccount) -> Option<(String, Option<String>)> {
     let account_uuid = account
         .account_uuid
         .and_then(nonempty)?
@@ -675,8 +690,8 @@ mod tests {
 
     use super::{
         allocate_account_id, canonical, discover_in, identity_stamp, keychain_literals,
-        reconcile_accounts, should_probe_credential_store, DiscoveredClaudeAccount,
-        DiscoveredClaudeAccounts,
+        observe_default, reconcile_accounts, should_probe_credential_store, DefaultAccount,
+        DiscoveredClaudeAccount, DiscoveredClaudeAccounts,
     };
     use crate::{providers::claude::auth::ClaudeCredentialScope, storage::Storage};
 
@@ -700,6 +715,7 @@ mod tests {
     fn manual_statusline_bindings_survive_restart_and_removal_stays_local() {
         let dir = tempdir().unwrap();
         let db = Storage::open(&dir.path().join("openquota.db")).unwrap();
+        fs::write(dir.path().join(".claude.json"), b"{}").unwrap();
         let root = dir.path().join("outside discovery");
         write_account(&root, "one", "team", "user@example.invalid");
         super::super::statusline::capture(&root, b"{}".as_slice(), chrono::Utc::now()).unwrap();
@@ -816,6 +832,30 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_only_default_allows_a_separate_statusline_profile() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let root = home.join(".claude-work");
+        write_account(&root, "one", "team", "work@example.invalid");
+        fs::remove_file(root.join(".credentials.json")).unwrap();
+        super::super::statusline::capture(&root, b"{}".as_slice(), chrono::Utc::now()).unwrap();
+
+        let configured = home.join("default");
+        fs::create_dir(&configured).unwrap();
+        for (config, state) in [
+            (None, home.join(".claude.json")),
+            (configured.to_str(), configured.join(".claude.json")),
+        ] {
+            fs::write(state, r#"{"numStartups":1}"#).unwrap();
+            assert_eq!(observe_default(home, config), DefaultAccount::Absent);
+            let found = discover_in(home, config, None, Duration::from_secs(2)).unwrap();
+            assert!(found.default_account.is_none());
+            assert_eq!(found.accounts.len(), 1);
+            assert_eq!(found.accounts[0].identity, identity_stamp("one|team"));
+        }
+    }
+
+    #[test]
     fn unresolved_default_identity_suppresses_extra_cards() {
         let directory = tempdir().unwrap();
         let home = directory.path();
@@ -828,7 +868,21 @@ mod tests {
             "b@example.com",
         );
 
+        let state = home.join(".claude.json");
         assert!(discover_in(home, None, None, Duration::from_secs(5)).is_none());
+        fs::write(&state, b"{}").unwrap();
+        assert_eq!(observe_default(home, None), DefaultAccount::Unresolved);
+        fs::remove_file(home.join(".claude/.credentials.json")).unwrap();
+        for invalid in [
+            "{",
+            "null",
+            "[null]",
+            r#"{"oauthAccount":{}}"#,
+            r#"{"oauthAccount":"bad"}"#,
+        ] {
+            fs::write(&state, invalid).unwrap();
+            assert_eq!(observe_default(home, None), DefaultAccount::Unresolved);
+        }
     }
 
     #[test]
