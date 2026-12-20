@@ -138,6 +138,11 @@ impl ProviderRegistry {
                     })
                     .map(|d| d.id.clone())
                     .collect(),
+                device_code_families: definitions
+                    .iter()
+                    .filter(|d| matches!(d.id.as_str(), "codex" | "grok"))
+                    .map(|d| d.id.clone())
+                    .collect(),
                 google_sign_in_families: definitions
                     .iter()
                     .filter(|d| d.id == "antigravity")
@@ -819,6 +824,13 @@ mod tests {
             copilot::login::client_id().is_some()
         );
         assert!(catalog.github_cli_families.iter().any(|id| id == "copilot"));
+        assert_eq!(catalog.device_code_families.len(), 2);
+        for id in ["codex", "grok"] {
+            assert!(catalog
+                .device_code_families
+                .iter()
+                .any(|family| family == id));
+        }
         for provider_id in [
             "antigravity",
             "copilot",

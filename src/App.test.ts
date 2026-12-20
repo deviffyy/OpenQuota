@@ -1020,7 +1020,16 @@ describe('OpenQuota dashboard', () => {
       expect(
         await screen.findByRole('heading', { name: name + ' · team@example.invalid' }),
       ).toBeVisible();
-      expect(screen.queryByText('Use device code')).not.toBeInTheDocument();
+      if (family === 'grok') {
+        await click('Use device code');
+        expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', {
+          family,
+          providerId: id,
+          deviceCode: true,
+        });
+      } else {
+        expect(screen.queryByText('Use device code')).not.toBeInTheDocument();
+      }
       await click('Sign in again');
       expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', { family, providerId: id });
       await click('Remove account…');
@@ -1578,6 +1587,53 @@ describe('OpenQuota dashboard', () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith('save_provider_api_key', expect.anything());
     expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
     expect(JSON.stringify(mocks.invoke.mock.calls)).not.toContain('never-submit');
+  });
+
+  it('keeps Grok device approval separate from the CLI and clears the code on cancellation', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const catalog = structuredClone(providerCatalog);
+    catalog.providers.push({
+      ...catalog.providers[0],
+      id: 'grok',
+      displayName: 'Grok',
+      metrics: [],
+    });
+    catalog.cliSignInFamilies = ['grok'];
+    catalog.profileFolderFamilies = ['grok'];
+    let cancel!: () => void;
+    mockInvoke((command, args) => {
+      if (command === 'sign_in_cli')
+        return new Promise((resolve) => (cancel = () => resolve(null)));
+      if (command === 'cancel_account_sign_in') {
+        cancel();
+        return Promise.resolve();
+      }
+      return fallback(command, args);
+    }, catalog);
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    for (const name of ['Accounts', 'Add account', 'Grok', 'Use device code']) {
+      await fireEvent.click(await screen.findByRole('button', { name }));
+    }
+    expect(mocks.invoke).toHaveBeenCalledWith('sign_in_cli', {
+      family: 'grok',
+      providerId: null,
+      deviceCode: true,
+    });
+    const prompt = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')![1];
+    prompt({ payload: { id: 'grok-id', code: 'TEST-CODE', opened: false } });
+    expect(await screen.findByText('TEST-CODE')).toBeVisible();
+    expect(screen.getByText(/on the xAI page to authorize Grok CLI/)).toBeVisible();
+    expect(screen.queryByText(/on the OpenAI page/)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Open browser' }));
+    expect(mocks.invoke).toHaveBeenCalledWith('account_sign_in_link', {
+      id: 'grok-id',
+      open: true,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
+    await waitFor(() => expect(screen.queryByText('TEST-CODE')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Sign in with Grok' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Choose Grok folder…' })).toBeVisible();
   });
 
   it('limits an OpenCode device prompt to the current sign-in and clears it on cancel', async () => {

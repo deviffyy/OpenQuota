@@ -1,18 +1,14 @@
 //! A Console session belongs to the member and workspace chosen in the browser.
-use std::time::Duration;
+use crate::providers::device_code::Challenge;
 
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
-use tokio::{
-    sync::oneshot,
-    time::{sleep, timeout},
-};
+use tokio::sync::oneshot;
 use zeroize::{Zeroize, Zeroizing};
 
 pub(super) const SERVER: &str = "https://opencode.ai/console";
 const FAILED: &str = "OpenCode sign-in failed. Try again or use a Go API key.";
 const INVALID: &str = "OpenCode did not return a verified workspace. Sign in again.";
-const EXPIRED: &str = "OpenCode sign-in expired. Request a new code.";
 const LIMITED: &str = "Too many OpenCode sign-in attempts. Try again later.";
 
 // A refresh must use the same client that requested the device code.
@@ -86,66 +82,24 @@ impl Grant {
     }
 }
 
-#[derive(Deserialize)]
-struct Challenge {
-    device_code: String,
-    user_code: String,
-    verification_uri_complete: String,
-    expires_in: u64,
-    interval: Option<u64>,
-}
-
-impl Challenge {
-    fn confirmation_url(&self) -> Result<String, &'static str> {
-        if self.device_code.trim().is_empty()
-            || self.expires_in == 0
-            || !(4..=32).contains(&self.user_code.len())
-            || !self
-                .user_code
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return Err(FAILED);
-        }
-        // Only open the exact Console prompt for the code shown in the app.
-        let path = self
-            .verification_uri_complete
-            .strip_prefix("https://opencode.ai")
-            .unwrap_or(&self.verification_uri_complete);
-        let query = path.strip_prefix("/console/device?").ok_or(FAILED)?;
-        let code = format!("user_code={}", self.user_code);
-        let client = format!("client_id={}", DeviceClient::OpenQuota.id());
-        if query != code
-            && query != format!("{code}&{client}")
-            && query != format!("{client}&{code}")
-        {
-            return Err(FAILED);
-        }
-        Ok(format!("https://opencode.ai{path}"))
+fn confirmation_url(challenge: &Challenge) -> Result<String, &'static str> {
+    if !challenge.valid() {
+        return Err(FAILED);
     }
-}
-
-#[derive(Deserialize)]
-struct PollError {
-    error: String,
-    interval: Option<u64>,
-}
-
-impl PollError {
-    fn retry(self, interval: &mut u64) -> Result<(), &'static str> {
-        match self.error.as_str() {
-            "authorization_pending" => Ok(()),
-            "slow_down" => {
-                *interval = interval
-                    .saturating_add(5)
-                    .max(self.interval.unwrap_or_default());
-                Ok(())
-            }
-            "access_denied" => Err("OpenCode sign-in was declined."),
-            "expired_token" => Err(EXPIRED),
-            _ => Err(FAILED),
-        }
+    let supplied = challenge
+        .verification_uri_complete
+        .as_deref()
+        .ok_or(FAILED)?;
+    let path = supplied
+        .strip_prefix("https://opencode.ai")
+        .unwrap_or(supplied);
+    let query = path.strip_prefix("/console/device?").ok_or(FAILED)?;
+    let code = format!("user_code={}", challenge.user_code);
+    let client = format!("client_id={}", DeviceClient::OpenQuota.id());
+    if query != code && query != format!("{code}&{client}") && query != format!("{client}&{code}") {
+        return Err(FAILED);
     }
+    Ok(format!("https://opencode.ai{path}"))
 }
 
 async fn authorize(
@@ -167,42 +121,13 @@ async fn authorize(
         return Err(FAILED);
     }
     let challenge = response.json::<Challenge>().await.map_err(|_| FAILED)?;
-    let url = challenge.confirmation_url()?;
+    let url = confirmation_url(&challenge)?;
     if !open(&url, &challenge.user_code) {
         return Err("Could not open the OpenCode sign-in page.");
     }
-    let lifetime = challenge.expires_in.min(900);
-    let mut interval = challenge.interval.unwrap_or(5).max(1);
-    timeout(Duration::from_secs(lifetime), async {
-        loop {
-            if interval >= lifetime {
-                return Err(EXPIRED);
-            }
-            sleep(Duration::from_secs(interval)).await;
-            let response = client
-                .post(format!("{server}/auth/device/token"))
-                .form(&[
-                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-                    ("device_code", challenge.device_code.as_str()),
-                    ("client_id", id),
-                ])
-                .send()
-                .await
-                .map_err(|_| FAILED)?;
-            match response.status() {
-                StatusCode::OK => return response.json::<Grant>().await.map_err(|_| INVALID),
-                StatusCode::BAD_REQUEST => response
-                    .json::<PollError>()
-                    .await
-                    .map_err(|_| FAILED)?
-                    .retry(&mut interval)?,
-                StatusCode::TOO_MANY_REQUESTS => return Err(LIMITED),
-                _ => return Err(FAILED),
-            }
-        }
-    })
-    .await
-    .map_err(|_| EXPIRED)?
+    challenge
+        .poll(client, &format!("{server}/auth/device/token"), id)
+        .await
 }
 
 #[derive(Deserialize)]
@@ -297,7 +222,10 @@ pub(crate) async fn sign_in(
 mod tests {
     use super::super::{client::OpenCodeClient, tests::mock_console, RateLimits};
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
     use tauri::async_runtime::block_on;
 
     const CODE: &str = r#"{"device_code":"fixture","user_code":"TEST-CODE","verification_uri_complete":"/console/device?user_code=TEST-CODE&client_id=openquota","expires_in":60,"interval":1}"#;
@@ -360,10 +288,10 @@ mod tests {
         assert!(result.unwrap().is_none());
 
         let mut challenge: Challenge = serde_json::from_str(CODE).unwrap();
-        challenge.verification_uri_complete = challenge.confirmation_url().unwrap();
-        assert!(challenge.confirmation_url().is_ok());
-        challenge.verification_uri_complete = "/console/device?user_code=TEST-CODE".into();
-        assert!(challenge.confirmation_url().is_ok());
+        challenge.verification_uri_complete = Some(confirmation_url(&challenge).unwrap());
+        assert!(confirmation_url(&challenge).is_ok());
+        challenge.verification_uri_complete = Some("/console/device?user_code=TEST-CODE".into());
+        assert!(confirmation_url(&challenge).is_ok());
         for bad in [
             "https://opencode.ai.example.org/console/device?user_code=TEST-CODE&client_id=openquota",
             "/console/device?user_code=OTHER",
@@ -371,22 +299,13 @@ mod tests {
             "/console/device?user_code=TEST-CODE&user_code=OTHER",
             "/console/device?user_code=TEST-CODE&next=elsewhere",
         ] {
-            challenge.verification_uri_complete = bad.into();
-            assert!(challenge.confirmation_url().is_err());
+            challenge.verification_uri_complete = Some(bad.into());
+            assert!(confirmation_url(&challenge).is_err());
         }
     }
 
     #[test]
-    fn polling_honors_delays_and_stops_on_denial_expiry_or_rate_limits() {
-        let mut interval = 5;
-        let retry = |error: &str| PollError {
-            error: error.into(),
-            interval: None,
-        };
-        retry("slow_down").retry(&mut interval).unwrap();
-        assert_eq!(interval, 10);
-        assert!(retry("access_denied").retry(&mut interval).is_err());
-        assert_eq!(retry("expired_token").retry(&mut interval), Err(EXPIRED));
+    fn rate_limited_device_requests_do_not_open_a_browser() {
         let server = mock_console(|_, _| (429, "{}"));
         let (_send, mut cancel) = oneshot::channel();
         let error = block_on(login(&server, &mut cancel, |_, _| {

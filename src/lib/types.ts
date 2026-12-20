@@ -212,6 +212,7 @@ export interface ProviderCatalog {
   credentialFileFamilies?: string[];
   profileFolderFamilies?: string[];
   cliSignInFamilies?: string[];
+  deviceCodeFamilies?: string[];
   googleSignInFamilies?: string[];
   accountAliases?: Record<string, string>;
   apiKeyProviderIds?: string[];

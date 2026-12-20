@@ -117,7 +117,7 @@ fn local_grok_profile_survives_restart_and_does_not_share_history_with_the_autom
         service::ProviderService,
         settings::{ProfileSource, SettingsService},
     };
-    let server = TestServer::new(10, |request| {
+    let server = TestServer::new(9, |request| {
         if request.starts_with("GET /credits ") {
             (200, CREDITS.into())
         } else {
@@ -267,6 +267,22 @@ fn local_grok_profile_survives_restart_and_does_not_share_history_with_the_autom
     );
     service.change_profile(id, identity, None).unwrap();
     assert!(super::profiles::saved(&db, &pricing).unwrap().is_empty());
+    // Only the second read of the same linked profile reuses its plan.
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.starts_with("GET /credits "))
+            .count(),
+        5
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.starts_with("GET /settings "))
+            .count(),
+        4
+    );
     assert_eq!(fs::read_to_string(file).unwrap(), login_for("work", 6));
     assert_eq!(
         fs::read_to_string(moved.join("auth.json")).unwrap(),
@@ -627,6 +643,88 @@ fn settings_is_optional_but_billing_failure_or_schema_drift_is_not() {
         assert_eq!(error.kind(), expected_kind);
         server.finish();
     }
+}
+
+#[test]
+fn device_sign_in_verifies_the_selected_account_without_touching_the_cli() {
+    let claims: serde_json::Value = serde_json::from_str(&login_for("work", 2)).unwrap();
+    let access = claims["https://auth.x.ai::client-id"]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut pending = true;
+    let server = TestServer::new(5, move |request| {
+        if request.starts_with("POST /oauth2/device/code ") {
+            assert!(request.contains("scope=openid+email+offline_access+grok-cli%3Aaccess"));
+            assert!(request.contains(super::auth::DEFAULT_CLIENT_ID));
+            return (200, r#"{"device_code":"temporary","user_code":"TEST-CODE","verification_uri":"https://accounts.x.ai/oauth2/device","verification_uri_complete":"https://accounts.x.ai/oauth2/device?user_code=TEST-CODE","interval":1,"expires_in":60}"#.into());
+        }
+        if request.starts_with("POST /oauth2/token ") {
+            assert!(request.contains("device_code=temporary"));
+            assert!(request.contains(super::auth::DEFAULT_CLIENT_ID));
+            if std::mem::take(&mut pending) {
+                return (400, r#"{"error":"authorization_pending"}"#.into());
+            }
+            return (200, serde_json::json!({"access_token":access, "refresh_token":"rotate","id_token":"private","expires_in":3600}).to_string());
+        }
+        assert!(header(request, "authorization").unwrap().contains(&access));
+        if request.starts_with("GET /credits ") {
+            return (200, CREDITS.into());
+        }
+        (200, "{}".into())
+    });
+    let session =
+        tauri::async_runtime::block_on(super::device::authorize(&server.base, |url, code| {
+            code == "TEST-CODE" && url == "https://accounts.x.ai/oauth2/device?user_code=TEST-CODE"
+        }))
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let personal = login_for("personal", 1);
+    let (mut provider, _) =
+        build_provider(&root, server.client(), &personal, root.path().join("log"));
+    provider.auth = GrokAuthStore::Pending(session);
+    let (linked, reading, saved) = provider.browser_login(None).unwrap();
+    assert_eq!(linked.account_identity(), reading.cache_identity.as_deref());
+    assert_eq!(reading.snapshot.quotas[0].used_percent, 99.0);
+    assert_eq!(
+        reading.account_label.as_deref(),
+        Some("team@example.invalid")
+    );
+    assert!(reading.snapshot.usage.today.is_none());
+    assert!(saved.contains("rotate") && !saved.contains("private"));
+    assert!(!saved.contains("temporary") && !saved.contains("TEST-CODE"));
+    assert_eq!(
+        fs::read_to_string(root.path().join("auth.json")).unwrap(),
+        personal
+    );
+    server.finish();
+}
+
+#[test]
+fn a_device_grant_cannot_replace_a_different_user_or_skip_quota_verification() {
+    let server = TestServer::new(1, |_| (401, "{}".into()));
+    let root = tempfile::tempdir().unwrap();
+    let (mut provider, _) = build_provider(
+        &root,
+        server.client(),
+        valid_auth(),
+        root.path().join("log"),
+    );
+    provider.auth = GrokAuthStore::Pending(login_for("different", 2).into());
+    let error = provider.browser_login(Some("previous")).err().unwrap();
+    assert!(error.contains("same Grok account"));
+    let (mut other, _) = build_provider(
+        &root,
+        server.client(),
+        valid_auth(),
+        root.path().join("log"),
+    );
+    other.auth = GrokAuthStore::Pending(login_for("work", 1).into());
+    let error = other.browser_login(None).err().unwrap();
+    assert!(error.contains("Grok rejected this sign-in"));
+    assert!(!error.contains("folder"));
+    assert_eq!(server.requests().len(), 1);
+    server.finish();
 }
 
 #[test]

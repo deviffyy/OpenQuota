@@ -8,6 +8,7 @@ pub mod credential_store;
 pub mod cursor;
 mod daily_usage;
 mod detection;
+mod device_code;
 pub mod devin;
 mod folder_profile;
 pub mod grok;
@@ -30,8 +31,30 @@ pub(crate) use registry::RegistrySnapshot;
 
 use crate::models::{ApiKeyStatus, ProviderDefinition, ProviderErrorKind, ProviderSnapshot};
 
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::{
+    sync::{Arc, Mutex, OnceLock, Weak},
+    time::{Duration, Instant},
+};
 use tokio::sync::oneshot;
+
+// Owned by one linked account. A missing plan should not make each quota
+// refresh wait for another settings request.
+#[derive(Default)]
+struct AccountPlan(Mutex<Option<(Instant, Option<String>)>>);
+
+impl AccountPlan {
+    fn read(&self, now: Instant, fetch: impl FnOnce() -> Option<String>) -> Option<String> {
+        let mut last = self.0.lock().ok()?;
+        if let Some((at, value)) = &*last {
+            if now.duration_since(*at) < Duration::from_secs(3600) {
+                return value.clone();
+            }
+        }
+        let plan = fetch();
+        *last = Some((now, plan.clone()));
+        plan
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct AccountSignIn(Mutex<Option<PendingSignIn>>);

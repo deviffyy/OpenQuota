@@ -17,6 +17,7 @@ export class ProviderCatalogIndex {
   readonly credentialFileFamilies: readonly string[];
   readonly profileFolderFamilies: readonly string[];
   readonly cliSignInFamilies: readonly string[];
+  readonly deviceCodeFamilies: readonly string[];
   readonly googleSignInFamilies: readonly string[];
   readonly #providersById: Map<string, ProviderDefinition>;
   readonly #profileIds: Set<string>;
@@ -40,6 +41,7 @@ export class ProviderCatalogIndex {
     this.credentialFileFamilies = catalog.credentialFileFamilies ?? [];
     this.profileFolderFamilies = catalog.profileFolderFamilies ?? [];
     this.googleSignInFamilies = catalog.googleSignInFamilies ?? [];
+    this.deviceCodeFamilies = catalog.deviceCodeFamilies ?? [];
     this.cliSignInFamilies = catalog.cliSignInFamilies ?? this.googleSignInFamilies;
     this.providers = hideAccountNames
       ? catalog.providers.map((provider) => {
@@ -93,6 +95,10 @@ export class ProviderCatalogIndex {
 
   usesCredentialFile(id: string) {
     return this.credentialFileFamilies.includes(this.groupId(id));
+  }
+
+  supportsDeviceCode(id: string) {
+    return this.deviceCodeFamilies.includes(this.groupId(id));
   }
 
   usesCliSignIn(id: string) {

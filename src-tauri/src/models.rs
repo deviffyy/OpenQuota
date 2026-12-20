@@ -612,6 +612,8 @@ pub struct ProviderCatalog {
     pub profile_folder_families: Vec<String>,
     #[serde(default)]
     pub cli_sign_in_families: Vec<String>,
+    #[serde(default)]
+    pub device_code_families: Vec<String>,
     pub google_sign_in_families: Vec<String>,
     #[serde(default)]
     pub account_aliases: BTreeMap<String, String>,

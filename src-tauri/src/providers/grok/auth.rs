@@ -30,7 +30,7 @@ pub(crate) fn change(
     ApiKeyStore::new_with_sources(id, &[], &[]).change_with(value, commit)
 }
 
-const DEFAULT_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
+pub(super) const DEFAULT_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 const REFRESH_BUFFER_MINUTES: i64 = 5;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -60,6 +60,8 @@ pub struct GrokAuthState {
 pub enum GrokAuthStore {
     File(PathBuf),
     Keyring(ApiKeyStore),
+    // A device grant stays read-only until the account and quota have been verified.
+    Pending(Zeroizing<String>),
 }
 
 impl GrokAuthStore {
@@ -73,6 +75,7 @@ impl GrokAuthStore {
 
     fn document(&self) -> Result<String, GrokError> {
         match self {
+            Self::Pending(text) => Ok(text.as_str().to_owned()),
             Self::File(path) if !path.is_file() => Err(GrokError::NotLoggedIn),
             Self::File(path) => fs::read_to_string(path).map_err(|_| GrokError::InvalidAuth),
             Self::Keyring(store) => store
@@ -194,6 +197,7 @@ impl GrokAuthStore {
 
     pub fn save(&self, state: &mut GrokAuthState) -> Result<(), GrokError> {
         let path = match self {
+            Self::Pending(_) => return Err(GrokError::AuthWrite),
             Self::File(path) => path,
             Self::Keyring(store) => {
                 let _guard = WRITE.lock().map_err(|_| GrokError::AuthWrite)?;

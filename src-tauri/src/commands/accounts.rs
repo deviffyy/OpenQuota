@@ -13,7 +13,7 @@ use crate::{
         },
         cursor,
         devin::accounts::Profile as DevinProfile,
-        is_account_provider_id,
+        grok, is_account_provider_id,
         key_profiles::KeyProfile,
         opencode::{login, workspaces::Workspace},
         provider_family, ProviderRefresh,
@@ -224,9 +224,9 @@ pub async fn link_devin_profile(
 #[tauri::command]
 pub async fn sign_in_cli(
     family: String,
+    device_code: Option<bool>,
     host: Option<String>,
     app: AppHandle,
-    popup: State<'_, crate::popup::PopupDismissGuard>,
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
     provider_id: Option<String>,
@@ -245,6 +245,7 @@ pub async fn sign_in_cli(
         .as_ref()
         .and_then(|p| p.account_identity())
         .map(str::to_owned);
+    let popup = app.state::<crate::popup::PopupDismissGuard>();
     let _dialog = popup.native_dialog();
     let (mut cancel, link) = app.state::<crate::providers::AccountSignIn>().begin()?;
     let db = app.state::<Arc<Storage>>().inner().clone();
@@ -252,7 +253,19 @@ pub async fn sign_in_cli(
         .state::<Arc<crate::pricing::PricingStore>>()
         .inner()
         .clone();
-    let check = if family == "copilot" {
+    let check = if device_code.unwrap_or(false) {
+        if family != "grok" {
+            return Err("Unknown device sign-in provider.".into());
+        }
+        let session = tokio::select! {
+            biased;
+            _ = &mut cancel => return Ok(None),
+            result = grok::device::sign_in(|url, code| show_login(&app, &link, url, Some(code))) => result?,
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            grok::profiles::device_login(db, pricing, session, expected.as_deref())
+        })
+    } else if family == "copilot" {
         let domain = github::domain(host.as_deref(), expected.as_deref())?;
         let token = tokio::select! {
             biased;
@@ -333,7 +346,7 @@ pub async fn sign_in_cli(
         service.refresh(&family, true).await;
     }
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
-    Ok(Some(get_bootstrap_state(app, service, settings)))
+    Ok(Some(get_bootstrap_state(app.clone(), service, settings)))
 }
 
 #[tauri::command]
@@ -849,7 +862,7 @@ pub async fn link_local_profile(
     family: String,
     provider_id: Option<String>,
 ) -> Result<Option<BootstrapState>, String> {
-    use crate::providers::{claude, grok};
+    use crate::providers::claude;
     let (family, title) = match family.as_str() {
         "claude" => ("claude", "Select a Claude Code configuration folder"),
         "cursor" => ("cursor", "Select a Cursor user data folder"),

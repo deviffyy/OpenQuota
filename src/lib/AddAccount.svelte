@@ -2,6 +2,7 @@
   export type AccountMethod =
     | 'cliLogin'
     | 'githubDevice'
+    | 'grokDevice'
     | 'browser'
     | 'device'
     | 'folder'
@@ -117,9 +118,15 @@
         onclick={() => onConnect('browser')}>Sign in with ChatGPT</button
       >
       <div class="customize-list">
-        <button class="choice" type="button" disabled={pending} onclick={() => onConnect('device')}
-          >Use device code <Icon name="chevron-right" size={13} /></button
-        >
+        {#if catalog.supportsDeviceCode(selected.id)}
+          <button
+            class="choice"
+            type="button"
+            disabled={pending}
+            onclick={() => onConnect('device')}
+            >Use device code <Icon name="chevron-right" size={13} /></button
+          >
+        {/if}
         <button class="choice" type="button" disabled={pending} onclick={() => onConnect('folder')}
           >Use existing folder <Icon name="chevron-right" size={13} /></button
         >
@@ -140,8 +147,9 @@
     {:else if catalog.usesProfileFolder(selected.id)}
       {#if selected.id === 'grok'}
         <p>
-          Sign in with Grok CLI to check quotas. To include local usage history, choose the
-          account’s <code>GROK_HOME</code> folder.
+          Sign in with the installed CLI or use a device code without installing it. Both use Grok
+          CLI authorization. For local history, choose the account’s <code>GROK_HOME</code>
+          folder.
         </p>
       {:else}
         <p>
@@ -156,6 +164,14 @@
           disabled={pending}
           onclick={() => onConnect('cliLogin', selected?.id)}>Sign in with {selected.name}</button
         >
+        {#if catalog.supportsDeviceCode(selected.id)}
+          <button
+            type="button"
+            class="choice"
+            disabled={pending}
+            onclick={() => onConnect('grokDevice', selected?.id)}>Use device code</button
+          >
+        {/if}
       {/if}
       <button
         class={catalog.usesCliSignIn(selected.id) ? 'choice' : 'action primary'}

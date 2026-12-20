@@ -1,6 +1,6 @@
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use chrono::Utc;
@@ -29,7 +29,7 @@ pub(crate) struct Workspace {
     store: ApiKeyStore,
     console: bool,
     limits: RateLimits,
-    plan: Mutex<Option<(Instant, Option<String>)>>,
+    plan: crate::providers::AccountPlan,
 }
 
 fn connected(payload: &str) -> bool {
@@ -67,7 +67,7 @@ impl Workspace {
             store,
             console: false,
             limits: RateLimits::default(),
-            plan: Mutex::default(),
+            plan: Default::default(),
         }
     }
 
@@ -249,7 +249,7 @@ impl Workspace {
             &self.limits,
         )?;
         let mut snapshot = super::snapshot(
-            self.console_plan(client, session, Instant::now()),
+            self.plan.read(Instant::now(), || client.plan(session)),
             quotas,
             Default::default(),
             vec![],
@@ -257,25 +257,6 @@ impl Workspace {
         );
         snapshot.provider_id.clone_from(&self.id);
         Ok(self.reading(snapshot, session.label.clone()))
-    }
-
-    // The plan is optional and changes far less often than the quota. Remember
-    // unsuccessful lookups too, without slowing down other workspaces.
-    fn console_plan(
-        &self,
-        client: &OpenCodeClient,
-        session: &Session,
-        now: Instant,
-    ) -> Option<String> {
-        let mut last = self.plan.lock().ok()?;
-        if let Some((at, value)) = &*last {
-            if now.duration_since(*at) < Duration::from_secs(3600) {
-                return value.clone();
-            }
-        }
-        let plan = client.plan(session);
-        *last = Some((now, plan.clone()));
-        plan
     }
 
     fn reading(&self, snapshot: ProviderSnapshot, label: Option<String>) -> ProviderRefresh {
@@ -457,6 +438,7 @@ impl UsageProvider for Workspace {
 mod tests {
     use super::super::tests::mock_console;
     use super::*;
+    use std::time::Duration;
 
     fn start_service(
         db: &Arc<Storage>,
@@ -751,7 +733,7 @@ mod tests {
         assert_eq!(counts[2].load(SeqCst), 1);
         let later = Instant::now() + Duration::from_secs(3600);
         assert_eq!(
-            b.console_plan(&client, &second, later).as_deref(),
+            b.plan.read(later, || client.plan(&second)).as_deref(),
             Some("Go")
         );
         assert_eq!(counts[2].load(SeqCst), 2);

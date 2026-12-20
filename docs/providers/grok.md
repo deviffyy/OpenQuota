@@ -25,16 +25,27 @@ Spend history is estimated locally from Grok's usage log and is not uploaded by 
 
 ## Track another account
 
-Choose **Options → Accounts → + → Grok → Sign in with Grok** for quota tracking.
-OpenQuota runs `grok login --oauth` with a private temporary
-[`GROK_HOME`](https://docs.grok.com/build/settings/reference). This requires Grok CLI with
-browser sign-in support. Your normal terminal login stays in place. OpenQuota verifies the
-account and saves its session in the system keyring. **Sign in again** requires the same account.
-**Remove account…** deletes the saved session from this device.
+Open **Options → Accounts → Add account → Grok** and choose a sign-in method.
+
+- **Sign in with Grok** runs `grok login --oauth` in a private temporary
+  [`GROK_HOME`](https://docs.grok.com/build/settings/reference). This requires the Grok CLI.
+- **Use device code** works without installing the CLI. OpenQuota uses the public Grok CLI
+  client ID for [device authorization](https://docs.grok.com/build/cli/reference), so the
+  xAI approval page may identify the client as Grok CLI. OpenQuota receives the session.
+  Confirm only a code you requested and check that it matches the code in the app.
+  You can copy the code or reopen the page while sign-in is pending.
+
+Both methods leave your terminal login in place. OpenQuota checks the account and quota
+before saving the session in the system keyring. **Sign in again** and **Use device code**
+on a saved card require the same account. **Remove account…** deletes the saved session
+from this device.
+
+OpenQuota checks the plan name at most once per hour for each linked account. Quota updates
+continue on the usual schedule, even when the plan is unavailable.
 
 ### Include local usage history
 
-Browser sign-in does not connect a log folder. To include the other account's usage history,
+Browser and device sign-ins do not connect a log folder. To include the other account's usage history,
 link its existing CLI folder instead.
 
 1. In a separate terminal, set [`GROK_HOME`](https://docs.grok.com/build/settings/reference)

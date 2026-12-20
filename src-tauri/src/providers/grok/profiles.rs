@@ -1,4 +1,5 @@
 use std::{path::Path, sync::Arc};
+use zeroize::Zeroizing;
 
 pub(crate) use super::auth::change;
 use super::{auth, GrokAuthStore, GrokClient, GrokError, GrokProvider};
@@ -29,6 +30,7 @@ pub(crate) fn saved(
             saved.push(Arc::new(GrokProvider {
                 auth: GrokAuthStore::Keyring(ApiKeyStore::new_with_sources(&id, &[], &[])),
                 profile: Some(FolderProfile { id, identity }),
+                plan: Default::default(),
                 cache_scope: None,
                 log_usage: None,
                 storage: storage.clone(),
@@ -66,6 +68,26 @@ pub(crate) fn login(
     provider.browser_login(expected)
 }
 
+pub(crate) fn device_login(
+    storage: Arc<Storage>,
+    pricing: Arc<PricingStore>,
+    grant: Zeroizing<String>,
+    expected: Option<&str>,
+) -> Result<cli_login::Login, String> {
+    GrokProvider {
+        auth: GrokAuthStore::Pending(grant),
+        profile: None,
+        plan: Default::default(),
+        cache_scope: None,
+        log_usage: None,
+        storage,
+        pricing,
+        client: GrokClient::new().map_err(|e| e.to_string())?,
+        now: Arc::new(chrono::Utc::now),
+    }
+    .browser_login(expected)
+}
+
 pub(crate) fn prepare(
     storage: Arc<Storage>,
     pricing: Arc<PricingStore>,
@@ -98,14 +120,19 @@ impl GrokProvider {
         if expected.is_some_and(|expected| Some(expected) != self.account_identity()) {
             return Err("Sign in to the same Grok account to reconnect.".into());
         }
-        // The sign-in home holds no usage history. Verify the one login
-        // using a read-only request before replacing any saved session.
+        // Browser sessions have no usage logs. Verify the login with a
+        // read-only request before replacing any saved session.
         self.log_usage = None;
         let candidates = self.auth.load_candidates().map_err(|e| e.to_string())?;
         let [state] = candidates.as_slice() else {
             return Err(GrokError::AmbiguousProfile.to_string());
         };
-        let reading = self.read(true).map_err(|e| e.to_string())?;
+        let reading = self.read(true).map_err(|error| match error {
+            GrokError::RenewProfile => {
+                "Grok rejected this sign-in. Please sign in again.".to_owned()
+            }
+            other => other.to_string(),
+        })?;
         self.auth
             .current_document(state)
             .map_err(|e| e.to_string())?;

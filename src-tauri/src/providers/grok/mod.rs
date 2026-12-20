@@ -1,5 +1,6 @@
 mod auth;
 mod client;
+pub(crate) mod device;
 mod local_usage;
 mod mapper;
 pub(crate) mod profiles;
@@ -131,6 +132,7 @@ pub struct GrokProvider {
     auth: GrokAuthStore,
     cache_scope: Option<String>,
     profile: Option<FolderProfile>,
+    plan: super::AccountPlan,
     client: GrokClient,
     log_usage: Option<GrokLogUsageScanner>,
     now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
@@ -176,6 +178,7 @@ impl GrokProvider {
             pricing,
             auth: GrokAuthStore::for_path(root.join("auth.json")),
             profile: None,
+            plan: Default::default(),
             cache_scope: None,
             client,
             log_usage: Some(GrokLogUsageScanner::for_path(
@@ -199,6 +202,7 @@ impl GrokProvider {
             pricing,
             auth,
             profile: None,
+            plan: Default::default(),
             cache_scope: None,
             client,
             log_usage: Some(log_usage),
@@ -300,12 +304,20 @@ impl GrokProvider {
             credits = self.client.fetch_credits(&state.token)?;
         }
         let mapped = map_credits(&credits)?;
-        let plan = self
-            .client
-            .fetch_settings(&state.token)
-            .ok()
-            .as_ref()
-            .and_then(plan_name);
+        let fetch_plan = || {
+            self.client
+                .fetch_settings(&state.token)
+                .ok()
+                .as_ref()
+                .and_then(plan_name)
+        };
+        // The automatic login can change between refreshes. Only linked
+        // profiles are permanently bound to a single verified subject.
+        let plan = if self.profile.is_some() {
+            self.plan.read(std::time::Instant::now(), fetch_plan)
+        } else {
+            fetch_plan()
+        };
         let usage = if let Some(log_usage) = &self.log_usage {
             let pricing = self.pricing.current();
             scan_or_cached_usage(

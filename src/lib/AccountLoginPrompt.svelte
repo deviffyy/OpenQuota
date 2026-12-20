@@ -39,7 +39,12 @@
 <div class="notice sign-in">
   <div role="status">
     {#if prompt.code}
-      Enter this code on the {provider} page. Keep it private.
+      {#if provider === 'xAI'}
+        Confirm this code on the xAI page to authorize Grok CLI access for OpenQuota. Keep it
+        private.
+      {:else}
+        Enter this code on the {provider} page. Keep it private.
+      {/if}
       <strong>{prompt.code}</strong>
     {/if}
     {#if feedback}
