@@ -189,7 +189,7 @@ impl CodexProfiles {
             if current.identity_key().as_deref() == Some(identity) {
                 return Err("This account is already tracked through the Codex CLI.".into());
             }
-            if current.workspace_key().as_deref() == workspace && current.member_key().is_none() {
+            if current.workspace_key().as_deref() == workspace && current.profile_key().is_none() {
                 return Err(
                     "The current Codex login cannot be distinguished from this profile.".into(),
                 );
@@ -358,6 +358,107 @@ mod tests {
         fs::write(home.join("auth.json"), r#"{"OPENAI_API_KEY":"test"}"#).unwrap();
         assert!(profiles.prepare_for(&home, None).is_err());
         assert!(profiles.saved().unwrap().is_empty());
+    }
+
+    #[test]
+    fn automatic_login_does_not_guess_a_member_when_profiles_are_connected() {
+        let dir = tempdir().unwrap();
+        let profiles = profiles(dir.path());
+        let work_home = dir.path().join("work");
+        let work = login(&work_home, "owner", "team");
+        let identity = work.profile_key().unwrap();
+        profiles
+            .storage
+            .save_provider_account_record(
+                "codex",
+                &identity,
+                "codex@abcdef12",
+                &json!({"profileHome":work_home}).to_string(),
+            )
+            .unwrap();
+        let automatic = CodexProvider {
+            limits: Default::default(),
+            profile: None,
+            account_identity: None,
+            storage: profiles.storage.clone(),
+            pricing: profiles.pricing.clone(),
+            client: client(200),
+        };
+        let cli = dir.path().join("cli");
+        let owner = login(&cli, "owner", "team");
+        let covered = automatic
+            .refresh_candidates(vec![owner.clone()])
+            .err()
+            .unwrap();
+        assert!(covered.covered);
+        assert_eq!(
+            covered.attempted_identity.as_deref(),
+            Some(identity.as_str())
+        );
+
+        let mut document = owner.document.clone();
+        document["tokens"]["access_token"] = json!("opaque-token");
+        fs::write(cli.join("auth.json"), document.to_string()).unwrap();
+        let unknown = auth::load_from_path(&cli.join("auth.json")).unwrap();
+        assert_eq!(
+            unknown.usage_identity(true).unwrap(),
+            unknown.workspace_key()
+        );
+        let before = profiles
+            .storage
+            .load_provider_account_records("codex")
+            .unwrap();
+        assert_eq!(
+            CodexProvider::launch_identity(&profiles.storage, vec![unknown.clone(), owner.clone()])
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            profiles
+                .storage
+                .load_provider_account_records("codex")
+                .unwrap(),
+            before
+        );
+        let error = automatic
+            .refresh_candidates(vec![unknown])
+            .err()
+            .expect("a workspace alone cannot identify a member");
+        assert!(error.discards_snapshot() && !error.covered);
+        assert_eq!(error.kind(), ProviderErrorKind::Authentication);
+
+        let coworker = login(&cli, "coworker", "team");
+        let mut mixed = coworker.document.clone();
+        mixed["tokens"]["id_token"] = owner.document["tokens"]["access_token"].clone();
+        fs::write(cli.join("auth.json"), mixed.to_string()).unwrap();
+        let inconsistent = auth::load_from_path(&cli.join("auth.json")).unwrap();
+        assert!(matches!(
+            CodexProvider::ensure_candidate_source_current(
+                &coworker,
+                coworker.profile_key().as_deref(),
+                false
+            ),
+            Err(CodexError::UnverifiedAccount)
+        ));
+        let error = automatic
+            .refresh_candidates(vec![inconsistent])
+            .err()
+            .unwrap();
+        assert!(error.discards_snapshot() && !error.covered);
+        let coworker = login(&cli, "coworker", "team");
+        assert_eq!(
+            CodexProvider::launch_identity(&profiles.storage, vec![coworker.clone()]).unwrap(),
+            coworker.profile_key()
+        );
+        let reading = automatic
+            .refresh_candidates(vec![coworker.clone()])
+            .unwrap();
+        assert_eq!(reading.cache_identity, coworker.profile_key());
+        assert_ne!(reading.cache_identity, Some(identity));
+        assert_eq!(
+            reading.account_label.as_deref(),
+            Some("same@example.invalid")
+        );
     }
 
     #[test]

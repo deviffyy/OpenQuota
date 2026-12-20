@@ -207,16 +207,10 @@ pub struct CodexProvider {
 
 impl CodexProvider {
     pub fn new(storage: Arc<Storage>, pricing: Arc<PricingStore>) -> Result<Self, CodexError> {
-        let login = CodexAuthState::observed_login();
-        let account_identity = login.as_ref().and_then(CodexAuthState::identity_key);
-        if let Some(identity) = account_identity.as_deref() {
-            if let Some(legacy) = login.as_ref().and_then(CodexAuthState::workspace_key) {
-                if legacy != identity {
-                    storage.upgrade_account_record("codex", &legacy, identity)?;
-                }
-            }
-            crate::providers::remember_default_account(&storage, "codex", identity)?;
-        }
+        let account_identity = Self::launch_identity(
+            &storage,
+            CodexAuthState::load_candidates().unwrap_or_default(),
+        )?;
         Ok(Self {
             limits: RateLimits::default(),
             profile: None,
@@ -225,6 +219,29 @@ impl CodexProvider {
             pricing,
             client: CodexClient::new()?,
         })
+    }
+
+    fn launch_identity(
+        storage: &Storage,
+        candidates: Vec<CodexAuthState>,
+    ) -> Result<Option<String>, CodexError> {
+        let single_account = profiles::connected(storage)?.is_empty();
+        // With multiple profiles a later credential cannot stand in for an
+        // ambiguous first one. Use the same candidate the refresh will check.
+        let Some(login) = candidates
+            .into_iter()
+            .find(|auth| !single_account || auth.account_identity().is_some())
+        else {
+            return Ok(None);
+        };
+        let Ok(Some(identity)) = login.usage_identity(single_account) else {
+            return Ok(None);
+        };
+        if let Some(legacy) = login.workspace_key().filter(|key| key != &identity) {
+            storage.upgrade_account_record("codex", &legacy, &identity)?;
+        }
+        crate::providers::remember_default_account(storage, "codex", &identity)?;
+        Ok(Some(identity))
     }
 
     fn refresh_with_identity(&self) -> Result<ProviderRefresh, ProviderError> {
@@ -246,11 +263,18 @@ impl CodexProvider {
             self.limits.clear(identity);
             return Ok(reading.into_refresh(&profile.id));
         }
-        let now = Utc::now();
         let candidates = match &self.profile {
             Some(profile) => vec![profile.login(self.account_identity.as_deref())?],
             None => CodexAuthState::load_candidates()?,
         };
+        self.refresh_candidates(candidates)
+    }
+
+    fn refresh_candidates(
+        &self,
+        candidates: Vec<CodexAuthState>,
+    ) -> Result<ProviderRefresh, ProviderError> {
+        let now = Utc::now();
         crate::app_debug!(
             "auth:codex",
             "credential candidates loaded ({})",
@@ -264,7 +288,7 @@ impl CodexProvider {
         let single_account = self.profile.is_none() && connected.is_empty();
         let mut last_auth_error = None;
         for auth in candidates {
-            let identity = auth.identity_key();
+            let identity = auth.usage_identity(single_account)?;
             if connected
                 .iter()
                 .any(|(key, _)| Some(key) == identity.as_ref())
@@ -308,20 +332,14 @@ impl CodexProvider {
         Err(last_auth_error.unwrap_or_else(|| CodexError::NotLoggedIn.into()))
     }
 
-    fn ensure_candidate_identity(
-        auth: &CodexAuthState,
-        expected: Option<&str>,
-    ) -> Result<(), CodexError> {
-        let observed = auth.identity_key();
-        validate_account_identity(expected, observed.as_deref())
-    }
-
     fn ensure_candidate_source_current(
         auth: &CodexAuthState,
         expected: Option<&str>,
+        single_account: bool,
     ) -> Result<(), CodexError> {
         let current = auth.reload().map_err(|_| CodexError::AccountChanged)?;
-        Self::ensure_candidate_identity(&current, expected)
+        let observed = current.usage_identity(single_account)?;
+        validate_account_identity(expected, observed.as_deref())
     }
 
     fn refresh_candidate(
@@ -333,7 +351,6 @@ impl CodexProvider {
     ) -> Result<ProviderSnapshot, CodexError> {
         let mut warnings = Vec::new();
 
-        Self::ensure_candidate_identity(auth, account_identity)?;
         let key = account_identity.unwrap_or_default();
         self.limits.check(key)?;
 
@@ -373,7 +390,7 @@ impl CodexProvider {
         if let Some(profile) = &self.profile {
             profile.login(account_identity)?;
         } else {
-            Self::ensure_candidate_source_current(auth, account_identity)?;
+            Self::ensure_candidate_source_current(auth, account_identity, single_account)?;
         }
         Ok(ProviderSnapshot {
             provider_id: id.to_owned(),

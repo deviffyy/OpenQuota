@@ -120,6 +120,20 @@ impl CodexAuthState {
         self.member_key().or_else(|| self.workspace_key())
     }
 
+    /// An automatic reading may rely on a workspace alone in a single-account
+    /// setup. With linked profiles, that could describe any member of the team.
+    pub(super) fn usage_identity(
+        &self,
+        single_account: bool,
+    ) -> Result<Option<String>, CodexError> {
+        if single_account {
+            return Ok(self.identity_key());
+        }
+        self.profile_key()
+            .map(Some)
+            .ok_or(CodexError::UnverifiedAccount)
+    }
+
     pub(super) fn workspace_key(&self) -> Option<String> {
         self.account_identity()
             .map(|identity| crate::hashing::sha256_hex(identity.as_bytes()))

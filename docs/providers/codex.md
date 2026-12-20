@@ -34,7 +34,11 @@ together, install the latest Codex CLI and keep your system keyring unlocked.
 2. Select **Sign in with ChatGPT** and choose the other account or workspace in your browser.
 3. Return to OpenQuota to choose the new card's metrics and pins. You can set a name in **Accounts**.
 
-With multiple accounts, cards use the sign-in email when available. If two accounts share an
+With multiple accounts, the automatic card checks both the user and the workspace.
+If your CLI login matches a linked account, its quota appears once. If OpenQuota cannot
+verify which member signed in, sign in again with the Codex CLI and refresh the card.
+
+Cards use the sign-in email when available. If two accounts share an
 email, their plan or a number distinguishes them. A name you choose takes priority.
 Clear it to restore the automatic label. OpenQuota keeps the detected email out of
 saved settings, cached quota readings and shared images.
