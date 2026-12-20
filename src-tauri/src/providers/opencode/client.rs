@@ -4,7 +4,7 @@ use reqwest::{blocking::Client, StatusCode};
 use serde_json::Value;
 
 use super::{
-    login::{Session, SERVER},
+    login::{Grant, Session, SERVER},
     OpenCodeError,
 };
 use crate::{models::QuotaWindow, providers::rate_limit::RateLimits};
@@ -168,23 +168,15 @@ impl OpenCodeClient {
         session: &mut Session,
         limits: &RateLimits,
     ) -> Result<(), OpenCodeError> {
-        #[derive(serde::Deserialize)]
-        struct Renewal {
-            access_token: String,
-            refresh_token: String,
-            expires_in: i64,
-            org_id: Option<String>,
-        }
         let identity = session.identity();
         limits.check(&identity)?;
-        // Only renew grants issued to the CLI in the isolated device flow.
         let response = self
             .client
             .post(format!("{}/auth/device/token", self.console_url))
             .form(&[
                 ("grant_type", "refresh_token"),
                 ("refresh_token", session.refresh.as_str()),
-                ("client_id", "opencode-cli"),
+                ("client_id", session.client.id()),
             ])
             .send()
             .map_err(|_| OpenCodeError::ConnectionFailed)?;
@@ -205,20 +197,12 @@ impl OpenCodeClient {
             code => return Err(OpenCodeError::RequestFailed(code)),
         }
         let next = response
-            .json::<Renewal>()
+            .json::<Grant>()
             .map_err(|_| OpenCodeError::InvalidResponse)?;
-        if next.org_id.is_some_and(|id| id != session.org)
-            || next.access_token.is_empty()
-            || next.refresh_token.is_empty()
-            || next.expires_in <= 0
-        {
+        let expires = next.expires().ok_or(OpenCodeError::InvalidAuth)?;
+        if next.org_id.is_some_and(|id| id != session.org) {
             return Err(OpenCodeError::InvalidAuth);
         }
-        let expires = next
-            .expires_in
-            .checked_mul(1000)
-            .and_then(|v| chrono::Utc::now().timestamp_millis().checked_add(v))
-            .ok_or(OpenCodeError::InvalidResponse)?;
         use zeroize::Zeroize;
         session.access.zeroize();
         session.refresh.zeroize();

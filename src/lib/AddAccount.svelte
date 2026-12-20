@@ -283,7 +283,7 @@
         class="action primary"
         type="button"
         disabled={pending}
-        onclick={() => onConnect('console')}>Sign in with OpenCode CLI</button
+        onclick={() => onConnect('console')}>Sign in with OpenCode</button
       >
       <AccountKeyForm
         {pending}

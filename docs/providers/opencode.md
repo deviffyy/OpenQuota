@@ -37,15 +37,17 @@ system keyring. Choose a name to distinguish it from your other workspaces.
 
 ### Sign in with OpenCode
 
-Choose **Sign in with OpenCode CLI** with the native OpenCode CLI 2.6 or later on your PATH.
-Enter the device code on the OpenCode page and select the workspace. The CLI signs in using a
-temporary profile. Your existing CLI session and its active workspace stay in place.
+Choose **Sign in with OpenCode**. Confirm the device code in your browser and select the
+workspace. You can copy the code or reopen the link while sign-in is in progress. OpenQuota
+connects directly to Console and checks that the selected workspace belongs to the signed-in
+member. No CLI installation is required. Your existing CLI session and active workspace stay
+in place.
 
 OpenQuota uses the selected workspace for both the Go quota and plan. The quota can still appear
 if the plan is unavailable. OpenQuota checks the plan once an hour per workspace while
-refreshing quotas at the usual interval. Use **Sign in again** on the card to reconnect the same member and
-workspace. To track another workspace, use **Add account**. Removing a card deletes its local
-session from the keyring.
+refreshing quotas at the usual interval. Use **Sign in again** on the card to reconnect
+the same member and workspace. To track another workspace, use **Add account**. Removing
+a card deletes its local session from the keyring.
 
 Expand a saved workspace and choose **Go dashboard** to open its Go page in your browser.
 OpenQuota uses the selected workspace ID or looks it up with the saved key when you click.

@@ -1597,7 +1597,7 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
     await fireEvent.click(screen.getByRole('button', { name: /OpenCode Go/ }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with OpenCode CLI' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with OpenCode' }));
     expect(mocks.invoke).toHaveBeenCalledWith('add_opencode_workspace', {
       key: null,
       providerId: null,
@@ -1626,7 +1626,7 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
     await fireEvent.click(screen.getByRole('button', { name: 'OpenCode Go' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with OpenCode CLI' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with OpenCode' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(mocks.invoke).toHaveBeenCalledWith('cancel_account_sign_in');
     fail('Previous request failed');

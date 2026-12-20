@@ -56,7 +56,7 @@ pub(super) fn mock_console(
     handle: impl Fn(&str, &str) -> (u16, &'static str) + Send + 'static,
 ) -> String {
     use std::{
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
         thread,
         time::Instant,
@@ -81,6 +81,15 @@ pub(super) fn mock_console(
                 if reader.read_line(&mut request).unwrap_or(0) == 0 {
                     break;
                 }
+            }
+            if let Some(len) = request.lines().find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            }) {
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                request.push_str(std::str::from_utf8(&body).unwrap());
             }
             let path = request.split_whitespace().nth(1).unwrap_or_default();
             let (status, body) = handle(path, &request.to_ascii_lowercase());

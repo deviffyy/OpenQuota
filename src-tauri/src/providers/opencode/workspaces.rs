@@ -486,6 +486,7 @@ mod tests {
 
     fn session() -> Session {
         Session {
+            client: Default::default(),
             access: "initial".into(),
             refresh: "original".into(),
             expires: Utc::now().timestamp_millis() + 600_000,
