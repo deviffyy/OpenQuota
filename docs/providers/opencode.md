@@ -42,7 +42,8 @@ Enter the device code on the OpenCode page and select the workspace. The CLI sig
 temporary profile. Your existing CLI session and its active workspace stay in place.
 
 OpenQuota uses the selected workspace for both the Go quota and plan. The quota can still appear
-if the plan is unavailable. Use **Sign in again** on the card to reconnect the same member and
+if the plan is unavailable. OpenQuota checks the plan once an hour per workspace while
+refreshing quotas at the usual interval. Use **Sign in again** on the card to reconnect the same member and
 workspace. To track another workspace, use **Add account**. Removing a card deletes its local
 session from the keyring.
 

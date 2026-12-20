@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use chrono::Utc;
 use serde_json::Value;
@@ -26,6 +29,7 @@ pub(crate) struct Workspace {
     store: ApiKeyStore,
     console: bool,
     limits: RateLimits,
+    plan: Mutex<Option<(Instant, Option<String>)>>,
 }
 
 fn connected(payload: &str) -> bool {
@@ -63,6 +67,7 @@ impl Workspace {
             store,
             console: false,
             limits: RateLimits::default(),
+            plan: Mutex::default(),
         }
     }
 
@@ -244,7 +249,7 @@ impl Workspace {
             &self.limits,
         )?;
         let mut snapshot = super::snapshot(
-            client.plan(session),
+            self.console_plan(client, session, Instant::now()),
             quotas,
             Default::default(),
             vec![],
@@ -252,6 +257,25 @@ impl Workspace {
         );
         snapshot.provider_id.clone_from(&self.id);
         Ok(self.reading(snapshot, session.label.clone()))
+    }
+
+    // The plan is optional and changes far less often than the quota. Remember
+    // unsuccessful lookups too, without slowing down other workspaces.
+    fn console_plan(
+        &self,
+        client: &OpenCodeClient,
+        session: &Session,
+        now: Instant,
+    ) -> Option<String> {
+        let mut last = self.plan.lock().ok()?;
+        if let Some((at, value)) = &*last {
+            if now.duration_since(*at) < Duration::from_secs(3600) {
+                return value.clone();
+            }
+        }
+        let plan = client.plan(session);
+        *last = Some((now, plan.clone()));
+        plan
     }
 
     fn reading(&self, snapshot: ProviderSnapshot, label: Option<String>) -> ProviderRefresh {
@@ -433,7 +457,6 @@ impl UsageProvider for Workspace {
 mod tests {
     use super::super::tests::mock_console;
     use super::*;
-    use std::time::Duration;
 
     fn start_service(
         db: &Arc<Storage>,
@@ -659,8 +682,8 @@ mod tests {
     #[test]
     fn console_reads_only_the_selected_workspace_even_if_the_plan_is_unavailable() {
         let session = session();
-        let workspace = console(&session);
         for plan in [true, false] {
+            let workspace = console(&session);
             let url = mock_console(move |path, headers| match path {
                 "/" if headers.contains("x-opencode-org-id: team")
                     && headers.contains("authorization: bearer initial") =>
@@ -681,6 +704,56 @@ mod tests {
                 .unwrap()
                 .contains("Design"));
         }
+    }
+
+    #[test]
+    fn console_checks_each_plan_hourly_and_always_refreshes_quotas() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let counts = Arc::new([
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        ]);
+        let requests = counts.clone();
+        let url = mock_console(move |path, headers| match path {
+            "/" => {
+                requests[0].fetch_add(1, SeqCst);
+                (200, USAGE)
+            }
+            "/api/go/status" if headers.contains("x-org-id: team") => {
+                requests[1].fetch_add(1, SeqCst);
+                (200, r#"{"product":"go-plus"}"#)
+            }
+            "/api/go/status" if headers.contains("x-org-id: second") => {
+                if requests[2].fetch_add(1, SeqCst) == 0 {
+                    (503, "{}")
+                } else {
+                    (200, r#"{"product":"go"}"#)
+                }
+            }
+            _ => (403, "{}"),
+        });
+        let client = OpenCodeClient::for_test(&url, Duration::from_secs(2));
+        let first = session();
+        let mut second = session();
+        second.org = "second".into();
+        let a = console(&first);
+        let b = console(&second);
+        for _ in 0..2 {
+            let one = a.read_console(&client, &first).unwrap();
+            let two = b.read_console(&client, &second).unwrap();
+            assert_eq!(one.snapshot.plan.as_deref(), Some("Go Plus"));
+            assert!(two.snapshot.plan.is_none());
+        }
+        assert_eq!(counts[0].load(SeqCst), 4);
+        assert_eq!(counts[1].load(SeqCst), 1);
+        assert_eq!(counts[2].load(SeqCst), 1);
+        let later = Instant::now() + Duration::from_secs(3600);
+        assert_eq!(
+            b.console_plan(&client, &second, later).as_deref(),
+            Some("Go")
+        );
+        assert_eq!(counts[2].load(SeqCst), 2);
     }
 
     #[test]
