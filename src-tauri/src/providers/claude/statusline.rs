@@ -68,6 +68,53 @@ pub(crate) fn setup_command(executable: &str, windows: bool) -> Option<String> {
     ))
 }
 
+fn launch_command(path: &str, windows: bool) -> Option<String> {
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return None;
+    }
+    if windows {
+        // PowerShell treats typographic quotes as delimiters too.
+        if path.contains(['‘', '’', '‚', '‛']) {
+            return None;
+        }
+        let path = path
+            .strip_prefix(r"\\?\")
+            .unwrap_or(path)
+            .replace('\'', "''");
+        Some(format!("& {{ $previous = $env:CLAUDE_CONFIG_DIR; try {{ $env:CLAUDE_CONFIG_DIR = '{path}'; claude }} finally {{ $env:CLAUDE_CONFIG_DIR = $previous }} }}"))
+    } else {
+        let path = path.replace('\'', "'\\''");
+        Some(format!("CLAUDE_CONFIG_DIR='{path}' claude"))
+    }
+}
+
+pub(crate) fn initialize(root: &Path, settings: &str) -> Result<String, &'static str> {
+    let dir = root
+        .canonicalize()
+        .map_err(|_| "Cannot read that folder.")?;
+    if accounts::is_default_directory(&dir) {
+        return Err("Choose a separate folder for the new Claude Code login.");
+    }
+    let command = root
+        .to_str()
+        .filter(|_| root.is_absolute())
+        .and_then(|path| launch_command(path, cfg!(windows)))
+        .ok_or("Choose a folder with a path supported by your terminal.")?;
+    if fs::read_dir(&dir)
+        .map_err(|_| "Cannot read that folder.")?
+        .next()
+        .is_some()
+    {
+        return Err("Choose an empty folder. To connect an existing login, use the existing profile option.");
+    }
+    let error = "Could not create settings.json. Check the folder permissions.";
+    let mut temp = tempfile::NamedTempFile::new_in(&dir).map_err(|_| error)?;
+    temp.write_all(settings.as_bytes()).map_err(|_| error)?;
+    temp.persist_noclobber(dir.join("settings.json"))
+        .map_err(|_| error)?;
+    Ok(command)
+}
+
 pub(crate) fn run() -> bool {
     let Some(root) = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from) else {
         return false;
@@ -225,6 +272,32 @@ mod tests {
             "oauthAccount":{"accountUuid":"user","organizationUuid":org,"emailAddress":"private@example.invalid"}
         }).to_string()).unwrap();
         accounts::profile_identity(path).unwrap()
+    }
+
+    #[test]
+    fn new_profile_never_overwrites_existing_files_or_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let settings = root.join("settings.json");
+        let command = super::initialize(root, "original").unwrap();
+        assert!(command.contains("CLAUDE_CONFIG_DIR"));
+        assert!(super::initialize(root, "updated").is_err());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "original");
+        std::fs::remove_file(settings).unwrap();
+        std::fs::write(root.join(".claude.json"), "{}").unwrap();
+        assert!(super::initialize(root, "updated").is_err());
+        assert!(!root.join("settings.json").exists());
+    }
+
+    #[test]
+    fn launch_command_quotes_the_selected_folder_and_scopes_the_environment() {
+        let posix = super::launch_command("/home/a' b $USER", false).unwrap();
+        assert_eq!(posix, r"CLAUDE_CONFIG_DIR='/home/a'\'' b $USER' claude");
+        let ps = super::launch_command(r"C:\Work\O'Neil & $env", true).unwrap();
+        assert!(ps.contains(r"'C:\Work\O''Neil & $env'"));
+        assert!(ps.contains("finally { $env:CLAUDE_CONFIG_DIR = $previous }"));
+        assert!(super::launch_command("/bad\npath", false).is_none());
+        assert!(super::launch_command("C:/a’b", true).is_none());
     }
 
     #[test]

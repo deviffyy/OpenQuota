@@ -778,6 +778,28 @@ pub fn claude_statusline_settings() -> Result<String, String> {
 }
 
 #[tauri::command]
+pub async fn initialize_claude_profile(
+    popup: State<'_, crate::popup::PopupDismissGuard>,
+) -> Result<Option<String>, String> {
+    let _dialog = popup.native_dialog();
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("Choose an empty folder for the new Claude Code settings.json")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = claude_statusline_settings()?;
+        crate::providers::claude::statusline::initialize(folder.path(), &settings)
+            .map(Some)
+            .map_err(String::from)
+    })
+    .await
+    .map_err(|_| "Could not set up a Claude Code profile.")?
+}
+
+#[tauri::command]
 pub async fn link_local_profile(
     app: AppHandle,
     popup: State<'_, crate::popup::PopupDismissGuard>,

@@ -121,6 +121,17 @@ pub(super) fn discover(storage: &Storage) -> Result<ClaudeAccountDiscovery, Stor
     reconcile_accounts(storage, found)
 }
 
+pub(super) fn is_default_directory(root: &Path) -> bool {
+    let home = home_directory();
+    let config = env_text("CLAUDE_CONFIG_DIR");
+    let xdg = env_text("XDG_CONFIG_HOME");
+    let defaults = default_roots(&home, None, xdg.as_deref());
+    defaults
+        .into_iter()
+        .chain(default_roots(&home, config.as_deref(), xdg.as_deref()))
+        .any(|path| canonical(&path) == root)
+}
+
 pub(super) fn separate_from_default(identity: &str) -> bool {
     if !crate::provider_environment::claude_identity_facts_reliable() {
         return false;

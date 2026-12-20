@@ -45,7 +45,7 @@
   let organization = $state(false);
   const choices = $derived([
     { id: 'codex', name: 'Codex', hint: 'ChatGPT, device code or folder' },
-    { id: 'claude', name: 'Claude Code', hint: 'Local status line' },
+    { id: 'claude', name: 'Claude Code', hint: 'New or existing local profile' },
     { id: 'opencode', name: 'OpenCode Go', hint: 'Console or workspace API key' },
     ...catalog.googleSignInFamilies.map((id) => ({
       id,

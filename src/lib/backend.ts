@@ -85,6 +85,10 @@ export function removeLinkedAccount(providerId: string) {
   return invoke<BootstrapState>('remove_linked_account', { providerId });
 }
 
+export function initializeClaudeProfile() {
+  return invoke<string | null>('initialize_claude_profile');
+}
+
 export function claudeStatuslineSettings() {
   return invoke<string>('claude_statusline_settings');
 }

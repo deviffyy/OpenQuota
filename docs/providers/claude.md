@@ -52,6 +52,16 @@ For a dedicated Claude Code configuration directory, you can have Claude Code re
 limits locally. This mode reads the last five-hour and seven-day percentages and reset
 times that Claude Code supplied. It has no access to model-specific limits or plan details.
 
+For a new login, open **Accounts → Add account → Claude Code → Set up new profile…**.
+Choose an empty folder outside your default Claude Code configuration. OpenQuota creates
+`settings.json` with the status line in that folder. Copy the launch command, run it in
+PowerShell on Windows or a POSIX shell on macOS or Linux, and sign in through Claude Code.
+The command applies the separate configuration to that session. Use it again to update
+the profile. When the status line reports usage, select **Choose Claude Code folder…**
+and pick the same folder.
+
+To connect an existing profile, keep your settings and add the status line manually.
+
 1. In your terminal, set `CLAUDE_CONFIG_DIR` to the absolute path of a separate directory
    such as `~/.config/claude-work` (expand `~` first). Sign in and renew the session in Claude Code.
 2. In **Accounts → Add account → Claude Code**, choose **Copy status line settings**.
@@ -71,7 +81,7 @@ discovery still checks hidden home folders and folders under `~/.config` for oth
 The command reads JSON from standard input. It saves only a hash of the account and
 organization, the observation time and the two quota windows in
 `.openquota-statusline.json` inside the chosen profile. It prints a short summary for the
-terminal. It never changes Claude Code settings or signs you in. OpenQuota treats those
+terminal. The status line only reports usage. Claude Code handles sign-in. OpenQuota treats those
 limits as cached and drops each window at reset. While the file is present, that profile
 uses local readings without requesting subscription limits over the network.
 

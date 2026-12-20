@@ -2021,6 +2021,39 @@ describe('OpenQuota dashboard', () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
   });
 
+  it('prepares a separate Claude folder only on request and keeps the launch command private', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const command = "CLAUDE_CONFIG_DIR='/tmp/private' claude";
+    const setup = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce('Choose an empty folder.')
+      .mockResolvedValueOnce(command);
+    mockInvoke((cmd, args) => {
+      if (cmd === 'claude_statusline_settings') return Promise.resolve('settings');
+      if (cmd === 'initialize_claude_profile') return setup();
+      return fallback(cmd, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    const click = async (name: string) =>
+      fireEvent.click(await screen.findByRole('button', { name }));
+    for (const name of ['Accounts', 'Add account', 'Claude Code']) await click(name);
+    expect(setup).not.toHaveBeenCalled();
+    await click('Set up new profile…');
+    await click('Set up new profile…');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose an empty folder.');
+    await click('Set up new profile…');
+    expect(await screen.findByText(/Profile ready/)).toBeVisible();
+    expect(screen.queryByText(/tmp\/private/)).not.toBeInTheDocument();
+    expect(writeText).not.toHaveBeenCalled();
+    await click('Copy launch command');
+    expect(writeText).toHaveBeenCalledWith(command);
+    expect(screen.getByRole('button', { name: 'Choose Claude Code folder…' })).toBeVisible();
+  });
+
   it('renames an observed extra Claude account card', async () => {
     const providerId = 'claude@1234abcd';
     const extraCatalog = structuredClone(providerCatalog);
