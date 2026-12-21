@@ -1064,7 +1064,14 @@ describe('OpenQuota dashboard', () => {
     expect(report.getByText('alpha')).toBeVisible();
     expect(report.getByText('beta')).toBeVisible();
     expect(report.getByText(/Partial breakdown/)).toBeVisible();
-    await fireEvent.click(report.getByRole('combobox', { name: 'Report period' }));
+    const period = report.getByRole('combobox', { name: 'Report period' });
+    await fireEvent.click(period);
+    const month = screen.getByRole('option', { name: '30 days' });
+    await waitFor(() => expect(month).toHaveFocus());
+    await fireEvent.keyDown(month, { key: 'Escape' });
+    expect(period).toHaveFocus();
+    expect(period).toHaveAttribute('aria-expanded', 'false');
+    await fireEvent.click(period);
     expect(screen.getAllByRole('option')).toHaveLength(3);
     await fireEvent.click(screen.getByRole('option', { name: date(28) }));
     expect(report.getByText('2 turns')).toBeVisible();
@@ -4111,7 +4118,8 @@ describe('OpenQuota dashboard', () => {
     const theme = screen.getByRole('combobox', { name: 'Theme' });
 
     await fireEvent.keyDown(theme, { key: 'ArrowDown' });
-    expect(screen.getByRole('listbox', { name: 'Theme' })).toBeInTheDocument();
+    const menu = screen.getByRole('listbox', { name: 'Theme' });
+    await waitFor(() => expect(within(menu).getByRole('option', { selected: true })).toHaveFocus());
     await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
 
     expect(screen.queryByRole('listbox', { name: 'Theme' })).not.toBeInTheDocument();

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import SelectMenu from './SelectMenu.svelte';
 
@@ -32,9 +32,19 @@ describe('SelectMenu', () => {
   it('supports arrow navigation and Escape', async () => {
     render(SelectMenu, { label: 'Metric', value: 'cost', options, onChange: vi.fn() });
     const trigger = screen.getByRole('combobox', { name: 'Metric' });
+    let pendingAtFocus = false;
+    document.addEventListener(
+      'focusin',
+      (event) => {
+        pendingAtFocus =
+          event.target instanceof Element && !!event.target.closest('.select-menu__list--pending');
+      },
+      { once: true },
+    );
 
     await fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    expect(screen.getByRole('option', { name: 'Cost' })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Cost' })).toHaveFocus());
+    expect(pendingAtFocus).toBe(false);
     await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
     expect(screen.getByRole('option', { name: 'Tokens' })).toHaveFocus();
     await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });

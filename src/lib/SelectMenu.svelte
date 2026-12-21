@@ -94,6 +94,9 @@
     open = true;
     await tick();
     placeListbox();
+    // Let the menu position and reveal its options before moving focus.
+    await tick();
+    if (!open) return;
     const items = listbox?.querySelectorAll<HTMLButtonElement>('[role="option"]');
     if (!items?.length) return;
     const selected = options.findIndex((option) => option.value === value);
@@ -293,7 +296,8 @@
     }
 
     .select-menu__list--pending {
-      visibility: hidden;
+      opacity: 0;
+      pointer-events: none;
     }
 
     .select-menu__list button {
