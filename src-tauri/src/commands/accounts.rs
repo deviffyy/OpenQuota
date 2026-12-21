@@ -491,7 +491,7 @@ pub async fn add_opencode_workspace(
                 .ok_or("Unknown workspace.")
         })
         .transpose()?;
-    let (workspace, reading, credential) = tauri::async_runtime::spawn_blocking(move || {
+    let verification = tauri::async_runtime::spawn_blocking(move || {
         let workspace = Arc::new(credential.prepare(&db, provider_id.as_deref())?);
         let reading = match &credential {
             WorkspaceLogin::Console(session) => workspace
@@ -506,14 +506,19 @@ pub async fn add_opencode_workspace(
             },
         };
         Ok::<_, String>((workspace, reading, credential))
-    })
-    .await
-    .map_err(|_| "Could not verify the OpenCode workspace.")??;
+    });
     {
-        let _guard = settings.lock_command_mutation().await;
-        if cancel.as_mut().is_some_and(|rx| rx.try_recv().is_ok()) {
+        let Some(((workspace, reading, credential), _guard)) =
+            before_workspace_commit(cancel, async {
+                let verified = verification
+                    .await
+                    .map_err(|_| "Could not verify the OpenCode workspace.")??;
+                Ok((verified, settings.lock_command_mutation().await))
+            })
+            .await?
+        else {
             return Ok(None);
-        }
+        };
         let id = workspace.id.clone();
         let identity = workspace.identity.clone();
         // The workspace may have been removed or edited during the network read.
@@ -549,6 +554,28 @@ pub async fn add_opencode_workspace(
     refresh_covered_default(&service, &settings, "opencode").await;
     tray_presentation::update(&app, &service.state(), &settings.get(), settings.registry());
     Ok(Some(get_bootstrap_state(app.clone(), service, settings)))
+}
+
+// The blocking network read may finish after cancellation. Only this task
+// may commit its result, and only after it has acquired the settings lock.
+async fn before_workspace_commit<T>(
+    cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+    check: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<Option<T>, String> {
+    let Some(mut cancel) = cancel else {
+        return check.await.map(Some);
+    };
+    let result = tokio::select! {
+        biased;
+        _ = &mut cancel => return Ok(None),
+        result = check => result,
+    };
+    // An accepted cancellation must win even if it arrived with the result.
+    cancel.close();
+    if cancel.try_recv().is_ok() {
+        return Ok(None);
+    }
+    result.map(Some)
 }
 
 enum WorkspaceLogin {
@@ -700,8 +727,8 @@ pub async fn remove_key_profile(
 }
 
 #[tauri::command]
-pub fn cancel_account_sign_in(pending: State<'_, crate::providers::AccountSignIn>) {
-    pending.cancel();
+pub fn cancel_account_sign_in(pending: State<'_, crate::providers::AccountSignIn>) -> bool {
+    pending.cancel()
 }
 
 #[tauri::command]
@@ -1223,7 +1250,53 @@ pub async fn remove_codex_profile(
 
 #[cfg(test)]
 mod tests {
-    use super::initial_key_name;
+    use super::{before_workspace_commit, initial_key_name};
+    use crate::providers::AccountSignIn;
+
+    #[test]
+    fn cancelling_a_pending_workspace_check_releases_the_attempt_without_waiting_for_io() {
+        tauri::async_runtime::block_on(async {
+            let pending = AccountSignIn::default();
+            let (cancel, _link) = pending.begin().unwrap();
+            let (finish, verification) = tokio::sync::oneshot::channel::<()>();
+            let check = before_workspace_commit(Some(cancel), async {
+                assert!(pending.cancel());
+                verification.await.map_err(|_| "check failed".to_string())
+            });
+            let result = tokio::time::timeout(std::time::Duration::from_secs(1), check)
+                .await
+                .unwrap();
+            assert_eq!(result, Ok(None));
+            assert!(finish.send(()).is_err());
+            assert!(pending.begin().is_ok());
+        });
+    }
+
+    #[test]
+    fn workspace_cancellation_wins_until_the_commit_boundary() {
+        tauri::async_runtime::block_on(async {
+            let pending = AccountSignIn::default();
+            for result in [Ok("ready"), Err("late error".to_string())] {
+                let (cancel, _link) = pending.begin().unwrap();
+                let checked = before_workspace_commit(Some(cancel), async {
+                    assert!(pending.cancel());
+                    result
+                })
+                .await;
+                assert_eq!(checked, Ok(None));
+            }
+            let (cancel, _link) = pending.begin().unwrap();
+            assert_eq!(
+                before_workspace_commit(Some(cancel), async { Ok("ready") }).await,
+                Ok(Some("ready"))
+            );
+            assert!(!pending.cancel());
+            assert_eq!(
+                before_workspace_commit(None, async { Ok("key") }).await,
+                Ok(Some("key"))
+            );
+        });
+    }
 
     #[test]
     fn account_name_excludes_the_key_even_if_the_field_truncated_it() {

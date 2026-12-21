@@ -73,7 +73,7 @@ export function signInCodexWithDevice(providerId?: string) {
 }
 
 export function cancelAccountSignIn() {
-  return invoke<void>('cancel_account_sign_in');
+  return invoke<boolean>('cancel_account_sign_in');
 }
 
 export function addCodexProfile() {

@@ -2143,12 +2143,70 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByText('LATE-CODE')).not.toBeInTheDocument();
   });
 
+  it('clears an accepted OpenCode cancellation before a slow check finishes and allows a retry', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let rejectFirst!: (reason: string) => void;
+    let finishSecond!: () => void;
+    const signIn = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((_, reject) => (rejectFirst = reject)))
+      .mockImplementationOnce(() => new Promise((resolve) => (finishSecond = () => resolve(null))));
+    mockInvoke((command, args) => {
+      if (command === 'add_opencode_workspace') return signIn();
+      if (command === 'cancel_account_sign_in') return Promise.resolve(true);
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    const click = async (name: string) =>
+      fireEvent.click(await screen.findByRole('button', { name }));
+    for (const name of ['Accounts', 'Add account', 'OpenCode Go', 'Sign in with OpenCode'])
+      await click(name);
+    const prompt = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')![1];
+    prompt({ payload: { id: 'first', code: 'FIRST-CODE', opened: true } });
+    expect(await screen.findByText('FIRST-CODE')).toBeVisible();
+    await click('Cancel sign-in');
+    expect(screen.queryByText('FIRST-CODE')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copy link' })).not.toBeInTheDocument();
+    await click('Sign in with OpenCode');
+    prompt({ payload: { id: 'second', code: 'SECOND-CODE', opened: true } });
+    rejectFirst('Previous verification failed');
+    expect(await screen.findByText('SECOND-CODE')).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    finishSecond();
+    await waitFor(() => expect(screen.queryByText('SECOND-CODE')).not.toBeInTheDocument());
+  });
+
+  it('keeps the OpenCode result when saving has already started', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let failSave!: (reason: string) => void;
+    mockInvoke((command, args) => {
+      if (command === 'add_opencode_workspace')
+        return new Promise((_, reject) => (failSave = reject));
+      if (command === 'cancel_account_sign_in') return Promise.resolve(false);
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    for (const name of [
+      'Accounts',
+      'Add account',
+      'OpenCode Go',
+      'Sign in with OpenCode',
+      'Cancel sign-in',
+    ])
+      await fireEvent.click(await screen.findByRole('button', { name }));
+    expect(screen.queryByRole('button', { name: 'Sign in with OpenCode' })).not.toBeInTheDocument();
+    failSave('Could not save the workspace.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not save the workspace.');
+  });
+
   it('returns to the selected provider without showing a late sign-in error', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     let fail!: (reason: string) => void;
     mockInvoke((command, args) => {
       if (command === 'add_opencode_workspace') return new Promise((_, reject) => (fail = reject));
-      if (command === 'cancel_account_sign_in') return Promise.resolve();
+      if (command === 'cancel_account_sign_in') return Promise.resolve(true);
       return fallback(command, args);
     });
     render(App);
@@ -2159,8 +2217,9 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Sign in with OpenCode' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(mocks.invoke).toHaveBeenCalledWith('cancel_account_sign_in');
-    fail('Previous request failed');
     await waitFor(() => expect(screen.getByRole('button', { name: 'OpenCode Go' })).toHaveFocus());
+    fail('Previous request failed');
+    await Promise.resolve();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 

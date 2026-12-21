@@ -133,12 +133,12 @@ impl AccountSignIn {
         send.send(code).ok()
     }
 
-    pub fn cancel(&self) {
-        if let Ok(mut pending) = self.0.lock() {
-            if let Some(attempt) = pending.take() {
-                let _ = attempt.cancel.send(());
-            }
-        }
+    pub fn cancel(&self) -> bool {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.take())
+            .is_some_and(|attempt| attempt.cancel.send(()).is_ok())
     }
 }
 
@@ -147,7 +147,8 @@ fn only_the_prompted_attempt_can_receive_a_single_code() {
     let state = AccountSignIn::default();
     let (_rx, first) = state.begin().unwrap();
     let mut old = state.request_code(&first).unwrap();
-    state.cancel();
+    assert!(state.cancel());
+    assert!(!state.cancel());
     let (_rx, second) = state.begin().unwrap();
     second
         .url

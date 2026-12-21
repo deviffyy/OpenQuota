@@ -104,7 +104,8 @@
       accountPending === 'console',
   );
   let loginPrompt = $state<LoginPrompt | null>(null);
-  let cancellation: Promise<void> | null = null;
+  let cancellation: Promise<boolean> | null = null;
+  let finishCancelledWorkspace: (() => void) | null = null;
   let afterCancel: Screen | undefined;
   let cancelError = $state<string | null>(null);
   let removeAccountId = $state<string | null>(null);
@@ -307,13 +308,17 @@
     const request = cancelAccountSignIn();
     cancellation = request;
     cancelError = null;
-    // Keep the form mounted until the sign-in task actually finishes.
-    void request.catch(() => {
-      if (cancellation !== request) return;
-      cancellation = null;
-      afterCancel = undefined;
-      cancelError = 'Could not cancel sign-in.';
-    });
+    void request.then(
+      (accepted) => {
+        if (accepted && cancellation === request) finishCancelledWorkspace?.();
+      },
+      () => {
+        if (cancellation !== request) return;
+        cancellation = null;
+        afterCancel = undefined;
+        cancelError = 'Could not cancel sign-in.';
+      },
+    );
   }
   function codeSignIn(id: string) {
     if (!catalog.isBrowserProfile(id) || catalog.isKeyProfile(id)) return;
@@ -362,8 +367,13 @@
         const useCode = action === 'grokDevice' || action === 'googleCode';
         const options = useCode ? { useCode } : key ? { host: key } : {};
         state = await signInCli(family, family === id ? undefined : id, options);
-      } else if (action === 'console') state = await signInOpenCode(id);
-      else if (action === 'folder') state = await addCodexProfile();
+      } else if (action === 'console') {
+        // Stop waiting only if the backend accepted cancellation before saving.
+        const cancelled = new Promise<null>((resolve) => {
+          finishCancelledWorkspace = () => resolve(null);
+        });
+        state = await Promise.race([signInOpenCode(id), cancelled]);
+      } else if (action === 'folder') state = await addCodexProfile();
       else if (action === 'localProfile' || action === 'claudeSetup' || action === 'claudeCreate') {
         if (!id) return false;
         const family = catalog.groupId(id);
@@ -394,6 +404,7 @@
       return false;
     } finally {
       const next = afterCancel;
+      finishCancelledWorkspace = null;
       afterCancel = undefined;
       cancellation = null;
       cancelError = null;
