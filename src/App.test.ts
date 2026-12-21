@@ -2076,7 +2076,10 @@ describe('OpenQuota dashboard', () => {
       deviceCode: true,
     });
     listener[1]({ payload: { id: 'attempt', code: 'EXAM-PLE1', opened: true } });
-    expect(await screen.findByText('EXAM-PLE1')).toBeVisible();
+    const signIn = within(screen.getByRole('region', { name: 'Add account' }));
+    expect(await signIn.findByText('EXAM-PLE1')).toBeVisible();
+    expect(signIn.getByRole('heading', { name: 'Codex' })).toBeVisible();
+    expect(signIn.queryByRole('button', { name: 'Use device code' })).not.toBeInTheDocument();
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     await fireEvent.click(screen.getByRole('button', { name: 'Copy code' }));

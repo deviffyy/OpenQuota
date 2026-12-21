@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, type Snippet } from 'svelte';
   import { flip } from 'svelte/animate';
   import type { ProviderCatalogIndex } from './metrics';
   import type {
@@ -36,6 +36,7 @@
     onRelink?: () => void;
     onCode?: () => void;
     cancelSignIn?: () => void;
+    loginInstructions?: Snippet;
     onReorderStart: () => void;
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     reducedMotion: boolean;
@@ -58,12 +59,14 @@
     onRelink,
     onCode,
     cancelSignIn,
+    loginInstructions,
     onReorderStart,
     onReorderEnd,
     reducedMotion,
   }: Props = $props();
   const metricDefinition = (id: string) => catalog.metric(id);
   const defaultName = $derived(suggestedName ?? catalog.displayName(providerId));
+  const reconnect = $derived(onReconnect ?? (onReplaceKey ? undefined : onConsole));
   const organization = $derived(catalog.isOrganizationProfile(providerId));
   const keyProvider = $derived(
     catalog.isApiKeyProfile(providerId)
@@ -196,90 +199,105 @@
     {#if canRenameProvider(provider.id, renamableProviderIds)}
       <ProviderNameSection {settings} {provider} {defaultName} onChange={onNameChange} />
     {/if}
-    {#if onRemove}
+    {#if onRemove && (!accountView || provider.enabled) && (onRelink || reconnect || onReplaceKey)}
       <div class="profile-connection">
-        {#if accountView && !provider.enabled}
-          <span>Disabled</span>
-        {:else if onRelink}
-          <button class="reconnect" type="button" onclick={onRelink} disabled={pending}
-            >{catalog.usesCredentialFile(provider.id) ? 'Relink file…' : 'Relink folder…'}</button
-          >
-        {:else if onReconnect}
-          <button class="reconnect" type="button" onclick={cancelSignIn ?? onReconnect}
-            >{cancelSignIn ? 'Cancel sign-in' : 'Sign in again'}</button
-          >
-          {#if onCode && !cancelSignIn}
-            <button class="reconnect" type="button" onclick={onCode}
-              >{catalog.usesGoogleSignIn(provider.id)
-                ? 'Use a sign-in code'
-                : 'Use device code'}</button
+        <h2 class="account-group-title">Connection</h2>
+        {@render loginInstructions?.()}
+        <div class="account-actions">
+          {#if cancelSignIn}
+            <button class="account-action" type="button" onclick={cancelSignIn}
+              >Cancel sign-in</button
             >
+          {:else if onRelink}
+            <button
+              class="account-action primary"
+              type="button"
+              onclick={onRelink}
+              disabled={pending}
+            >
+              {catalog.usesCredentialFile(provider.id) ? 'Relink file…' : 'Relink folder…'}
+              <Icon name="chevron-right" size={13} />
+            </button>
+          {:else if reconnect}
+            <button class="account-action primary" type="button" onclick={reconnect}>
+              Sign in again <Icon name="external-link" size={13} />
+            </button>
+            {#if onCode}
+              <button class="account-action" type="button" onclick={onCode}>
+                {catalog.usesGoogleSignIn(provider.id) ? 'Use a sign-in code' : 'Use device code'}
+                <Icon name="chevron-right" size={13} />
+              </button>
+            {/if}
+          {:else if onReplaceKey}
+            <button
+              class="account-action"
+              class:primary={!editingKey}
+              type="button"
+              disabled={pending}
+              aria-expanded={editingKey}
+              onclick={() => (editingKey = !editingKey)}
+            >
+              {editingKey
+                ? 'Cancel'
+                : organization
+                  ? 'Replace token…'
+                  : keyProvider
+                    ? 'Replace API key…'
+                    : 'Replace Go key…'}
+            </button>
           {/if}
-        {:else if onConsole && (!onReplaceKey || cancelSignIn)}
-          <button class="reconnect" type="button" onclick={cancelSignIn ?? onConsole}
-            >{cancelSignIn ? 'Cancel sign-in' : 'Sign in again'}</button
-          >
-        {:else if onReplaceKey}
-          <button
-            class="reconnect"
-            type="button"
-            disabled={pending}
-            aria-expanded={editingKey}
-            onclick={() => (editingKey = !editingKey)}
-          >
-            {editingKey
-              ? 'Cancel'
-              : organization
-                ? 'Replace token…'
-                : keyProvider
-                  ? 'Replace API key…'
-                  : 'Replace Go key…'}
-          </button>
-        {:else}
-          <span>Connected profile</span>
-        {/if}
-        <button type="button" disabled={pending || !!cancelSignIn} onclick={onRemove}
-          >Remove account…</button
-        >
-      </div>
-      {#if onRelink && (!accountView || provider.enabled)}
-        <p class="local-help">
-          {#if catalog.usesCredentialFile(provider.id)}
-            Choose a credentials file for the same account and team.
-          {:else if catalog.usesProfileFolder(provider.id)}
-            To renew access, sign in again with this profile. Relink only the same account.
-          {:else}
-            Run this command to reopen the profile in Claude Code. Relink a folder only for the same
-            account and organization.
+        </div>
+        {#if onRelink}
+          <p class="account-note">
+            {#if catalog.usesCredentialFile(provider.id)}
+              Choose a credentials file for the same account and team.
+            {:else if catalog.usesProfileFolder(provider.id)}
+              To renew access, sign in again with this profile. Relink only the same account.
+            {:else}
+              Run this command to reopen the profile in Claude Code. Relink a folder only for the
+              same account and organization.
+            {/if}
+          </p>
+          {#if !catalog.usesCredentialFile(provider.id) && !catalog.usesProfileFolder(provider.id)}
             <ClaudeProfileLaunch id={provider.id} disabled={pending} />
           {/if}
-        </p>
-      {/if}
-      {#if editingKey && onReplaceKey && !cancelSignIn && (!accountView || provider.enabled)}
-        <AccountKeyForm
-          provider={keyProvider}
-          {organization}
-          {pending}
-          replace
-          onSave={async (key) => {
-            if (await onReplaceKey?.(key)) {
-              editingKey = false;
-              showMessage(
-                organization ? 'Token updated' : keyProvider ? 'API key updated' : 'Go key updated',
-                'success',
-              );
-            }
-          }}
-        />
-        {#if onConsole}
-          <button class="reconnect" type="button" disabled={pending} onclick={onConsole}
-            >Switch to OpenCode sign-in</button
-          >
-          <small
-            >Choose the same workspace. Signing in replaces the saved key and keeps your layout.</small
-          >
         {/if}
-      {/if}
+        {#if editingKey && onReplaceKey && !cancelSignIn}
+          <AccountKeyForm
+            provider={keyProvider}
+            {organization}
+            {pending}
+            replace
+            onSave={async (key) => {
+              if (await onReplaceKey?.(key)) {
+                editingKey = false;
+                showMessage(
+                  organization
+                    ? 'Token updated'
+                    : keyProvider
+                      ? 'API key updated'
+                      : 'Go key updated',
+                  'success',
+                );
+              }
+            }}
+          />
+          {#if onConsole}
+            <div class="account-actions">
+              <button
+                class="account-action primary"
+                type="button"
+                disabled={pending}
+                onclick={onConsole}
+                >Switch to OpenCode sign-in <Icon name="external-link" size={13} /></button
+              >
+            </div>
+            <p class="account-note">
+              Choose the same workspace. Signing in replaces the saved key and keeps your layout.
+            </p>
+          {/if}
+        {/if}
+      </div>
     {/if}
     {#each ['alwaysVisible', 'onDemand'] as section (section)}
       {@const sectionMetrics = rows.filter((metric) => metric.section === section)}
@@ -382,6 +400,16 @@
     {#if catalog.supportsApiKeyConfiguration(provider.id)}
       <ProviderApiKeySection providerId={provider.id} providerName={displayName} />
     {/if}
+    {#if onRemove}
+      <div class="account-actions">
+        <button
+          class="account-action destructive"
+          type="button"
+          disabled={pending || !!cancelSignIn}
+          onclick={onRemove}>Remove account…</button
+        >
+      </div>
+    {/if}
     {#if message}
       <div class:denied={messageKind === 'denied'} class="customization-pill" role="status">
         <Icon
@@ -417,38 +445,14 @@
     color: var(--warning);
     font-size: 12px;
   }
-  .local-help {
-    margin: 0 10px 10px;
-    color: var(--secondary);
-    font-size: 11px;
-    line-height: 1.4;
-  }
   .metric-list:has(.history-info) {
     overflow: visible;
   }
   .profile-connection {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin: 0 8px 16px;
-    font-size: 12px;
-    color: var(--secondary);
+    margin-bottom: 14px;
   }
-  .profile-connection button {
-    border: 0;
-    padding: 4px 0;
-    background: transparent;
-    color: var(--error);
-    font: inherit;
-    font-weight: 500;
-  }
-  .profile-connection .reconnect {
-    color: var(--meter-fill);
-  }
-  .profile-connection button:hover {
-    text-decoration: underline;
+  .profile-connection > :global(.account-actions) ~ :global(.account-actions) {
+    margin-top: 10px;
   }
   :global {
     .customize-metric-row {

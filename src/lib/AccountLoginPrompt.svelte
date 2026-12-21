@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import Icon from './Icon.svelte';
   import { accountSignInLink, submitSignInCode, type LoginPrompt } from './backend';
 
   let { prompt, provider }: { prompt: LoginPrompt; provider: string } = $props();
@@ -57,8 +58,8 @@
 
 {#if !submitted}
   <div class="notice sign-in">
-    <div role="status">
-      {#if prompt.code}
+    {#if prompt.code}
+      <div class="instructions" role="status">
         {#if provider === 'xAI'}
           Confirm this code on the xAI page to authorize Grok CLI access for OpenQuota. Keep it
           private.
@@ -66,21 +67,26 @@
           Enter this code on the {provider} page. Keep it private.
         {/if}
         <strong>{prompt.code}</strong>
-      {/if}
-      {#if feedback}
-        <div>{feedback}</div>
-      {:else if !prompt.opened && !reopened}
-        <div>Your browser didn’t open. Try again or copy the link.</div>
-      {/if}
-    </div>
+      </div>
+    {/if}
+    {#if feedback}
+      <p class="account-note" role="status">{feedback}</p>
+    {:else if !prompt.opened && !reopened}
+      <p class="account-note" role="status">
+        Your browser didn’t open. Try again or copy the link.
+      </p>
+    {/if}
     {#if provider === 'Google'}
+      <label class="account-group-title" for="google-sign-in-code"
+        >Paste the code shown after Google sign-in.</label
+      >
       <form
+        class="account-actions"
         onsubmit={(event) => {
           event.preventDefault();
           void submit(event.currentTarget);
         }}
       >
-        <label for="google-sign-in-code">Paste the code shown after Google sign-in.</label>
         <input
           id="google-sign-in-code"
           aria-label="Google sign-in code"
@@ -92,15 +98,24 @@
           maxlength="8192"
           disabled={busy}
         />
-        <button type="submit" disabled={busy}>Continue</button>
+        <button class="account-action primary" type="submit" disabled={busy}>Continue</button>
       </form>
     {/if}
-    <div class="actions">
+    <div class="account-actions">
       {#if prompt.code}
-        <button type="button" disabled={busy} onclick={() => handle('code')}>Copy code</button>
+        <button
+          class="account-action primary"
+          type="button"
+          disabled={busy}
+          onclick={() => handle('code')}>Copy code</button
+        >
       {/if}
-      <button type="button" disabled={busy} onclick={() => handle('link')}>Copy link</button>
-      <button type="button" disabled={busy} onclick={() => handle('open')}>Open browser</button>
+      <button class="account-action" type="button" disabled={busy} onclick={() => handle('link')}
+        >Copy link</button
+      >
+      <button class="account-action" type="button" disabled={busy} onclick={() => handle('open')}>
+        Open browser <Icon name="external-link" size={13} />
+      </button>
     </div>
   </div>
 {/if}
@@ -108,48 +123,32 @@
 <style>
   .sign-in {
     display: block;
-    background: var(--card);
+    padding: 0;
+    margin-bottom: 12px;
+    background: transparent;
     color: var(--secondary);
+  }
+  .instructions {
+    padding: 10px 12px;
+    background: var(--card);
+    border-radius: 12px;
     text-align: center;
   }
   strong {
     display: block;
-    margin: 5px 0;
+    margin-top: 8px;
     color: var(--text);
     font: 600 16px monospace;
     letter-spacing: 0.08em;
     overflow-wrap: anywhere;
     user-select: text;
   }
-  .actions {
-    display: flex;
-    justify-content: space-evenly;
-    flex-wrap: wrap;
-  }
+  .account-note,
+  .instructions,
   form {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 6px;
-    margin: 4px;
+    margin-bottom: 10px;
   }
   label {
-    grid-column: 1 / -1;
-  }
-  input {
-    min-width: 0;
-    background: var(--card);
-    color: var(--text);
-    border: 1px solid var(--separator);
-    border-radius: 6px;
-    padding: 6px;
-  }
-  button {
-    padding: 5px 4px;
-    color: var(--meter-fill);
-    font-size: 12px;
-    font-weight: 500;
-  }
-  button:hover {
-    color: var(--text);
+    display: block;
   }
 </style>

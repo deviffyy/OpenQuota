@@ -1073,14 +1073,16 @@
       </header>
     {/if}
     <div class="content" class:content--chrome={screen !== 'dashboard'}>
-      {#if loginPrompt && signingIn && accountPending !== 'claudeSetup' && (screen.startsWith('add:') || screen.startsWith('provider:'))}
-        {#key loginPrompt.id}
-          <AccountLoginPrompt
-            prompt={loginPrompt}
-            provider={promptProviders[accountPending ?? 'browser'] ?? 'OpenAI'}
-          />
-        {/key}
-      {/if}
+      {#snippet loginInstructions()}
+        {#if loginPrompt && signingIn && accountPending !== 'claudeSetup'}
+          {#key loginPrompt.id}
+            <AccountLoginPrompt
+              prompt={loginPrompt}
+              provider={promptProviders[accountPending ?? 'browser'] ?? 'OpenAI'}
+            />
+          {/key}
+        {/if}
+      {/snippet}
       {#if settingsError || connectionError}<div class="notice notice--blocking" role="alert">
           {settingsError ?? connectionError}
         </div>{/if}
@@ -1149,6 +1151,7 @@
             {:else if screen === 'add-account' || screen.startsWith('add:')}
               <AddAccount
                 {catalog}
+                {loginInstructions}
                 providerId={screen === 'add-account' ? null : screen.slice(4)}
                 onSelect={(id) => navigate(`add:${id}`)}
                 onConnect={changeAccount}
@@ -1175,6 +1178,7 @@
               {@const apiKey = catalog.isApiKeyProfile(screen.slice(9))}
               {@const organization = catalog.isOrganizationProfile(screen.slice(9))}
               <CustomizeProviderDetail
+                {loginInstructions}
                 accountView={detailOrigin !== 'customize'}
                 accountState={viewState.providers[screen.slice(9)]}
                 suggestedName={catalog.accountTitle(screen.slice(9), viewState).name}

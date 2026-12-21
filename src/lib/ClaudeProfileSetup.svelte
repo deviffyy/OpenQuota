@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { claudeStatuslineSettings, type LoginPrompt } from './backend';
+  import Icon from './Icon.svelte';
   import ClaudeProfileLaunch from './ClaudeProfileLaunch.svelte';
   import { desktopPlatform } from './platform';
 
@@ -41,82 +42,67 @@
   }
 </script>
 
-<div class="local-help">
-  {#if signingIn}
-    {#if setupPrompt}
-      <p role="status">
-        Profile ready. {setupPrompt.canOpenClaude
-          ? 'Open Claude Code'
-          : 'Run the command in ' +
-            (desktopPlatform() === 'windows' ? 'PowerShell' : 'your terminal')} and sign in there. OpenQuota
-        will connect this profile when the status line runs.
-      </p>
-      <ClaudeProfileLaunch id={setupPrompt.id} canOpen={setupPrompt.canOpenClaude} />
-    {:else}
-      <p role="status">Preparing profile…</p>
-    {/if}
-    <button type="button" onclick={onCancel}>Cancel setup</button>
-  {:else}
-    {#if !failed}
-      <p>
-        Limits require Claude Code 2.1.80 or later. For a new login, choose an empty folder.
-        OpenQuota creates <code>settings.json</code> there with the status line.
-      </p>
-      <button type="button" class="primary" disabled={!settings || pending} onclick={onSetup}>
-        Set up new profile…
-      </button>
-    {/if}
-    <p>
-      Already signed in? Add the status line to that profile’s <code>settings.json</code>
-      and restart Claude Code.
+{#if signingIn}
+  {#if setupPrompt}
+    <p class="account-note" role="status">
+      Profile ready. {setupPrompt.canOpenClaude
+        ? 'Open Claude Code'
+        : 'Run the command in ' +
+          (desktopPlatform() === 'windows' ? 'PowerShell' : 'your terminal')} and sign in there. OpenQuota
+      will connect this profile when the status line runs.
     </p>
-    {#if failed}
-      <p role="status">
-        Use the full path to OpenQuota followed by <code>claude-statusline</code>.
-      </p>
-    {:else}
-      <button type="button" disabled={!settings || pending} onclick={copy}>
+    <ClaudeProfileLaunch id={setupPrompt.id} canOpen={setupPrompt.canOpenClaude} />
+  {:else}
+    <p class="account-note" role="status">Preparing profile…</p>
+  {/if}
+  <div class="account-actions">
+    <button class="account-action" type="button" onclick={onCancel}>Cancel setup</button>
+  </div>
+{:else}
+  {#if !failed}
+    <div class="account-actions">
+      <button
+        class="account-action primary"
+        type="button"
+        disabled={!settings || pending}
+        onclick={onSetup}
+      >
+        Set up new profile… <Icon name="chevron-right" size={13} />
+      </button>
+    </div>
+    <p class="account-note">
+      Limits require Claude Code 2.1.80 or later. Choose an empty folder. OpenQuota creates
+      <code>settings.json</code> with the status line there.
+    </p>
+  {/if}
+  <h3 class="account-group-title">Existing profile</h3>
+  <div class="account-actions">
+    {#if !failed}
+      <button class="account-action" type="button" disabled={!settings || pending} onclick={copy}>
         {copied ? 'Settings copied' : 'Copy status line settings'}
+        {#if copied}<Icon name="check" size={13} />{/if}
       </button>
     {/if}
-    {#if error}<p role="alert">{error}</p>{/if}
-    <button type="button" disabled={pending} onclick={onChoose}>Choose Claude Code folder…</button>
+    <button class="account-action" type="button" disabled={pending} onclick={onChoose}>
+      Choose Claude Code folder… <Icon name="chevron-right" size={13} />
+    </button>
+  </div>
+  {#if error}<p class="account-note" role="alert">{error}</p>{/if}
+  <p class="account-note">
+    Add the status line to the profile’s <code>settings.json</code> and restart Claude Code.
+  </p>
+  {#if failed}
+    <p class="account-note" role="status">
+      Use the full path to OpenQuota followed by <code>claude-statusline</code>.
+    </p>
   {/if}
-</div>
+{/if}
 
 <style>
-  .local-help {
-    margin: 4px 10px 8px;
-    color: var(--secondary);
+  h3 {
+    margin-top: 14px;
   }
-  p {
-    margin: 4px 0;
-    font-size: 11px;
-    line-height: 1.45;
-  }
-  code {
-    color: var(--text);
-    user-select: text;
-    overflow-wrap: anywhere;
-  }
-  button {
-    display: block;
-    width: 100%;
-    padding: 7px 0;
-    font-size: 12px;
-    color: var(--secondary);
-  }
-  .primary {
-    margin: 8px 0 14px;
-    font-weight: 600;
-    border-radius: 9px;
-    background: color-mix(in srgb, var(--meter-fill) 12%, var(--card));
-  }
-  .primary,
-  button:last-child {
-    color: var(--meter-fill);
-  }
-  button:hover {
-    color: var(--text);
+  p[role='status'] {
+    margin-bottom: 10px;
   }
 </style>

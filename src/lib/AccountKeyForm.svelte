@@ -19,7 +19,7 @@
 </script>
 
 <form
-  class="workspace-key"
+  class="account-actions"
   oninput={onEdit}
   onsubmit={(event) => {
     event.preventDefault();
@@ -75,49 +75,20 @@
           : 'Go API key'}
     disabled={pending}
   />
-  <button type="submit" disabled={pending}
+  <button class="account-action primary" type="submit" disabled={pending}
     >{pending ? 'Checking…' : replace ? 'Replace' : 'Connect'}</button
   >
-  <small
-    >{organization
-      ? replace
-        ? 'The current token stays active until the new one is verified.'
-        : 'Use a fine-grained token with Administration read access for this organization. Saved in your system keyring.'
-      : provider
-        ? replace
-          ? 'The current key stays active until the new one is verified.'
-          : 'Saved in your system keyring. Keys on the same plan may share a balance.'
-        : replace
-          ? 'Use a new key for this workspace. Your current key stays active until the new one is verified.'
-          : 'Use one key per workspace. Saved in your system keyring.'}</small
-  >
 </form>
-
-<style>
-  .workspace-key {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px;
-    margin: 0 6px 12px;
-  }
-  .workspace-key input {
-    min-width: 0;
-    background: var(--card);
-    border: 1px solid var(--separator);
-    border-radius: 6px;
-    padding: 6px;
-    color: var(--text);
-  }
-  .workspace-key button {
-    color: var(--meter-fill);
-    font-size: 12px;
-  }
-  .workspace-key input[name='name'],
-  .workspace-key small {
-    grid-column: 1/-1;
-  }
-  .workspace-key small {
-    color: var(--secondary);
-    font-size: 11px;
-  }
-</style>
+<p class="account-note">
+  {organization
+    ? replace
+      ? 'The current token stays active until the new one is verified.'
+      : 'Use a fine-grained token with Administration read access to see monthly Copilot credits and spend. Saved in your system keyring.'
+    : provider
+      ? replace
+        ? 'The current key stays active until the new one is verified.'
+        : 'Saved in your system keyring. Keys on the same plan may share a balance.'
+      : replace
+        ? 'Use a new key for this workspace. Your current key stays active until the new one is verified.'
+        : 'Use one key per workspace. Saved in your system keyring.'}
+</p>

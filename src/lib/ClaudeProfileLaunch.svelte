@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import Icon from './Icon.svelte';
   import { launchClaudeProfile } from './backend';
   let {
     id,
@@ -35,35 +36,39 @@
   }
 </script>
 
-{#if canOpen && !opened}
-  <button type="button" disabled={busy || disabled} onclick={() => launch(true)}
-    >Open Claude Code</button
+<div class="account-actions launch">
+  {#if canOpen && !opened}
+    <button
+      class="account-action primary"
+      type="button"
+      disabled={busy || disabled}
+      onclick={() => launch(true)}
+    >
+      Open Claude Code <Icon name="external-link" size={13} />
+    </button>
+  {:else if opened}
+    <span role="status">Waiting for Claude Code…</span>
+  {/if}
+  <button
+    class="account-action"
+    type="button"
+    disabled={busy || disabled}
+    onclick={() => launch(false)}
   >
-{:else if opened}
-  <span role="status">Waiting for Claude Code…</span>
-{/if}
-<button type="button" disabled={busy || disabled} onclick={() => launch(false)}
-  >{copied ? 'Command copied' : 'Copy launch command'}</button
->
-{#if error}<span role="alert">{error}</span>{/if}
+    {copied ? 'Command copied' : 'Copy launch command'}
+    {#if copied}<Icon name="check" size={13} />{/if}
+  </button>
+</div>
+{#if error}<p class="account-note" role="alert">{error}</p>{/if}
 
 <style>
-  button,
+  .launch {
+    margin: 10px 0;
+  }
   span {
     display: block;
-    width: 100%;
-    text-align: center;
-    padding: 6px 0;
-    color: var(--meter-fill);
-    font-size: 12px;
-  }
-  button:hover {
-    color: var(--text);
-  }
-  span {
+    padding: 10px 12px;
     color: var(--secondary);
-  }
-  span[role='alert'] {
-    color: var(--error);
+    font-size: 12px;
   }
 </style>
