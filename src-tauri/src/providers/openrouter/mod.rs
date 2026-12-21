@@ -74,7 +74,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "T",
                 None,
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::value(
                 "openrouter.week",
                 "This Week",
@@ -84,7 +85,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "W",
                 None,
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::value(
                 "openrouter.month",
                 "This Month",
@@ -94,7 +96,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "M",
                 None,
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::quota(
                 "openrouter.keyLimit",
                 "Key Limit",
@@ -104,7 +107,52 @@ pub(crate) fn definition() -> ProviderDefinition {
                 MetricSection::OnDemand,
                 false,
                 "K",
-            ),
+            )
+            .hide_when_missing(),
+            MetricDefinition::quota(
+                "openrouter.budget",
+                "Effective Budget",
+                "budget",
+                false,
+                true,
+                MetricSection::OnDemand,
+                false,
+                "BG",
+            )
+            .hide_when_missing(),
+            MetricDefinition::quota(
+                "openrouter.freeRequests",
+                "Free Requests",
+                "freeRequests",
+                false,
+                true,
+                MetricSection::OnDemand,
+                false,
+                "F",
+            )
+            .hide_when_missing(),
+            MetricDefinition::value(
+                "openrouter.yesterday",
+                "Yesterday",
+                "yesterday",
+                true,
+                MetricSection::OnDemand,
+                false,
+                "Y",
+                None,
+            )
+            .hide_when_missing(),
+            MetricDefinition::value(
+                "openrouter.prior30",
+                "Prior 30 Days",
+                "prior30",
+                true,
+                MetricSection::OnDemand,
+                false,
+                "30D",
+                None,
+            )
+            .hide_when_missing(),
         ],
     }
 }
@@ -211,14 +259,19 @@ impl super::api_key::KeySource for OpenRouterProvider {
                 plan = Some("Workspace".into());
                 match mapper::workspace_spend(|offset| self.client.workspace_page(api_key, offset))
                 {
-                    Ok(spend) => values.extend(spend),
+                    Ok((spend, workspace)) => {
+                        values.extend(spend);
+                        if let Some(id) = workspace {
+                            values.extend(self.client.history(api_key, id, Utc::now()));
+                        }
+                    }
                     Err(error) if values.is_empty() => return Err(error.into()),
                     Err(error) => warnings.push(format!("Workspace spend unavailable. {error}")),
                 }
             } else {
-                let mapped = map_key(data);
+                let mapped = map_key(data, Utc::now().date_naive());
                 plan = mapped.plan;
-                quotas.extend(mapped.quota);
+                quotas.extend(mapped.quotas);
                 values.extend(mapped.values);
             }
         }
@@ -621,7 +674,12 @@ mod tests {
             "openrouter.week",
             "openrouter.month",
             "openrouter.keyLimit",
+            "openrouter.budget",
+            "openrouter.freeRequests",
+            "openrouter.yesterday",
+            "openrouter.prior30",
         ] {
+            assert!(metric(id).hide_when_missing);
             assert_eq!(
                 metric(id).default_section,
                 crate::models::MetricSection::OnDemand
