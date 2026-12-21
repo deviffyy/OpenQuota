@@ -110,6 +110,110 @@ pub(super) fn use_browser_paths(cmd: &mut Command) {
     }
 }
 
+// Keep HOME and XDG paths private for the CLI. Only the desktop opener
+// launched by this login should see the user's browser profile.
+#[cfg(unix)]
+fn prepare_desktop_opener(cmd: &mut Command, home: &Path) -> std::io::Result<()> {
+    use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
+
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let bin = home.join(".openquota-bin");
+    let launcher = bin.join(opener);
+    fs::create_dir(&bin)?;
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o700)
+        .open(&launcher)?
+        .write_all(include_bytes!("cli_browser.sh"))?;
+    // A noexec mount would silently skip our opener during PATH lookup.
+    if !background_command(&launcher)
+        .env_clear()
+        .status()?
+        .success()
+    {
+        return Err(std::io::Error::other("Desktop opener unavailable"));
+    }
+
+    let desktop = env::home_dir()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| std::io::Error::other("Missing desktop home"))?;
+    let path = env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<_> = env::split_paths(&path)
+        .filter(|p| p.is_absolute())
+        .collect();
+    dirs.extend(["/usr/bin", "/bin"].map(PathBuf::from));
+    cmd.env("OPENQUOTA_HOME", desktop)
+        .env(
+            "OPENQUOTA_PATH",
+            env::join_paths(&dirs).map_err(std::io::Error::other)?,
+        )
+        .env("BROWSER", opener);
+    dirs.insert(0, bin);
+    cmd.env(
+        "PATH",
+        env::join_paths(dirs).map_err(std::io::Error::other)?,
+    );
+    for key in [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "TMPDIR",
+    ] {
+        if let Some(value) = env::var_os(key).filter(|p| Path::new(p).is_absolute()) {
+            cmd.env(format!("OPENQUOTA_{key}"), value);
+        }
+    }
+    for key in [
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+        "XAUTHORITY",
+        "CHROME_CONFIG_HOME",
+        "CHROME_USER_DATA_DIR",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    Ok(())
+}
+
+// WinINet can create a junction that denies directory listing. Unlink just
+// that junction before TempDir tries to enumerate the private login tree.
+#[cfg(windows)]
+fn unlink_cache_junction(home: &Path) {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    let mut path = home.to_owned();
+    for name in [
+        "AppData",
+        "Local",
+        "Microsoft",
+        "Windows",
+        "INetCache",
+        "Content.IE5",
+    ] {
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.file_attributes() & REPARSE_POINT == 0)
+        {
+            return;
+        }
+        path.push(name);
+    }
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_attributes() & REPARSE_POINT != 0)
+    {
+        let _ = std::fs::remove_dir(path);
+    }
+}
+
 pub(super) async fn wait_for_login(
     name: &str,
     home: TempDir,
@@ -120,6 +224,10 @@ pub(super) async fn wait_for_login(
     if cancel.try_recv().is_ok() {
         return Ok(None);
     }
+    #[cfg(unix)]
+    prepare_desktop_opener(&mut cmd, home.path()).map_err(|_| {
+        format!("Cannot launch the browser from the temporary folder. Choose another {name} sign-in method.")
+    })?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -129,17 +237,19 @@ pub(super) async fn wait_for_login(
         .map_err(|_| failed())?;
     let result = tokio::select! {
         biased;
-        _ = cancel => Ok(None),
-        status = child.wait() => {
-            if status.is_ok_and(|s| s.success()) {
-                return Ok(Some(home));
-            }
-            Err(failed())
+        _ = cancel => Ok(false),
+        status = child.wait() => match status {
+            Ok(status) if status.success() => Ok(true),
+            _ => Err(failed()),
         },
         _ = tokio::time::sleep(Duration::from_secs(300)) => Err(format!("{name} sign-in timed out. Try again.")),
     };
-    let _ = child.kill().await;
-    result
+    if !matches!(result, Ok(true)) {
+        let _ = child.kill().await;
+    }
+    #[cfg(windows)]
+    unlink_cache_junction(home.path());
+    Ok(result?.then_some(home))
 }
 
 fn executable(name: &str) -> Option<PathBuf> {
@@ -323,6 +433,85 @@ pub(super) fn assert_browser_paths(cmd: &Command, home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_opener_restores_the_profile_without_sharing_it_with_the_cli() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let private = private_home().unwrap();
+        let desktop = tempfile::tempdir().unwrap();
+        let user = desktop.path().join("User's home");
+        fs::create_dir(&user).unwrap();
+        let opener = desktop.path().join(if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        });
+        fs::write(
+            &opener,
+            r#"#!/bin/sh
+            set -eu
+            test "$HOME" = "$TEST_DESKTOP"
+            test "$XDG_CONFIG_HOME" = "$HOME/custom config"
+            test "$XDG_DATA_HOME" = "$HOME/.local/share"
+            test -z "${BROWSER-}${GROK_HOME-}${USERPROFILE-}"
+            test "$#" = 1
+            printf %s "$1" > "$HOME/received"
+        "#,
+        )
+        .unwrap();
+        fs::set_permissions(opener, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let url = "https://example.invalid/login?a=one&b=$HOME";
+        let mut cmd = isolated(Path::new("/bin/sh"), private.path());
+        prepare_desktop_opener(&mut cmd, private.path()).unwrap();
+        cmd.env("OPENQUOTA_HOME", &user)
+            .env("OPENQUOTA_PATH", desktop.path())
+            .env("OPENQUOTA_XDG_CONFIG_HOME", user.join("custom config"))
+            .env_remove("OPENQUOTA_XDG_DATA_HOME")
+            .env("TEST_DESKTOP", &user)
+            .env("GROK_HOME", private.path())
+            .env("XDG_DATA_HOME", private.path())
+            .args([
+                "-c",
+                r#"set -eu
+                test "$HOME" = "$GROK_HOME"
+                test "$XDG_DATA_HOME" = "$GROK_HOME"
+                "$BROWSER" "$1"
+                test "$HOME" = "$GROK_HOME"
+            "#,
+                "login",
+                url,
+            ]);
+        assert!(cmd.status().unwrap().success());
+        assert_eq!(fs::read_to_string(user.join("received")).unwrap(), url);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_browser_cache_junction_does_not_block_login_cleanup() {
+        let home = private_home().unwrap();
+        let path = home.path().to_owned();
+        let target = tempfile::tempdir().unwrap();
+        let marker = target.path().join("keep");
+        std::fs::write(&marker, b"untouched").unwrap();
+        let mut cmd = background_command("powershell.exe");
+        cmd.current_dir(&path)
+            .env("TEST_TARGET", target.path())
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+                $ErrorActionPreference = 'Stop'
+                $cache = New-Item -ItemType Directory -Path 'AppData/Local/Microsoft/Windows/INetCache' -Force
+                $link = New-Item -ItemType Junction -Path (Join-Path $cache.FullName 'Content.IE5') -Target $env:TEST_TARGET
+                icacls.exe $link.FullName /deny '*S-1-1-0:(RD)' /L
+                exit $LASTEXITCODE
+            "#]);
+        let (_tx, mut rx) = oneshot::channel();
+        let result = tauri::async_runtime::block_on(wait_for_login("Test", home, cmd, &mut rx));
+        drop(result.unwrap().unwrap());
+        assert_eq!(std::fs::read(marker).unwrap(), b"untouched");
+        assert!(!path.exists());
+    }
 
     #[cfg(windows)]
     #[test]
