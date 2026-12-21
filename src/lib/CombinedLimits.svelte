@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onDestroy, tick, type Snippet } from 'svelte';
   import { flip } from 'svelte/animate';
+  import { slide } from 'svelte/transition';
   import { pointerReorder } from './pointerReorder';
-  import { reorderFlip } from './motion';
+  import { reorderFlip, springMotion } from './motion';
   import {
     combinedLimits,
     combinedPlan,
@@ -248,9 +249,6 @@
     {#if plan && !showAccounts}<span class="plan" title={plan}>{plan}</span>{/if}
   </div>
   {#if !showAccounts}
-    {#if !rows.length}
-      <div class="combined-empty">{refreshing ? 'Refreshing…' : 'No limits available'}</div>
-    {/if}
     {#snippet limitRows({ limits, sources, group }: ReturnType<typeof limitSection>)}
       {#each limits as row (row.key)}
         {@const source = row.data.id}
@@ -322,22 +320,27 @@
     {#snippet extraLimits()}
       {@render limitRows(additional)}
     {/snippet}
-    {@render limitRows(primary)}
-    <ProviderDetails
-      id={family}
-      {history}
-      {settings}
-      {catalog}
-      {reducedMotion}
-      combined={{
-        limits: additional.limits.length ? extraLimits : undefined,
-        hasVisibleLimits: primary.limits.length > 0,
-      }}
-      onToggle={() => {
-        dismiss();
-        onToggle();
-      }}
-    />
+    <div transition:slide={springMotion(reducedMotion)}>
+      {#if !rows.length}
+        <div class="combined-empty">{refreshing ? 'Refreshing…' : 'No limits available'}</div>
+      {/if}
+      {@render limitRows(primary)}
+      <ProviderDetails
+        id={family}
+        {history}
+        {settings}
+        {catalog}
+        {reducedMotion}
+        combined={{
+          limits: additional.limits.length ? extraLimits : undefined,
+          hasVisibleLimits: primary.limits.length > 0,
+        }}
+        onToggle={() => {
+          dismiss();
+          onToggle();
+        }}
+      />
+    </div>
     {#if detail && selected}
       {@const pinned = !!detail.trigger}
       <div
@@ -393,7 +396,9 @@
   {/if}
 </section>
 {#if showAccounts}
-  {@render children()}
+  <div transition:slide={springMotion(reducedMotion)}>
+    {@render children()}
+  </div>
 {/if}
 
 <style>
