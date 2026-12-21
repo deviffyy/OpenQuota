@@ -901,7 +901,6 @@
                   {periods}
                   refreshing={state?.refreshing}
                   providerId={provider.id}
-                  profileOnly={catalog.isBrowserProfile(provider.id)}
                   refreshedAt={snapshot.refreshedAt}
                 />
               {/key}

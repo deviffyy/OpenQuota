@@ -39,6 +39,7 @@ vi.mock('@tauri-apps/api/window', () => ({
 }));
 
 type InvokeArgs = {
+  kind?: string;
   open?: boolean;
   token?: string;
   settings?: SettingsViewState['settings'];
@@ -903,6 +904,15 @@ describe('OpenQuota dashboard', () => {
       new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
     let finish!: () => void;
     const reports = vi.fn((args?: InvokeArgs) => {
+      if (args?.providerId === active && args.kind === 'models')
+        return Promise.resolve({
+          group: 'model',
+          start: day(29),
+          end: day(0),
+          days: {
+            [day(0)]: { total: 1, textTokens: 7, values: { alpha: 1 }, tokens: { alpha: 7 } },
+          },
+        });
       if (args?.providerId === active)
         return Promise.resolve({
           lifetimeTokens: 9999,
@@ -929,16 +939,17 @@ describe('OpenQuota dashboard', () => {
       return fallback(cmd, args);
     }, catalog);
     render(App);
-    const profile = await screen.findByRole('group', { name: 'Profile tokens (UTC)' });
+    const [workspace, profile] = await screen.findAllByRole('group', {
+      name: 'Workspace tokens (UTC)',
+    });
     expect(profile.closest('[data-provider-id]')).toHaveAttribute('data-provider-id', active);
     expect(
-      await within(profile).findByRole('button', { name: /^Last 30 Days: 18 tokens/ }),
+      await within(profile).findByRole('button', { name: /^Last 30 Days: 7 tokens/ }),
     ).toBeVisible();
     expect(profile).not.toHaveTextContent(/Profile totals|UTC|workspaces/);
     expect(within(profile).queryByText('9,999')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Profile activity' })).toBeNull();
     finish();
-    const workspace = await screen.findByRole('group', { name: 'Workspace tokens (UTC)' });
     expect(workspace).not.toHaveTextContent(/Workspace tokens|UTC/);
     expect(workspace.closest('[data-provider-id]')).toHaveAttribute('data-provider-id', 'codex');
     expect(await within(workspace).findByText('0 tokens')).toBeVisible();
@@ -955,14 +966,19 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(trigger);
     const popup = within(screen.getByRole('dialog', { name: 'Last 30 Days account usage' }));
     expect(popup.getByRole('heading')).toHaveTextContent(/^Last 30 Days$/);
+    expect(popup.getByRole('button', { name: 'Models' })).toHaveAttribute('aria-pressed', 'true');
+    expect(reports).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: active, kind: 'models', summary: true }),
+    );
+    await fireEvent.click(popup.getByRole('button', { name: 'Profile' }));
     const info = popup.getByRole('img', { name: /Profile totals may include other workspaces/ });
     expect(info).toHaveAttribute('data-tooltip', expect.stringContaining('midnight UTC'));
-    expect(popup.getAllByRole('listitem')).toHaveLength(2);
+    expect(await popup.findAllByRole('listitem')).toHaveLength(2);
     expect(popup.queryByText('9,999')).toBeNull();
-    expect(popup.queryByRole('button', { name: 'Models' })).toBeNull();
+    expect(trigger).toHaveAccessibleName(/^Last 30 Days: 7 tokens/);
     await fireEvent.keyDown(window, { key: 'Escape' });
     expect(trigger).toHaveFocus();
-    expect(reports).toHaveBeenCalledTimes(2);
+    expect(reports).toHaveBeenCalledTimes(3);
   });
 
   it.each([false, true])(
@@ -980,7 +996,7 @@ describe('OpenQuota dashboard', () => {
       const work = structuredClone(codexState);
       work.snapshot!.providerId = active;
       const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
-      const report = vi.fn(async () => ({ daily: { [yesterday]: 42 } }));
+      const report = vi.fn(async () => ({ days: { [yesterday]: { textTokens: 42 } } }));
       mockInvoke((cmd, args) => {
         if (cmd === 'get_app_settings') return Promise.resolve(saved);
         if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
@@ -991,10 +1007,12 @@ describe('OpenQuota dashboard', () => {
       render(App);
       await screen.findByText('Weekly');
       if (showYesterday) {
-        const summary = within(await screen.findByRole('group', { name: 'Profile tokens (UTC)' }));
+        const summary = within(
+          await screen.findByRole('group', { name: 'Workspace tokens (UTC)' }),
+        );
         expect(await summary.findByRole('button', { name: /Yesterday: 42 tokens/ })).toBeVisible();
         expect(summary.getAllByRole('button')).toHaveLength(1);
-      } else expect(screen.queryByRole('group', { name: 'Profile tokens (UTC)' })).toBeNull();
+      } else expect(screen.queryByRole('group', { name: 'Workspace tokens (UTC)' })).toBeNull();
       expect(report).toHaveBeenCalledTimes(showYesterday ? 1 : 0);
     },
   );

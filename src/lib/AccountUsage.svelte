@@ -16,7 +16,6 @@
     providerId,
     refreshedAt,
     now,
-    profileOnly = false,
     periods = ['today', 'yesterday', 'last30Days'],
     refreshing = false,
     local,
@@ -24,7 +23,6 @@
     providerId: string;
     refreshedAt: string;
     now: number;
-    profileOnly?: boolean;
     periods?: Period[];
     refreshing?: boolean;
     local?: { window: Period; label: string; period: UsagePeriod | null };
@@ -35,7 +33,7 @@
   let profile = $state<ProfileActivity>();
   let pending = $state<Partial<Record<Report, boolean>>>({});
   let errors = $state<Partial<Record<Report, string>>>({});
-  const primary = $derived(profileOnly ? 'profile' : 'models');
+  const primary = 'models';
   let selected = $state<Report>('models');
   const reportInfo = $derived(
     selected === 'profile'
@@ -76,7 +74,7 @@
   }
   function reading(period: Period) {
     const counts = days(period)
-      .map((day) => (profileOnly ? profile?.daily[day] : models?.days[day]?.textTokens))
+      .map((day) => models?.days[day]?.textTokens)
       .filter((count): count is number => count !== undefined);
     if (!counts.length) return;
     const total = counts.reduce((sum, count) => sum + count, 0);
@@ -124,7 +122,7 @@
     errors[kind] = '';
     try {
       if (kind === 'profile') {
-        const result = await profileActivity(providerId, refreshedAt, profileOnly);
+        const result = await profileActivity(providerId, refreshedAt);
         if (requests === pending) profile = result;
       } else {
         const result = await activityBreakdown(
@@ -184,7 +182,7 @@
     onReport={(trigger) => reveal(trigger, local.window, true)}
   />
 {:else}
-  {@const source = profileOnly ? 'Profile tokens' : 'Workspace tokens'}
+  {@const source = 'Workspace tokens'}
   <div
     class="account-usage"
     role="group"
@@ -230,7 +228,7 @@
     onEnter={() => clearTimeout(timer)}
     onLeave={leave}
   >
-    {#if pinned && !profileOnly}
+    {#if pinned}
       <div class="period-switcher" role="group" aria-label="Usage reports">
         <span
           class="period-switcher__selection"

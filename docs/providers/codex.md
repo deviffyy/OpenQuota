@@ -103,19 +103,21 @@ didn't report a count for that day. If no daily token counts are available, use
 **View details** to check for other readings.
 
 Hover over the info icon beside the report title to check which usage it covers.
-An automatic login or linked folder shows text tokens in the selected workspace, including
-usage without a per-model breakdown. Browser sign-ins show profile totals from the Codex CLI.
-A profile can span several workspaces, so avoid adding these numbers across cards.
+All cards show text tokens in the selected workspace, including usage without a per-model
+breakdown. A profile can span several workspaces. Its totals are available separately in
+**Profile** and never fill a missing workspace reading.
 
 OpenQuota keeps the summary in memory for up to one hour or until midnight UTC. Refresh
 the account to request an update sooner. Provider rate limits still apply.
 
 If you use only the automatic login, the period rows still show local estimates. Hover over
 an estimate for its local breakdown or select it to load the account report for that period.
-All reports require a verified live account. Browser sign-ins require a Codex CLI version
-that supports profile activity.
+All reports require a verified live account. For browser sign-ins, the CLI must support
+authorizing the report. OpenQuota uses the current session in memory to request the report
+from ChatGPT. The CLI handles renewal and storage. If the member or workspace changes,
+OpenQuota discards the result.
 
-For an automatic login or a linked folder, select a report in the details panel.
+Select a report in the details panel.
 In **Last 30 Days**, use the date menu in **Models** or **Credits** to inspect a reported day.
 
 - **Models** shows turns by model and text tokens when available. A partial breakdown means

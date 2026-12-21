@@ -17,7 +17,14 @@ use tokio::{
     time::timeout,
 };
 
-use super::{activity::ProfileActivity, auth, mapper, CodexError};
+use super::{
+    activity::ProfileActivity,
+    auth,
+    client::{CodexClient, UsageResponse},
+    mapper,
+    reports::Route,
+    CodexError,
+};
 use crate::models::ProviderSnapshot;
 
 mod reset;
@@ -407,6 +414,16 @@ async fn read_activity(
     server: &mut impl Session,
     identity: &str,
 ) -> Result<ProfileActivity, CodexError> {
+    let before = verified_session(server, identity).await?;
+    let result = server.request("account/usage/read", json!({})).await?;
+    let after = sessions(server).await?;
+    if !same_login(&before, active_session(&after)?) {
+        return Err(CodexError::ProfileChanged);
+    }
+    ProfileActivity::parse(&result)
+}
+
+async fn verified_session(server: &mut impl Session, identity: &str) -> Result<Value, CodexError> {
     let before = sessions(server).await?;
     let account = active_session(&before)?;
     let required = |v: &Value| {
@@ -419,12 +436,63 @@ async fn read_activity(
     if auth::member_key_for(&workspace, &user) != identity {
         return Err(CodexError::ProfileChanged);
     }
-    let result = server.request("account/usage/read", json!({})).await?;
-    let after = sessions(server).await?;
-    if !same_login(account, active_session(&after)?) {
+    Ok(account.clone())
+}
+
+// account/usage/read is profile-wide. Use the installed CLI's current ChatGPT
+// authorization only for the selected member's first-party workspace report.
+// No token is returned to the webview, saved, logged or used to refresh a session.
+pub(super) async fn workspace_report(
+    home: &Path,
+    identity: &str,
+    client: CodexClient,
+    route: Route,
+    end: chrono::NaiveDate,
+) -> Result<UsageResponse, CodexError> {
+    let mut server = Server::start(home).await?;
+    let result = read_workspace(&mut server, identity, client, route, end).await;
+    server.stop().await;
+    result
+}
+
+async fn read_workspace(
+    server: &mut impl Session,
+    identity: &str,
+    client: CodexClient,
+    route: Route,
+    end: chrono::NaiveDate,
+) -> Result<UsageResponse, CodexError> {
+    let before = verified_session(server, identity).await?;
+    let workspace = before["selectedWorkspaceAccountId"]
+        .as_str()
+        .ok_or(CodexError::UnverifiedAccount)?
+        .to_owned();
+    let mut status = server
+        .request(
+            "getAuthStatus",
+            json!({"includeToken":true,"refreshToken":false}),
+        )
+        .await?;
+    if status["authMethod"] != "chatgpt" {
+        return Err(CodexError::ReportUnavailable);
+    }
+    let Value::String(token) = status["authToken"].take() else {
+        return Err(CodexError::ReportUnavailable);
+    };
+    let token = zeroize::Zeroizing::new(token);
+    if auth::activity_identity(&token).as_deref() != Some(identity) {
         return Err(CodexError::ProfileChanged);
     }
-    ProfileActivity::parse(&result)
+    let response = tauri::async_runtime::spawn_blocking(move || {
+        client.fetch_activity(route, end, &token, &workspace)
+    })
+    .await
+    .map_err(|_| CodexError::ConnectionFailed)??;
+    let after = sessions(server).await?;
+    if !same_login(&before, active_session(&after)?) {
+        return Err(CodexError::ProfileChanged);
+    }
+    Ok(response)
 }
 
 fn active_session(result: &Value) -> Result<&Value, CodexError> {
@@ -551,6 +619,75 @@ pub(crate) async fn disconnect(home: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_reports_verify_the_member_before_fetch_and_the_session_afterwards() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        struct Mock {
+            authorization: Value,
+            switched: bool,
+            requested: bool,
+        }
+        impl Session for Mock {
+            async fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexError> {
+                match method {
+                    "accountSession/list" => Ok(json!({"sessions":[{
+                        "isActive":true,"sessionId":if self.requested && self.switched {"two"}else{"one"},
+                        "userId":"member","selectedWorkspaceAccountId":"work"
+                    }]})),
+                    "getAuthStatus" => {
+                        assert_eq!(params, json!({"includeToken":true,"refreshToken":false}));
+                        self.requested = true;
+                        Ok(self.authorization.take())
+                    }
+                    _ => panic!("unexpected method"),
+                }
+            }
+        }
+        let authorization = |workspace: &str, user: &str| {
+            let claims = json!({"https://api.openai.com/auth":{"chatgpt_account_id":workspace,"chatgpt_user_id":user}});
+            json!({"authMethod":"chatgpt","authToken":format!("mock.{}.test",URL_SAFE_NO_PAD.encode(claims.to_string()))})
+        };
+        let read = |status: Value, switched: bool, serve: bool| {
+            let url = if serve {
+                crate::providers::test_http::serve_once(200, &[], "{}")
+            } else {
+                "http://127.0.0.1:0".to_owned()
+            };
+            let client =
+                CodexClient::with_endpoints(&url, &url, &url, Duration::from_secs(2)).unwrap();
+            let mut session = Mock {
+                authorization: status,
+                switched,
+                requested: false,
+            };
+            tauri::async_runtime::block_on(read_workspace(
+                &mut session,
+                &auth::member_key_for("work", "member"),
+                client,
+                Route::Models,
+                Utc::now().date_naive(),
+            ))
+        };
+        for bad in [
+            authorization("personal", "member"),
+            authorization("work", "other"),
+        ] {
+            assert!(matches!(
+                read(bad, false, false),
+                Err(CodexError::ProfileChanged)
+            ));
+        }
+        assert!(matches!(
+            read(json!({"authMethod":"apikey"}), false, false),
+            Err(CodexError::ReportUnavailable)
+        ));
+        assert!(matches!(
+            read(authorization("work", "member"), true, true),
+            Err(CodexError::ProfileChanged)
+        ));
+        assert!(read(authorization("work", "member"), false, true).is_ok());
+    }
 
     #[test]
     fn profile_activity_does_not_cross_a_workspace_switch_or_request_thread_data() {

@@ -42,6 +42,7 @@ impl CodexClient {
         timeout: Duration,
     ) -> Result<Self, CodexError> {
         let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(8))
             .timeout(timeout)
             .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))

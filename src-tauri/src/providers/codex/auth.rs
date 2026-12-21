@@ -294,6 +294,20 @@ fn parse_auth_document(text: &str) -> Option<Value> {
     })
 }
 
+// Only use these claims to reject mismatched CLI sessions. The provider
+// authenticates the request and checks workspace access.
+pub(super) fn activity_identity(token: &str) -> Option<String> {
+    let claims = jwt_payload(token)?;
+    let auth = claims.get("https://api.openai.com/auth")?;
+    let workspace = nonempty_lowercase(auth["chatgpt_account_id"].as_str()?)?;
+    let member = nonempty_lowercase(
+        auth.get("chatgpt_user_id")
+            .or_else(|| auth.get("user_id"))?
+            .as_str()?,
+    )?;
+    Some(member_key_for(&workspace, &member))
+}
+
 fn jwt_payload(token: &str) -> Option<Value> {
     let payload = token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;

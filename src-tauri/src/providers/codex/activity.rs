@@ -215,20 +215,30 @@ impl CodexProfiles {
         route: Route,
         key: &str,
     ) -> Result<Activity, CodexError> {
+        let end = chrono::Utc::now().date_naive();
         let candidates = if id == "codex" {
             CodexAuthState::load_candidates()?
         } else {
             let profile = self.resolve(id, identity)?;
             if profile.browser {
-                if route != Route::Profile {
-                    return Err(CodexError::ReportUnavailable);
-                }
-                return tauri::async_runtime::block_on(browser::activity(&profile.home, identity))
+                if route == Route::Profile {
+                    return tauri::async_runtime::block_on(browser::activity(
+                        &profile.home,
+                        identity,
+                    ))
                     .map(Activity::Profile);
+                }
+                let response = tauri::async_runtime::block_on(browser::workspace_report(
+                    &profile.home,
+                    identity,
+                    self.client.clone(),
+                    route,
+                    end,
+                ))?;
+                return self.parse_report(response, route, end, key);
             }
             vec![profile.login(Some(identity))?]
         };
-        let end = chrono::Utc::now().date_naive();
         for auth in candidates
             .into_iter()
             .filter(|auth| auth.profile_key().as_deref() == Some(identity))
@@ -244,28 +254,34 @@ impl CodexProfiles {
             if auth.reload()?.profile_key().as_deref() != Some(identity) {
                 return Err(CodexError::AccountChanged);
             }
-            match response.status {
-                StatusCode::UNAUTHORIZED => continue,
-                StatusCode::FORBIDDEN => return Err(CodexError::AccessDenied),
-                StatusCode::NOT_FOUND => return Err(CodexError::ReportUnavailable),
-                StatusCode::TOO_MANY_REQUESTS => {
-                    return Err(self
-                        .activity_limits
-                        .record(key, response.headers.get("retry-after").map(String::as_str))
-                        .into())
-                }
-                status if status.is_success() => {
-                    return match route {
-                        Route::Profile => {
-                            ProfileActivity::parse(&response.body).map(Activity::Profile)
-                        }
-                        _ => route.parse(&response.body, end).map(Activity::Breakdown),
-                    }
-                }
-                status => return Err(CodexError::RequestFailed(status.as_u16())),
+            if response.status != StatusCode::UNAUTHORIZED {
+                return self.parse_report(response, route, end, key);
             }
         }
         Err(CodexError::SessionExpired)
+    }
+
+    fn parse_report(
+        &self,
+        response: super::client::UsageResponse,
+        route: Route,
+        end: NaiveDate,
+        key: &str,
+    ) -> Result<Activity, CodexError> {
+        match response.status {
+            StatusCode::UNAUTHORIZED => Err(CodexError::SessionExpired),
+            StatusCode::FORBIDDEN => Err(CodexError::AccessDenied),
+            StatusCode::NOT_FOUND => Err(CodexError::ReportUnavailable),
+            StatusCode::TOO_MANY_REQUESTS => Err(self
+                .activity_limits
+                .record(key, response.headers.get("retry-after").map(String::as_str))
+                .into()),
+            status if status.is_success() => match route {
+                Route::Profile => ProfileActivity::parse(&response.body).map(Activity::Profile),
+                _ => route.parse(&response.body, end).map(Activity::Breakdown),
+            },
+            status => Err(CodexError::RequestFailed(status.as_u16())),
+        }
     }
 }
 
