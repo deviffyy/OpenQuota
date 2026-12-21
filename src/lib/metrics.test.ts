@@ -72,12 +72,47 @@ describe('provider catalog index', () => {
     });
 
     it('keeps group and account order without modifying the stored layout', () => {
-      const items = [id, 'claude', 'codex'].map((key) => ({ provider: { id: key } }));
+      const items = [id, 'claude', 'codex'].map((id) => ({ id }));
       expect(catalog.groupAccounts(items)).toEqual([
         ['codex', [items[0], items[2]]],
         ['claude', [items[1]]],
       ]);
       expect(catalog.accountTitle(id, { providers: { [id]: work } }, {}, true).name).toBe(email);
+    });
+
+    it('keeps placeholders for a single login or a waiting profile and accepts both forms of extra usage', () => {
+      const index = new ProviderCatalogIndex(providerCatalog);
+      const waiting = {
+        ...codexState.snapshot!,
+        providerId: 'claude',
+        quotas: [],
+        valueMetrics: [],
+      };
+      const weekly = { ...waiting, quotas: [{ ...codexState.snapshot!.quotas[0], id: 'weekly' }] };
+      expect(index.showsAccountMetric('claude.session', waiting, true)).toBe(true);
+      expect(index.showsAccountMetric('claude.session', weekly)).toBe(true);
+      expect(index.showsAccountMetric('claude.session', weekly, true)).toBe(false);
+      expect(index.showsAccountMetric('claude.extra', weekly, true)).toBe(false);
+      expect(
+        index.showsAccountMetric(
+          'claude.extra',
+          {
+            ...weekly,
+            quotas: [{ ...weekly.quotas[0], id: 'extra' }],
+          },
+          true,
+        ),
+      ).toBe(true);
+      expect(
+        index.showsAccountMetric(
+          'claude.extra',
+          {
+            ...weekly,
+            valueMetrics: [{ ...codexState.snapshot!.valueMetrics[0], id: 'extra' }],
+          },
+          true,
+        ),
+      ).toBe(true);
     });
 
     it('hides missing credits for Codex accounts but keeps a measured zero', () => {

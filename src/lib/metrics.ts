@@ -125,10 +125,10 @@ export class ProviderCatalogIndex {
     return this.provider(family) ? family : id;
   }
 
-  groupAccounts<T extends { provider: { id: string } }>(accounts: T[]) {
+  groupAccounts<T extends { id: string }>(accounts: T[]) {
     const groups = new Map<string, T[]>();
     for (const account of accounts) {
-      const id = this.groupId(account.provider.id);
+      const id = this.groupId(account.id);
       const group = groups.get(id);
       if (group) group.push(account);
       else groups.set(id, [account]);
@@ -185,14 +185,21 @@ export class ProviderCatalogIndex {
     ];
   }
 
-  showsAccountMetric(id: string, snapshot: ProviderSnapshot) {
+  showsAccountMetric(id: string, snapshot: ProviderSnapshot, grouped = false) {
     if (this.isSharedMetric(id)) return false;
     const metric = this.metric(id);
-    if (metric?.hideWhenMissing && metric.source.kind === 'value') {
-      const { sourceId } = metric.source;
-      return snapshot.valueMetrics.some((value) => value.id === sourceId);
-    }
-    return true;
+    if (!metric || !('sourceId' in metric.source)) return true;
+    // Keep placeholders while waiting for the first reading. Plans can report different limits.
+    const { quotas, valueMetrics, statusMetrics } = snapshot;
+    const hasReading = quotas.length || valueMetrics.length || statusMetrics.length;
+    const perAccount = grouped || this.isConnectedProfile(snapshot.providerId);
+    if (!metric.hideWhenMissing && !(perAccount && hasReading)) return true;
+    const { kind, sourceId } = metric.source;
+    if (kind === 'status') return statusMetrics.some((value) => value.id === sourceId);
+    return (
+      (kind !== 'value' && quotas.some((q) => q.id === sourceId)) ||
+      (kind !== 'quota' && valueMetrics.some((value) => value.id === sourceId))
+    );
   }
 
   displayName(id: string, providerNames?: Record<string, string>) {

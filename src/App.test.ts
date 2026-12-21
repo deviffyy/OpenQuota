@@ -413,8 +413,40 @@ describe('OpenQuota dashboard', () => {
       const buttons = summary.getAllByRole('button', { name: /^Move combined/ });
       expect(buttons[0]).toHaveAccessibleName('Move combined Session · 1/2');
       expect(buttons[1]).toHaveAccessibleName('Move combined Weekly');
+      await fireEvent.click(summary.getByRole('button', { name: 'Show Codex accounts' }));
+      const personal = within(screen.getByRole('region', { name: 'Default usage' }));
+      expect(personal.queryByRole('group', { name: 'Session options' })).toBeNull();
+      expect(personal.getByRole('group', { name: 'Weekly options' })).toBeVisible();
+      const update = mocks.listen.mock.calls.find(([event]) => event === 'usage-state')![1];
+      update({ payload: { providers: { codex: codexState, [active]: second } } });
+      expect(await personal.findByRole('group', { name: 'Session options' })).toBeVisible();
+      expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
     },
   );
+
+  it('offers a labelled disclosure when a linked account reports only on-demand readings', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const { saved, catalog, active } = combinedCodexAccounts();
+    saved.settings.combinedAccounts = [];
+    saved.settings.providerNames = { [active]: 'Work' };
+    const work = structuredClone(codexState);
+    work.snapshot!.providerId = active;
+    work.snapshot!.quotas = [];
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_app_settings') return Promise.resolve(saved);
+      if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+        return Promise.resolve({ providers: { codex: codexState, [active]: work } });
+      return fallback(cmd, args);
+    }, catalog);
+    render(App);
+    const card = within(await screen.findByRole('region', { name: 'Work usage' }));
+    const reveal = card.getByRole('button', { name: 'Show usage' });
+    expect(reveal).toHaveTextContent('Show usage');
+    expect(card.queryByText('No data')).toBeNull();
+    await fireEvent.click(reveal);
+    expect(await card.findByText('Extra Usage')).toBeVisible();
+    expect(card.getByRole('button', { name: 'Show less' })).toBeVisible();
+  });
 
   it.each([false, true])(
     'previews combined readings without expanding the card (privacy %s)',

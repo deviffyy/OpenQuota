@@ -143,31 +143,22 @@
         !viewState.providers[provider.id]?.covered,
     ),
   );
-  const dashboardProviders = $derived(
-    enabledProviders.map((provider) => {
-      const state = viewState.providers[provider.id];
-      const snapshot = state?.snapshot ?? emptyProviderSnapshot(provider.id);
-      return {
-        provider,
-        state,
-        snapshot,
-        alwaysMetrics: provider.metrics.filter(
-          (metric) =>
-            metric.enabled &&
-            metric.section === 'alwaysVisible' &&
-            catalog.showsAccountMetric(metric.id, snapshot),
-        ),
-        demandMetrics: provider.metrics.filter(
-          (metric) =>
-            metric.enabled &&
-            metric.section === 'onDemand' &&
-            catalog.showsAccountMetric(metric.id, snapshot),
-        ),
-        links: catalog.provider(provider.id)?.links ?? [],
-      };
-    }),
-  );
-  type Account = (typeof dashboardProviders)[number];
+  function dashboardAccount(provider: ProviderLayout, grouped: boolean) {
+    const state = viewState.providers[provider.id];
+    const snapshot = state?.snapshot ?? emptyProviderSnapshot(provider.id);
+    const metrics = provider.metrics.filter(
+      (metric) => metric.enabled && catalog.showsAccountMetric(metric.id, snapshot, grouped),
+    );
+    return {
+      provider,
+      state,
+      snapshot,
+      alwaysMetrics: metrics.filter((metric) => metric.section === 'alwaysVisible'),
+      demandMetrics: metrics.filter((metric) => metric.section === 'onDemand'),
+      links: catalog.provider(provider.id)?.links ?? [],
+    };
+  }
+  type Account = ReturnType<typeof dashboardAccount>;
   function liveReading(providerId: string, name: string) {
     const state = viewState.providers[providerId];
     if (
@@ -190,9 +181,9 @@
     );
   }
   const groups = $derived(
-    catalog.groupAccounts(dashboardProviders).map(([id, accounts]) => ({
+    catalog.groupAccounts(enabledProviders).map(([id, providers]) => ({
       id,
-      accounts,
+      accounts: providers.map((provider) => dashboardAccount(provider, providers.length > 1)),
       hasLocalSource: catalog.hasLocalSource(id, settings),
     })),
   );
@@ -838,15 +829,22 @@
         </div>
       {/each}
       {#if demandMetrics.length > 0 || links.length > 0}
+        {@const showLabel =
+          !provider.expanded &&
+          !alwaysMetrics.length &&
+          demandMetrics.length > 0 &&
+          (grouped || catalog.isConnectedProfile(provider.id))}
         <button
           class="demand-divider"
+          class:labelled={showLabel}
           data-reorder-group={`dashboard-metrics:${provider.id}`}
           data-reorder-id="section:onDemand"
           type="button"
           aria-expanded={provider.expanded}
-          aria-label={provider.expanded ? 'Show less' : 'Show more'}
+          aria-label={showLabel ? undefined : provider.expanded ? 'Show less' : 'Show more'}
           onclick={() => toggleDemandMetrics(provider)}
         >
+          {#if showLabel}Show usage{/if}
           <Icon
             name={provider.expanded ? 'chevron-up' : 'chevron-down'}
             size={10}
@@ -1260,6 +1258,13 @@
       background: none;
       cursor: pointer;
       place-items: center;
+    }
+
+    .demand-divider.labelled {
+      grid-auto-flow: column;
+      justify-content: center;
+      gap: 5px;
+      font-size: 11px;
     }
 
     .demand-metrics {
