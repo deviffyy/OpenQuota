@@ -429,7 +429,7 @@ describe('OpenQuota dashboard', () => {
     },
   );
 
-  it('offers a labelled disclosure when a linked account reports only on-demand readings', async () => {
+  it('shows the only reported readings on a linked card until its primary limit returns', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const { saved, catalog, active } = combinedCodexAccounts();
     saved.settings.combinedAccounts = [];
@@ -445,12 +445,52 @@ describe('OpenQuota dashboard', () => {
     }, catalog);
     render(App);
     const card = within(await screen.findByRole('region', { name: 'Work usage' }));
-    const reveal = card.getByRole('button', { name: 'Show usage' });
-    expect(reveal).toHaveTextContent('Show usage');
+    expect(card.getByText('Extra Usage')).toBeVisible();
+    expect(card.getByText('Rate Limit Resets')).toBeVisible();
     expect(card.queryByText('No data')).toBeNull();
-    await fireEvent.click(reveal);
-    expect(await card.findByText('Extra Usage')).toBeVisible();
-    expect(card.getByRole('button', { name: 'Show less' })).toBeVisible();
+    expect(card.queryByRole('button', { name: 'Show usage' })).toBeNull();
+    const update = mocks.listen.mock.calls.find(([event]) => event === 'usage-state')![1];
+    const restored = {
+      ...work,
+      snapshot: { ...work.snapshot!, quotas: codexState.snapshot!.quotas },
+    };
+    update({ payload: { providers: { codex: codexState, [active]: restored } } });
+    expect(await card.findByRole('group', { name: 'Session options' })).toBeVisible();
+    expect(card.queryByText('Extra Usage')).toBeNull();
+    expect(card.getByRole('button', { name: 'Show more' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
+  });
+
+  it('shows reported limits in an otherwise empty combined summary without duplicating them in details', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const { saved, catalog, active } = combinedCodexAccounts();
+    const first = structuredClone(codexState);
+    first.snapshot!.quotas = [];
+    const work = structuredClone(first);
+    work.snapshot!.providerId = active;
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_app_settings') return Promise.resolve(saved);
+      if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+        return Promise.resolve({ providers: { codex: first, [active]: work } });
+      return fallback(cmd, args);
+    }, catalog);
+    render(App);
+    const card = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
+    expect(card.getByText('Extra Usage')).toBeVisible();
+    expect(card.getByText('Rate Limit Resets')).toBeVisible();
+    expect(card.queryByText('Today')).toBeNull();
+    await fireEvent.click(card.getByRole('button', { name: 'Show more' }));
+    expect(card.getAllByText('Extra Usage')).toHaveLength(1);
+    expect(card.getByText('Today')).toBeVisible();
+    await fireEvent.click(card.getByRole('button', { name: 'Show less' }));
+    const update = mocks.listen.mock.calls.find(([event]) => event === 'usage-state')![1];
+    update({ payload: { providers: { codex: codexState, [active]: work } } });
+    expect(await card.findByRole('button', { name: 'Session · 1/2 by account' })).toBeVisible();
+    await waitFor(() => expect(card.queryByText('Extra Usage')).toBeNull());
+    expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
   });
 
   it.each([false, true])(

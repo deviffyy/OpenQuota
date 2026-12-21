@@ -131,6 +131,7 @@ export function combinedLimits(
   saved: string[] = [],
 ) {
   const groups = new Map<string, Group>();
+  const fallbackKeys = new Set<string>();
   let order: string[] = [];
   for (const { snapshot, alwaysMetrics, demandMetrics } of accounts) {
     const reported: string[] = [];
@@ -138,6 +139,7 @@ export function combinedLimits(
       const source = catalog.metric(layout.id)?.source;
       if (!source || !('sourceId' in source) || source.kind === 'status') continue;
       const always = layout.section === 'alwaysVisible';
+      const fallback = !always && alwaysMetrics.includes(layout);
       const quota =
         source.kind !== 'value' && snapshot.quotas.find((q) => q.id === source.sourceId);
       if (quota) {
@@ -145,6 +147,7 @@ export function combinedLimits(
         reported.push(quota.id);
         // Never pool different periods, currencies or count units.
         const key = JSON.stringify([quota.id, quota.format, quota.unit, quota.periodSeconds]);
+        if (fallback) fallbackKeys.add(key);
         const group = groups.get(key);
         const member = { providerId: snapshot.providerId, data: quota };
         if (group?.kind === 'quota') {
@@ -156,6 +159,7 @@ export function combinedLimits(
         if (!metric?.values.length) continue;
         reported.push(metric.id);
         const key = 'value:' + metric.id;
+        if (fallback) fallbackKeys.add(key);
         const group = groups.get(key);
         const member = { providerId: snapshot.providerId, data: metric };
         if (group?.kind === 'value') {
@@ -172,5 +176,9 @@ export function combinedLimits(
       ? { ...common, ...group, data: combineQuotas(group.members.map((m) => m.data)) }
       : { ...common, ...group, data: combineValues(group.members.map((m) => m.data)) };
   });
+  // Only use the individual cards' fallbacks when the entire summary lacks a primary limit.
+  if (!rows.some((row) => row.always)) {
+    for (const row of rows) row.always = fallbackKeys.has(row.key);
+  }
   return { rows, order: mergeLimitOrder(saved, order) };
 }

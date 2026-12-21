@@ -3,6 +3,49 @@ import { codexState, providerCatalog, settingsState } from '../test/appFixtures'
 import { ProviderCatalogIndex, usageSourceNote } from './metrics';
 
 describe('provider catalog index', () => {
+  it('uses reported limits in saved order instead of empty placeholders on a single account', () => {
+    const catalog = new ProviderCatalogIndex(providerCatalog);
+    const provider = structuredClone(settingsState.settings.providers[0]);
+    provider.metrics = provider.metrics.filter((m) => m.id !== 'codex.trend');
+    const before = structuredClone(provider);
+    const snapshot = structuredClone(codexState.snapshot!);
+    snapshot.quotas = ['sparkWeekly', 'spark'].map((id) => ({ ...snapshot.quotas[0], id }));
+    snapshot.valueMetrics = [];
+
+    const { alwaysMetrics, demandMetrics } = catalog.accountMetrics(provider, snapshot);
+    expect(alwaysMetrics.map((m) => m.id)).toEqual(['codex.spark', 'codex.sparkWeekly']);
+    expect(demandMetrics.map((m) => m.id)).toEqual([
+      'codex.today',
+      'codex.yesterday',
+      'codex.last30',
+    ]);
+    expect(provider).toEqual(before);
+
+    provider.metrics.find((m) => m.id === 'codex.spark')!.enabled = false;
+    expect(catalog.accountMetrics(provider, snapshot).alwaysMetrics.map((m) => m.id)).toEqual([
+      'codex.sparkWeekly',
+    ]);
+  });
+
+  it('respects a deliberately collapsed layout and leaves a visible trend in place', () => {
+    const catalog = new ProviderCatalogIndex(providerCatalog);
+    const provider = structuredClone(settingsState.settings.providers[0]);
+    provider.metrics = provider.metrics.filter((m) =>
+      ['codex.trend', 'codex.credits'].includes(m.id),
+    );
+    const snapshot = { ...codexState.snapshot!, quotas: [] };
+    const [trend, credits] = provider.metrics;
+    expect(catalog.accountMetrics(provider, snapshot)).toEqual({
+      alwaysMetrics: [trend],
+      demandMetrics: [credits],
+    });
+    trend.enabled = false;
+    expect(catalog.accountMetrics(provider, snapshot)).toEqual({
+      alwaysMetrics: [],
+      demandMetrics: [credits],
+    });
+  });
+
   describe('account titles', () => {
     const id = 'codex@1234abcd';
     const email = 'work@example.invalid';

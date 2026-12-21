@@ -2,6 +2,7 @@ import { providerFamily } from './providerIconPaths';
 import type {
   AppSettings,
   MetricDefinition,
+  MetricLayout,
   ProviderCatalog,
   ProviderDefinition,
   ProviderLayout,
@@ -68,10 +69,7 @@ export class ProviderCatalogIndex {
           throw new Error(`Duplicate metric definition: ${metric.id}`);
         }
         this.#metricsById.set(metric.id, metric);
-        if (
-          this.sharedFamilies.has(providerFamily(provider.id)) &&
-          (metric.source.kind === 'usage' || metric.source.kind === 'trend')
-        )
+        if (this.sharedFamilies.has(providerFamily(provider.id)) && this.isLocalUsage(metric.id))
           this.#sharedMetrics.add(metric.id);
       }
     }
@@ -185,6 +183,32 @@ export class ProviderCatalogIndex {
     ];
   }
 
+  accountMetrics(provider: ProviderLayout, snapshot: ProviderSnapshot, grouped = false) {
+    const enabled = provider.metrics.filter((m) => m.enabled && !this.isSharedMetric(m.id));
+    const primary = enabled.filter((m) => m.section === 'alwaysVisible');
+    const details = enabled.filter((m) => m.section === 'onDemand');
+    const reported = (m: MetricLayout) => this.hasReading(m.id, snapshot);
+
+    // Only fill a missing primary section. An intentionally empty one stays collapsed.
+    if (primary.length && !primary.some((m) => this.isLocalUsage(m.id) || reported(m))) {
+      const readings = details.filter(reported);
+      if (readings.length) {
+        return {
+          alwaysMetrics: readings,
+          demandMetrics: details.filter((m) => this.isLocalUsage(m.id)),
+        };
+      }
+    }
+
+    const visible = (m: MetricLayout) => this.showsAccountMetric(m.id, snapshot, grouped);
+    return { alwaysMetrics: primary.filter(visible), demandMetrics: details.filter(visible) };
+  }
+
+  private isLocalUsage(id: string) {
+    const kind = this.metric(id)?.source.kind;
+    return kind === 'usage' || kind === 'trend';
+  }
+
   showsAccountMetric(id: string, snapshot: ProviderSnapshot, grouped = false) {
     if (this.isSharedMetric(id)) return false;
     const metric = this.metric(id);
@@ -194,11 +218,19 @@ export class ProviderCatalogIndex {
     const hasReading = quotas.length || valueMetrics.length || statusMetrics.length;
     const perAccount = grouped || this.isConnectedProfile(snapshot.providerId);
     if (!metric.hideWhenMissing && !(perAccount && hasReading)) return true;
-    const { kind, sourceId } = metric.source;
+    return this.hasReading(id, snapshot);
+  }
+
+  private hasReading(id: string, snapshot: ProviderSnapshot) {
+    const source = this.metric(id)?.source;
+    if (!source || !('sourceId' in source)) return false;
+    const { kind, sourceId } = source;
+    const { quotas, valueMetrics, statusMetrics } = snapshot;
     if (kind === 'status') return statusMetrics.some((value) => value.id === sourceId);
     return (
       (kind !== 'value' && quotas.some((q) => q.id === sourceId)) ||
-      (kind !== 'quota' && valueMetrics.some((value) => value.id === sourceId))
+      (kind !== 'quota' &&
+        valueMetrics.some((value) => value.id === sourceId && value.values.length > 0))
     );
   }
 

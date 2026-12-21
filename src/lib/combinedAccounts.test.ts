@@ -24,6 +24,20 @@ function account(changes: Partial<QuotaWindow> = {}, id = 'codex.session'): Acco
 }
 
 describe('combined account limits', () => {
+  it('keeps manually collapsed rows separate from another account’s fallback limits', () => {
+    const sparse = account();
+    sparse.alwaysMetrics[0].section = 'onDemand';
+    const collapsed = account();
+    collapsed.alwaysMetrics = [];
+    collapsed.demandMetrics = [
+      { id: 'codex.credits', enabled: true, pinned: false, section: 'onDemand' },
+    ];
+    expect(limits(sparse, collapsed)).toMatchObject([
+      { always: true, data: { id: 'session' } },
+      { always: false, data: { id: 'credits' } },
+    ]);
+  });
+
   it('slots newly reported limits before their next shared row without reordering saved limits', () => {
     const saved = ['weekly', 'absent', 'session'];
     expect(mergeLimitOrder(saved, ['session', 'credits', 'extra', 'weekly', 'last'])).toEqual([

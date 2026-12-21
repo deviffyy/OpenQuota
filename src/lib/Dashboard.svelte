@@ -146,15 +146,11 @@
   function dashboardAccount(provider: ProviderLayout, grouped: boolean) {
     const state = viewState.providers[provider.id];
     const snapshot = state?.snapshot ?? emptyProviderSnapshot(provider.id);
-    const metrics = provider.metrics.filter(
-      (metric) => metric.enabled && catalog.showsAccountMetric(metric.id, snapshot, grouped),
-    );
     return {
       provider,
       state,
       snapshot,
-      alwaysMetrics: metrics.filter((metric) => metric.section === 'alwaysVisible'),
-      demandMetrics: metrics.filter((metric) => metric.section === 'onDemand'),
+      ...catalog.accountMetrics(provider, snapshot, grouped),
       links: catalog.provider(provider.id)?.links ?? [],
     };
   }
