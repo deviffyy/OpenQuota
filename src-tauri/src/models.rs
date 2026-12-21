@@ -64,6 +64,8 @@ pub struct MetricValue {
     pub number: f64,
     pub kind: MetricValueKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default)]
     pub estimated: bool,

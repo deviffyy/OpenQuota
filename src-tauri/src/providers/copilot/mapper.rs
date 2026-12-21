@@ -163,6 +163,7 @@ fn org_metrics(body: &Value, report: bool) -> Option<Vec<ValueMetric>> {
                 id: "orgCredits".into(),
                 label: "Org Credits".into(),
                 values: vec![MetricValue {
+                    currency: None,
                     number: credits,
                     kind: MetricValueKind::Count,
                     label: Some("credits".into()),
@@ -174,6 +175,7 @@ fn org_metrics(body: &Value, report: bool) -> Option<Vec<ValueMetric>> {
                 id: "orgSpend".into(),
                 label: "Org Spend".into(),
                 values: vec![MetricValue {
+                    currency: None,
                     number: spend,
                     kind: MetricValueKind::Dollars,
                     label: None,
@@ -256,6 +258,7 @@ fn overage_metric(value: &Value) -> Option<ValueMetric> {
         id: "extra".into(),
         label: "Extra Usage".into(),
         values: vec![MetricValue {
+            currency: None,
             number: count,
             kind: MetricValueKind::Count,
             label: Some("credits".into()),

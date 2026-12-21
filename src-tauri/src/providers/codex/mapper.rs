@@ -346,6 +346,7 @@ fn map_reset_credits(body: &Value, dedicated: Option<&UsageResponse>) -> Option<
         id: "rateLimitResets".into(),
         label: "Rate Limit Resets".into(),
         values: vec![MetricValue {
+            currency: None,
             number: count.floor(),
             kind: MetricValueKind::Count,
             label: Some("available".into()),
@@ -375,12 +376,14 @@ fn credits_metric(remaining: f64) -> ValueMetric {
         label: "Extra Usage".into(),
         values: vec![
             MetricValue {
+                currency: None,
                 number: credits * CREDIT_USD_RATE,
                 kind: MetricValueKind::Dollars,
                 label: None,
                 estimated: true,
             },
             MetricValue {
+                currency: None,
                 number: credits,
                 kind: MetricValueKind::Count,
                 label: Some("credits".into()),

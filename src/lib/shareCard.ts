@@ -1,6 +1,7 @@
 import type { ProviderCatalogIndex } from './metrics';
 import {
   formatMetricNumber,
+  formatMoney,
   formatMetricValue,
   formatSpendValue,
   totalSpendRingCenter,
@@ -126,7 +127,13 @@ export function buildProviderShareRows(
           value: valueMetric
             ? valueMetric.values
                 .map((value) =>
-                  formatMetricValue(value.number, value.kind, 'row', value.label ?? undefined),
+                  formatMetricValue(
+                    value.number,
+                    value.kind,
+                    'row',
+                    value.label ?? undefined,
+                    value.currency,
+                  ),
                 )
                 .join(' · ')
             : 'No data',
@@ -174,7 +181,13 @@ export function buildProviderShareRows(
         value: valueMetric
           ? valueMetric.values
               .map((value) =>
-                formatMetricValue(value.number, value.kind, 'row', value.label ?? undefined),
+                formatMetricValue(
+                  value.number,
+                  value.kind,
+                  'row',
+                  value.label ?? undefined,
+                  value.currency,
+                ),
               )
               .join(' · ')
           : 'No data',
@@ -321,7 +334,7 @@ function quotaShareRow(quota: QuotaWindow, settings: AppSettings, now: number): 
       settings.usageDisplay === 'left' && quota.limitValue !== null
         ? Math.max(0, quota.limitValue - quota.usedValue)
         : quota.usedValue;
-    reading = `$${displayed.toFixed(2)} ${settings.usageDisplay === 'left' ? 'left' : 'spent'}`;
+    reading = `${formatMoney(displayed, quota.unit)} ${settings.usageDisplay === 'left' ? 'left' : 'spent'}`;
     if (quota.limitValue !== null && quota.limitValue > 0) {
       fillPercent = (displayed / quota.limitValue) * 100;
     }

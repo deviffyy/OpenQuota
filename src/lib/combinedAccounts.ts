@@ -110,7 +110,9 @@ function combineValues(metrics: ValueMetric[]): ValueMetric {
   const values: ValueMetric['values'] = [];
   for (const metric of metrics) {
     for (const value of metric.values) {
-      const same = values.find((v) => v.kind === value.kind && v.label === value.label);
+      const same = values.find(
+        (v) => v.kind === value.kind && v.label === value.label && v.currency === value.currency,
+      );
       if (same) {
         same.number += value.number;
         same.estimated ||= value.estimated;

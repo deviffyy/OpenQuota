@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
-  import { formatMetricNumber } from './metricFormat';
+  import { formatMetricNumber, formatMoney } from './metricFormat';
   import {
     formatLimit,
     formatReset,
@@ -64,15 +64,16 @@
     }
     if (quota.format === 'dollars' && quota.usedValue !== null) {
       if (usageDisplay === 'left' && quota.limitValue !== null) {
-        return `$${balance.toFixed(2)} left`;
+        return `${formatMoney(balance, quota.unit)} left`;
       }
-      return `$${quota.usedValue.toFixed(2)} spent`;
+      return `${formatMoney(quota.usedValue, quota.unit)} spent`;
     }
     return `${percentage(usageDisplay === 'used' ? used : remaining)} ${usageDisplay}`;
   });
   const compactValue = $derived.by(() => {
     if (quota.format === 'percent' || quota.usedValue === null) return reading;
     const amount = usageDisplay === 'left' && quota.limitValue !== null ? balance : quota.usedValue;
+    if (quota.format === 'dollars' && quota.unit) return formatMoney(amount, quota.unit);
     return formatMetricNumber(amount, quota.format, 'row');
   });
   const readingTooltip = $derived.by(() => {
@@ -81,8 +82,8 @@
       return `${opposite.toFixed(0)} ${countUnit} ${usageDisplay === 'left' ? 'used' : 'left'}`;
     }
     if (quota.format === 'dollars' && quota.usedValue !== null) {
-      if (usageDisplay === 'left') return `$${quota.usedValue.toFixed(2)} spent`;
-      if (quota.limitValue !== null) return `$${balance.toFixed(2)} left`;
+      if (usageDisplay === 'left') return `${formatMoney(quota.usedValue, quota.unit)} spent`;
+      if (quota.limitValue !== null) return `${formatMoney(balance, quota.unit)} left`;
       return null;
     }
     return usageDisplay === 'left' ? `${percentage(used)} used` : `${percentage(remaining)} left`;

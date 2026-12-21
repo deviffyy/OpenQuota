@@ -13,6 +13,7 @@ export interface QuotaWindow {
 }
 
 export interface MetricValue {
+  currency?: string | null;
   number: number;
   kind: 'count' | 'dollars';
   label?: string | null;

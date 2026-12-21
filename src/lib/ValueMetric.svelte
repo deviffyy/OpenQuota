@@ -38,7 +38,15 @@
 
   const reading = $derived(
     metric?.values
-      .map((value) => formatMetricValue(value.number, value.kind, 'row', value.label ?? undefined))
+      .map((value) =>
+        formatMetricValue(
+          value.number,
+          value.kind,
+          'row',
+          value.label ?? undefined,
+          value.currency,
+        ),
+      )
       .join(' · ') ?? 'No data',
   );
   const tooltip = $derived.by(() => {
@@ -61,7 +69,13 @@
     if (metric.values.some((value) => Math.abs(value.number) >= 1000)) {
       return metric.values
         .map((value) =>
-          formatMetricValue(value.number, value.kind, 'full', value.label ?? undefined),
+          formatMetricValue(
+            value.number,
+            value.kind,
+            'full',
+            value.label ?? undefined,
+            value.currency,
+          ),
         )
         .join(' · ');
     }

@@ -45,13 +45,28 @@ export function formatMetricNumber(
   return (style === 'full' ? fullNumberFormatter : rowNumberFormatter).format(value);
 }
 
+export function formatMoney(amount: number, code?: string | null) {
+  if (!code || code === 'USD') return '$' + amount.toFixed(2);
+  if (!/^[A-Z]{3}$/.test(code)) return '—';
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: code,
+    currencyDisplay: 'code',
+    maximumFractionDigits: 4,
+  }).format(amount);
+}
+
 export function formatMetricValue(
   value: number,
   kind: MetricNumberKind,
   style: MetricNumberStyle,
   label?: string,
+  currency?: string | null,
 ) {
-  const formatted = formatMetricNumber(value, kind, style);
+  const formatted =
+    kind === 'dollars' && currency
+      ? formatMoney(value, currency)
+      : formatMetricNumber(value, kind, style);
   return label ? `${formatted} ${label}` : formatted;
 }
 

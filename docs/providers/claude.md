@@ -33,6 +33,8 @@ Hover over a limit to preview each contributing account’s usage and reset time
 limit name to keep the comparison open. Each percentage averages accounts reporting the
 same limit and period. The reset time is the next known reset. Extra usage adds each account's
 remaining budget separately and keeps uncapped spending on its own row.
+OpenQuota uses the billing currency and decimal places reported for each account.
+It keeps different currencies separate, without converting or adding their amounts.
 Expand the account count to see individual limits and local history.
 
 The tray and menu bar combine matching pinned limits too. Pinning a limit on one account

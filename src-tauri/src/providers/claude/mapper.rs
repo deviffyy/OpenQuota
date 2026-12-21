@@ -67,12 +67,12 @@ pub fn map_usage(
     }
     if let Some(extra) = object.get("extra_usage").and_then(Value::as_object) {
         if extra.get("is_enabled").and_then(Value::as_bool) == Some(true) {
-            if let Some(used_cents) = extra.get("used_credits").and_then(number) {
-                let used = used_cents / 100.0;
+            if let Some((used, scale, currency)) = extra_spend(extra) {
                 let limit = extra
                     .get("monthly_limit")
                     .and_then(number)
-                    .map(|v| v / 100.0);
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.round() / scale);
                 if limit.is_some_and(|value| value > 0.0) {
                     let limit_value = limit.unwrap_or_default();
                     quotas.push(QuotaWindow {
@@ -84,17 +84,18 @@ pub fn map_usage(
                         format: QuotaFormat::Dollars,
                         used_value: Some(used),
                         limit_value: Some(limit_value),
-                        unit: None,
+                        unit: currency,
                         estimated: false,
                         source_note: None,
                     });
-                } else if used > 0.0 {
+                } else {
                     value_metrics.push(ValueMetric {
                         id: "extra".into(),
                         label: "Extra Usage".into(),
                         values: vec![MetricValue {
                             number: used,
                             kind: MetricValueKind::Dollars,
+                            currency,
                             label: Some("spent".into()),
                             estimated: false,
                         }],
@@ -112,6 +113,27 @@ pub fn map_usage(
         quotas,
         value_metrics,
     })
+}
+
+// Amounts are integer minor units. A missing currency means USD on older accounts.
+fn extra_spend(extra: &serde_json::Map<String, Value>) -> Option<(f64, f64, Option<String>)> {
+    let code = match extra.get("currency") {
+        None | Some(Value::Null) => "USD".to_owned(),
+        Some(code) => code.as_str()?.trim().to_ascii_uppercase(),
+    };
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    let digits = match extra.get("decimal_places") {
+        None | Some(Value::Null) => 2.0,
+        Some(value) => number(value)?,
+    };
+    if !(0.0..=4.0).contains(&digits) || digits.fract() != 0.0 {
+        return None;
+    }
+    let scale = 10_f64.powi(digits as i32);
+    let used = number(extra.get("used_credits")?).filter(|n| n.is_finite() && *n >= 0.0)?;
+    Some((used.round() / scale, scale, (code != "USD").then_some(code)))
 }
 
 fn append_window(
@@ -240,6 +262,27 @@ mod tests {
         assert_eq!(mapped.quotas[4].used_percent, 25.0);
         assert_eq!(mapped.quotas[4].used_value, Some(12.5));
         assert!(mapped.value_metrics.is_empty());
+    }
+
+    #[test]
+    fn maps_currency_and_minor_units_without_guessing_invalid_amounts() {
+        let map = |code: &str, digits: i32, cap: Option<u32>| {
+            map_usage(StatusCode::OK,&serde_json::json!({
+            "extra_usage":{"is_enabled":true,"currency":code,"decimal_places":digits,"used_credits":1234,"monthly_limit":cap}
+        }),&ClaudeOAuth::default()).unwrap()
+        };
+        let jpy = map("jpy", 0, Some(5000));
+        assert_eq!(jpy.quotas[0].unit.as_deref(), Some("JPY"));
+        assert_eq!(jpy.quotas[0].used_value, Some(1234.0));
+        assert_eq!(jpy.quotas[0].limit_value, Some(5000.0));
+        let kwd = map("KWD", 3, None);
+        assert_eq!(kwd.value_metrics[0].values[0].number, 1.234);
+        assert_eq!(
+            kwd.value_metrics[0].values[0].currency.as_deref(),
+            Some("KWD")
+        );
+        assert!(map("EURO", 2, None).value_metrics.is_empty());
+        assert!(map("EUR", -3, Some(100)).quotas.is_empty());
     }
 
     #[test]

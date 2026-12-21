@@ -200,11 +200,9 @@ fn resolve(
             expiries_at: Vec::new(),
         };
         for item in values.iter().flat_map(|v| &v.values) {
-            if let Some(existing) = sum
-                .values
-                .iter_mut()
-                .find(|v| v.kind == item.kind && v.label == item.label)
-            {
+            if let Some(existing) = sum.values.iter_mut().find(|v| {
+                v.kind == item.kind && v.label == item.label && v.currency == item.currency
+            }) {
                 existing.number += item.number;
             } else {
                 sum.values.push(item.clone());

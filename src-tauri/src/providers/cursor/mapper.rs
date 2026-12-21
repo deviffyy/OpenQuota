@@ -571,6 +571,7 @@ fn dollar_value(id: &str, label: &str, amount: f64) -> ValueMetric {
         id: id.into(),
         label: label.into(),
         values: vec![MetricValue {
+            currency: None,
             number: amount,
             kind: MetricValueKind::Dollars,
             label: None,

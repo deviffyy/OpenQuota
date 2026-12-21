@@ -109,6 +109,15 @@ describe('combined account limits', () => {
       { kind: 'quota', count: 2, data: { usedValue: 28, limitValue: 100, usedPercent: 25 } },
       { kind: 'value', count: 1, data: { values: [{ number: 3 }] } },
     ]);
+    const euro = extra(4, 20);
+    euro.snapshot.quotas[0].unit = 'EUR';
+    const yen = structuredClone(uncapped);
+    yen.snapshot.valueMetrics[0].values[0].currency = 'JPY';
+    expect(limits(extra(13, 10), euro, uncapped, yen)).toMatchObject([
+      { kind: 'quota', count: 1, data: { limitValue: 10 } },
+      { kind: 'quota', count: 1, data: { limitValue: 20, unit: 'EUR' } },
+      { kind: 'value', data: { values: [{ number: 3 }, { number: 3, currency: 'JPY' }] } },
+    ]);
   });
 
   it('keeps units, source IDs and durations separate and respects hidden rows', () => {

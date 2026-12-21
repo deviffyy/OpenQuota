@@ -412,6 +412,10 @@ fn quota_metric(quota: &QuotaWindow, display: UsageDisplay, combined: bool) -> T
         }
     }
     let used_fraction = (quota.used_percent / 100.0).clamp(0.0, 1.0);
+    let label = match (quota.format, quota.unit.as_deref()) {
+        (QuotaFormat::Dollars, Some(code)) => format!("{} ({code})", quota.label),
+        _ => quota.label.clone(),
+    };
     let display_fraction = match display {
         UsageDisplay::Used => used_fraction,
         UsageDisplay::Left => 1.0 - used_fraction,
@@ -431,7 +435,7 @@ fn quota_metric(quota: &QuotaWindow, display: UsageDisplay, combined: bool) -> T
         format!("{percent:.0}%")
     };
     TrayMetric {
-        detail: format!("{} {value} {word}", quota.label),
+        detail: format!("{label} {value} {word}"),
         value,
         gauge: Some(TrayGauge {
             display_fraction,
@@ -498,6 +502,7 @@ fn render_value_metric(metric: &ValueMetric, tray_suffix: Option<&str>) -> TrayM
 
 fn format_tray_value(value: &MetricValue) -> String {
     let number = match value.kind {
+        MetricValueKind::Dollars if value.currency.is_some() => format_currency(value),
         MetricValueKind::Dollars => format!("${:.0}", value.number),
         MetricValueKind::Count => format_tokens(value.number.max(0.0) as u64),
     };
@@ -508,8 +513,18 @@ fn format_tray_value(value: &MetricValue) -> String {
         .unwrap_or(number)
 }
 
+fn format_currency(value: &MetricValue) -> String {
+    let amount = format!("{:.4}", value.number);
+    format!(
+        "{} {}",
+        value.currency.as_deref().unwrap_or("USD"),
+        amount.trim_end_matches('0').trim_end_matches('.')
+    )
+}
+
 fn format_detail_value(value: &MetricValue) -> String {
     let number = match value.kind {
+        MetricValueKind::Dollars if value.currency.is_some() => format_currency(value),
         MetricValueKind::Dollars => format!("${:.2}", value.number),
         MetricValueKind::Count => format!("{:.0}", value.number),
     };
@@ -1058,12 +1073,14 @@ mod tests {
                     label: "Extra Usage".into(),
                     values: vec![
                         MetricValue {
+                            currency: None,
                             number: 20.0,
                             kind: MetricValueKind::Dollars,
                             label: None,
                             estimated: false,
                         },
                         MetricValue {
+                            currency: None,
                             number: 10.0,
                             kind: MetricValueKind::Count,
                             label: Some("credits".into()),
@@ -1237,12 +1254,14 @@ mod tests {
                 label: "Extra Usage".into(),
                 values: vec![
                     MetricValue {
+                        currency: None,
                         number: 32.84,
                         kind: MetricValueKind::Dollars,
                         label: None,
                         estimated: true,
                     },
                     MetricValue {
+                        currency: None,
                         number: 821.0,
                         kind: MetricValueKind::Count,
                         label: Some("credits".into()),
