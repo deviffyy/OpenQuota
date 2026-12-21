@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
     },
 };
 
@@ -23,7 +23,6 @@ pub const MAX_PINS_PER_PROVIDER: usize = 2;
 #[derive(Debug, Clone)]
 pub struct CredentialDetectionPlan {
     provider_ids: Vec<String>,
-    auto_enable_provider_ids: HashSet<String>,
     replace_fallback: bool,
     enablement_revision: u64,
     credential_revision: u64,
@@ -58,6 +57,7 @@ pub struct SettingsService {
     settings: RwLock<AppSettings>,
     command_mutation: tokio::sync::Mutex<()>,
     credential_mutation: tokio::sync::Mutex<()>,
+    pending_auto_enable: Mutex<HashSet<String>>,
     enablement_revision: AtomicU64,
     credential_revision: AtomicU64,
     settings_revision: AtomicU64,
@@ -84,6 +84,7 @@ impl SettingsService {
             settings: RwLock::new(settings),
             command_mutation: tokio::sync::Mutex::new(()),
             credential_mutation: tokio::sync::Mutex::new(()),
+            pending_auto_enable: Mutex::default(),
             enablement_revision: AtomicU64::new(0),
             credential_revision: AtomicU64::new(0),
             settings_revision: AtomicU64::new(0),
@@ -143,6 +144,7 @@ impl SettingsService {
             settings: RwLock::new(settings),
             command_mutation: tokio::sync::Mutex::new(()),
             credential_mutation: tokio::sync::Mutex::new(()),
+            pending_auto_enable: Mutex::new(auto_enable_provider_ids),
             enablement_revision: AtomicU64::new(0),
             credential_revision: AtomicU64::new(0),
             settings_revision: AtomicU64::new(0),
@@ -152,7 +154,6 @@ impl SettingsService {
         service.activate_launch_accounts()?;
         let plan = CredentialDetectionPlan {
             provider_ids,
-            auto_enable_provider_ids,
             replace_fallback: fresh_install,
             enablement_revision: 0,
             credential_revision: 0,
@@ -550,9 +551,14 @@ impl SettingsService {
         self.storage
             .save_settings_with_account_updates(settings, &account_updates)
             .map_err(|_| "OpenQuota settings could not be saved.".to_owned())?;
-        let enablement_changed = enabled_provider_set(settings) != enabled_before;
+        let enabled_after = enabled_provider_set(settings);
         current.clone_from(settings);
-        if enablement_changed {
+        if enabled_after != enabled_before {
+            // An explicit choice wins over a pending probe for this account only.
+            self.pending_auto_enable
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|id| enabled_before.contains(id) == enabled_after.contains(id));
             self.enablement_revision.fetch_add(1, Ordering::SeqCst);
         }
         self.settings_revision.fetch_add(1, Ordering::SeqCst);
@@ -587,7 +593,6 @@ impl SettingsService {
                 .iter()
                 .map(|provider| provider.id.clone())
                 .collect(),
-            auto_enable_provider_ids: HashSet::new(),
             replace_fallback: true,
             enablement_revision: self.enablement_revision.load(Ordering::SeqCst),
             credential_revision: self.credential_revision.load(Ordering::SeqCst),
@@ -652,8 +657,12 @@ impl SettingsService {
                 }
             }
         } else if credential_revision_matches {
+            let pending = self
+                .pending_auto_enable
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             for provider in &mut next.providers {
-                if plan.auto_enable_provider_ids.contains(&provider.id)
+                if pending.contains(&provider.id)
                     && probe_results.get(&provider.id) == Some(&CredentialProbeStatus::Detected)
                 {
                     provider.enabled = true;
@@ -1898,6 +1907,42 @@ mod tests {
                 .map(String::as_str),
             Some("GPT")
         );
+    }
+
+    #[test]
+    fn a_paused_new_account_stays_paused_when_startup_detection_finishes() {
+        let directory = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
+        let mut saved = default_settings(&catalog(), &HashSet::from(["claude".to_owned()]));
+        saved.known_provider_ids.retain(|id| id != "antigravity");
+        saved.providers.retain(|p| p.id != "antigravity");
+        storage.save_settings(&saved).unwrap();
+        let (service, plan) =
+            SettingsService::new_deferred(storage, catalog_with_claude_account()).unwrap();
+        let id = "claude@1234abcd";
+        for enabled in [true, false] {
+            let mut next = service.get();
+            next.providers
+                .iter_mut()
+                .find(|p| p.id == id)
+                .unwrap()
+                .enabled = enabled;
+            service.update(next).unwrap();
+        }
+        let mut detected = probe_results(&["claude", "antigravity"]);
+        detected.insert(id.into(), CredentialProbeStatus::Detected);
+        let outcome = service
+            .apply_credential_detection(&plan, &detected)
+            .unwrap();
+        let account = outcome
+            .settings
+            .providers
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap();
+        assert!(account.detected);
+        assert!(!account.enabled);
+        assert_eq!(outcome.newly_enabled_provider_ids, ["antigravity"]);
     }
 
     #[test]
