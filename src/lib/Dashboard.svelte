@@ -610,12 +610,8 @@
         {/each}
       {/snippet}
       {#if combined}
-        {@const issue =
-          accounts.find(needsAccountAccess) ??
-          accounts.find((item) => item.state?.error) ??
-          accounts.find((item) => item.state?.stale)}
-        {#snippet accountIssue()}
-          {#if issue}
+        {#snippet accountIssues()}
+          {#each accounts.filter(({ state }) => state?.error || state?.stale) as issue (issue.provider.id)}
             {@const providerId = issue.provider.id}
             {@const name = catalog.accountTitle(
               providerId,
@@ -645,10 +641,10 @@
                 >
               {/if}
             </div>
-          {/if}
+          {/each}
         {/snippet}
         <CombinedLimits
-          {accountIssue}
+          {accountIssues}
           family={id}
           {onCustomizationChange}
           {onReorderStart}

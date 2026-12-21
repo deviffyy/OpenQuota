@@ -26,7 +26,7 @@
     onSettingsChange: (settings: AppSettings) => void;
     onMetricMenu: (event: MouseEvent, sourceId: string) => void;
     onToggle: () => void;
-    accountIssue: Snippet;
+    accountIssues: Snippet;
     children: Snippet;
   }
 
@@ -46,7 +46,7 @@
     onSettingsChange,
     onMetricMenu,
     onToggle,
-    accountIssue,
+    accountIssues,
     children,
   }: Props = $props();
   let showAccounts = $state(false);
@@ -160,7 +160,7 @@
   aria-label={`Combined ${label} limits`}
 >
   {#if !showAccounts}
-    {@render accountIssue()}
+    {@render accountIssues()}
   {/if}
   {#if !rows.length}<div class="combined-empty">
       {refreshing ? 'Refreshing…' : 'No limits available'}

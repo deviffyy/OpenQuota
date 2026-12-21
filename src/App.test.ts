@@ -339,7 +339,7 @@ describe('OpenQuota dashboard', () => {
   );
 
   it.each([false, true])(
-    'opens the right sign-in from combined limits and returns to the dashboard (privacy %s)',
+    'offers each combined account its own fix or retry and clears only the resolved issue (privacy %s)',
     async (hidden) => {
       const fallback = mocks.invoke.getMockImplementation()!;
       const { saved, catalog, active } = combinedCodexAccounts();
@@ -364,12 +364,17 @@ describe('OpenQuota dashboard', () => {
         if (cmd === 'get_app_settings') return Promise.resolve(saved);
         if (cmd === 'get_usage_state' || cmd === 'refresh_usage') return Promise.resolve(data);
         if (cmd === 'refresh_provider_usage')
-          return Promise.resolve({ providers: { codex: codexState } });
+          return Promise.resolve({ providers: { ...data.providers, codex: codexState } });
         return fallback(cmd, args);
       }, catalog);
       render(App);
       const fix = await screen.findByRole('button', { name: 'Fix ' + name });
+      const retry = screen.getByRole('button', { name: 'Retry Default' });
       if (hidden) expect(document.body).not.toHaveTextContent(label);
+      await fireEvent.click(retry);
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      expect(mocks.invoke).toHaveBeenCalledWith('refresh_provider_usage', { providerId: 'codex' });
+      expect(fix).toBeVisible();
       await fireEvent.click(fix);
       expect(screen.getByRole('button', { name: 'Sign in again' })).toBeVisible();
       expect(screen.getByRole('button', { name: 'Use device code' })).toBeVisible();
