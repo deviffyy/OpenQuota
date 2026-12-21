@@ -115,6 +115,8 @@ enum OpenRouterError {
     MissingKey,
     #[error("The OpenRouter API key is invalid. Check it at openrouter.ai/keys.")]
     InvalidKey,
+    #[error("This management key cannot list workspace keys. Check its read access.")]
+    WorkspaceDenied,
     #[error("Could not reach OpenRouter. Check your internet connection.")]
     ConnectionFailed,
     #[error("OpenRouter usage data is temporarily unavailable.")]
@@ -134,6 +136,7 @@ impl From<OpenRouterError> for ProviderError {
                 ProviderErrorKind::Authentication
             }
             OpenRouterError::ConnectionFailed => ProviderErrorKind::Network,
+            OpenRouterError::WorkspaceDenied => ProviderErrorKind::Permission,
             OpenRouterError::RequestFailed(429) | OpenRouterError::RateLimited(_) => {
                 ProviderErrorKind::RateLimited
             }
@@ -191,6 +194,7 @@ impl super::api_key::KeySource for OpenRouterProvider {
         let key = classify(key);
         let mut quotas = Vec::new();
         let mut values = Vec::new();
+        let mut warnings = Vec::new();
         let mut plan = None;
 
         if let EndpointOutcome::Success(data) = &credits {
@@ -199,10 +203,24 @@ impl super::api_key::KeySource for OpenRouterProvider {
             values.extend(mapped.balance);
         }
         if let EndpointOutcome::Success(data) = &key {
-            let mapped = map_key(data);
-            plan = mapped.plan;
-            quotas.extend(mapped.quota);
-            values.extend(mapped.values);
+            if data
+                .get("is_management_key")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                plan = Some("Workspace".into());
+                match mapper::workspace_spend(|offset| self.client.workspace_page(api_key, offset))
+                {
+                    Ok(spend) => values.extend(spend),
+                    Err(error) if values.is_empty() => return Err(error.into()),
+                    Err(error) => warnings.push(format!("Workspace spend unavailable. {error}")),
+                }
+            } else {
+                let mapped = map_key(data);
+                plan = mapped.plan;
+                quotas.extend(mapped.quota);
+                values.extend(mapped.values);
+            }
         }
         if !quotas.is_empty() || !values.is_empty() {
             return Ok(ProviderSnapshot {
@@ -213,7 +231,7 @@ impl super::api_key::KeySource for OpenRouterProvider {
                 status_metrics: Vec::new(),
                 notices: Vec::new(),
                 usage: UsageHistory::default(),
-                warnings: Vec::new(),
+                warnings,
                 refreshed_at: Utc::now(),
             });
         }
@@ -415,6 +433,72 @@ mod tests {
                 .number,
             0.0
         );
+    }
+
+    #[test]
+    fn management_keys_report_workspace_spend_without_account_credit_access() {
+        let credits = test_http::serve_once(403, &[], "{}");
+        let key = test_http::serve_once(
+            200,
+            &[],
+            r#"{"data":{"is_management_key":true,"usage_daily":0,"usage_weekly":0,"usage_monthly":0}}"#,
+        );
+        let keys = test_http::serve_once(
+            200,
+            &[],
+            r#"{"data":[
+            {"hash":"private-a","name":"private-label","usage_daily":1.5,"usage_weekly":2,"usage_monthly":5},
+            {"hash":"private-b","disabled":true,"usage_daily":0,"usage_weekly":3,"usage_monthly":4}
+        ]}"#,
+        );
+        let snapshot = OpenRouterProvider::with_dependencies(
+            auth(Some("management")),
+            OpenRouterClient::for_workspace_test(&credits, &key, &keys),
+        )
+        .refresh()
+        .unwrap();
+        assert_eq!(
+            snapshot
+                .value_metrics
+                .iter()
+                .map(|m| (m.id.as_str(), m.values[0].number))
+                .collect::<Vec<_>>(),
+            [("today", 1.5), ("week", 5.0), ("month", 9.0)]
+        );
+        assert_eq!(snapshot.plan.as_deref(), Some("Workspace"));
+        assert!(!serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains("private-"));
+    }
+
+    #[test]
+    fn restricted_workspace_retains_only_authorized_balance_and_never_reports_zero_spend() {
+        for allowed in [true, false] {
+            let credits = test_http::serve_once(
+                if allowed { 200 } else { 403 },
+                &[],
+                include_str!("fixtures/credits.json"),
+            );
+            let key = test_http::serve_once(
+                200,
+                &[],
+                r#"{"data":{"is_management_key":true,"usage_daily":0}}"#,
+            );
+            let keys = test_http::serve_once(403, &[], "{}");
+            let result = OpenRouterProvider::with_dependencies(
+                auth(Some("management")),
+                OpenRouterClient::for_workspace_test(&credits, &key, &keys),
+            )
+            .refresh();
+            if allowed {
+                let snapshot = result.unwrap();
+                assert_eq!(snapshot.value_metrics.len(), 1);
+                assert_eq!(snapshot.value_metrics[0].id, "balance");
+                assert!(snapshot.warnings[0].contains("read access"));
+            } else {
+                assert_eq!(result.unwrap_err().kind(), ProviderErrorKind::Permission);
+            }
+        }
     }
 
     #[test]

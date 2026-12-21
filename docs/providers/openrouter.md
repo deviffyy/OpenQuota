@@ -22,6 +22,15 @@ system's credential store. OpenQuota can also use `OPENROUTER_API_KEY` or
 For a separate OpenRouter card, [connect an additional API key](../../README.md#additional-api-keys)
 in **Accounts**. The credit balance belongs to the account. Multiple keys may show the same balance.
 
+Standard keys show their own daily, weekly and monthly spending. A **Workspace** card uses a
+management key with permission to [list keys](https://openrouter.ai/docs/api/api-reference/api-keys/list-api-keys).
+It totals spending across the keys returned for that workspace, including disabled and expired
+keys. An organization-wide management key uses the default workspace. These totals can overlap
+with individual key cards. OpenQuota keeps the totals and discards the list after each refresh.
+
+If the workspace cannot read account credits, expand the card to see spending. Incomplete
+or repeated pages leave spending unavailable. A refresh reads up to 50 pages of 100 keys.
+
 ## Troubleshooting
 
 - **Add an API key** — add a key in Customize or provide one through a supported external source.

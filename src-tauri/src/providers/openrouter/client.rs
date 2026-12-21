@@ -8,6 +8,7 @@ use crate::providers::rate_limit::RateLimits;
 
 const CREDITS_URL: &str = "https://openrouter.ai/api/v1/credits";
 const KEY_URL: &str = "https://openrouter.ai/api/v1/key";
+const KEYS_URL: &str = "https://openrouter.ai/api/v1/keys";
 
 #[derive(Debug)]
 pub struct EndpointResponse {
@@ -20,16 +21,18 @@ pub struct OpenRouterClient {
     limits: RateLimits,
     credits_url: String,
     key_url: String,
+    keys_url: String,
 }
 
 impl OpenRouterClient {
     pub fn new() -> Result<Self, OpenRouterError> {
-        Self::with_endpoints(CREDITS_URL, KEY_URL, Duration::from_secs(15))
+        Self::with_endpoints(CREDITS_URL, KEY_URL, KEYS_URL, Duration::from_secs(15))
     }
 
     fn with_endpoints(
         credits_url: &str,
         key_url: &str,
+        keys_url: &str,
         timeout: Duration,
     ) -> Result<Self, OpenRouterError> {
         let client = Client::builder()
@@ -43,6 +46,7 @@ impl OpenRouterClient {
             limits: RateLimits::default(),
             credits_url: credits_url.to_owned(),
             key_url: key_url.to_owned(),
+            keys_url: keys_url.to_owned(),
         })
     }
 
@@ -52,6 +56,20 @@ impl OpenRouterClient {
 
     pub fn fetch_key(&self, api_key: &str) -> Result<EndpointResponse, OpenRouterError> {
         self.fetch(&self.key_url, api_key, "key")
+    }
+
+    pub fn workspace_page(&self, api_key: &str, offset: usize) -> Result<Value, OpenRouterError> {
+        // The management key selects the workspace. Inactive keys can still have spend.
+        let url = format!(
+            "{}?include_disabled=true&include_expired=true&offset={offset}",
+            self.keys_url
+        );
+        let response = self.fetch(&url, api_key, "keys")?;
+        match response.status {
+            StatusCode::OK => Ok(response.body),
+            StatusCode::FORBIDDEN => Err(OpenRouterError::WorkspaceDenied),
+            status => Err(OpenRouterError::RequestFailed(status.as_u16())),
+        }
     }
 
     fn fetch(
@@ -90,6 +108,10 @@ impl OpenRouterClient {
 #[cfg(test)]
 impl OpenRouterClient {
     pub fn for_test(credits_url: &str, key_url: &str, timeout: Duration) -> Self {
-        Self::with_endpoints(credits_url, key_url, timeout).unwrap()
+        Self::with_endpoints(credits_url, key_url, "", timeout).unwrap()
+    }
+
+    pub fn for_workspace_test(credits: &str, key: &str, keys: &str) -> Self {
+        Self::with_endpoints(credits, key, keys, Duration::from_secs(2)).unwrap()
     }
 }
