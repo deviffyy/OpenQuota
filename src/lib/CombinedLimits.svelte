@@ -1,9 +1,14 @@
 <script lang="ts">
-  import { onDestroy, type Snippet } from 'svelte';
+  import { onDestroy, tick, type Snippet } from 'svelte';
   import { flip } from 'svelte/animate';
   import { pointerReorder } from './pointerReorder';
   import { reorderFlip } from './motion';
-  import { combinedLimits, moveCombinedLimit, type AccountReading } from './combinedAccounts';
+  import {
+    combinedLimits,
+    combinedPlan,
+    moveCombinedLimit,
+    type AccountReading,
+  } from './combinedAccounts';
   import type { ProviderCatalogIndex } from './metrics';
   import type { AppSettings, ResetTarget } from './types';
   import Icon from './Icon.svelte';
@@ -26,7 +31,6 @@
     onSettingsChange: (settings: AppSettings) => void;
     onMetricMenu: (event: MouseEvent, sourceId: string) => void;
     onToggle: () => void;
-    accountIssues: Snippet;
     children: Snippet;
   }
 
@@ -46,47 +50,70 @@
     onSettingsChange,
     onMetricMenu,
     onToggle,
-    accountIssues,
     children,
   }: Props = $props();
   let showAccounts = $state(false);
-  let expanded = $state<string | null>(null);
-  let preview = $state<{ key: string; above: boolean; edge: number } | null>(null);
-  let previewPanel = $state<HTMLDivElement>();
+  let detail = $state<{
+    key: string;
+    above: boolean;
+    edge: number;
+    trigger?: HTMLButtonElement;
+  } | null>(null);
+  let panel = $state<HTMLDivElement>();
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function dismissPreview() {
+  function dismiss(restoreFocus = false) {
     clearTimeout(hoverTimer);
-    preview = null;
+    const trigger = detail?.trigger;
+    detail = null;
+    if (restoreFocus) trigger?.focus({ preventScroll: true });
+  }
+
+  function reveal(button: HTMLButtonElement, key: string, pinned = false) {
+    const row = button.closest<HTMLElement>('.limit-row') ?? button;
+    const { top, bottom } = row.getBoundingClientRect();
+    const above = top > window.innerHeight - bottom;
+    // Keep the panel flush with its row when crossing from the meter.
+    const edge = Math.floor(above ? window.innerHeight - top : bottom);
+    detail = { key, above, edge, trigger: pinned ? button : undefined };
   }
 
   function hoverLimit(event: PointerEvent, key: string) {
-    if (event.pointerType === 'touch' || event.buttons || expanded === key) return;
+    if (event.pointerType === 'touch' || event.buttons || detail?.trigger) return;
     clearTimeout(hoverTimer);
-    if (preview?.key === key) return;
-    preview = null;
-    const target = event.currentTarget as HTMLElement;
+    if (detail?.key === key) return;
+    detail = null;
+    const button = event.currentTarget as HTMLButtonElement;
     hoverTimer = setTimeout(() => {
-      if (!target.isConnected || document.documentElement.classList.contains('is-reordering'))
-        return;
-      const { top, bottom } = target.getBoundingClientRect();
-      const above = top > window.innerHeight - bottom;
-      // Keep the preview flush with the row so crossing to it never hits a sibling.
-      const edge = Math.floor(above ? window.innerHeight - top : bottom);
-      preview = { key, above, edge };
+      if (button.isConnected && !document.documentElement.classList.contains('is-reordering'))
+        reveal(button, key);
     }, 400);
   }
 
   function leaveLimit() {
     clearTimeout(hoverTimer);
-    if (preview) hoverTimer = setTimeout(dismissPreview, 180);
+    if (detail && !detail.trigger) hoverTimer = setTimeout(dismiss, 180);
+  }
+
+  async function toggleLimit(trigger: HTMLButtonElement, key: string) {
+    const closing = detail?.trigger === trigger;
+    dismiss();
+    if (closing) return;
+    reveal(trigger, key, true);
+    await tick();
+    panel?.focus({ preventScroll: true });
   }
 
   function dismissOutside(event: Event) {
-    if (!(event.target instanceof Node && previewPanel?.contains(event.target))) dismissPreview();
+    if (
+      event.target instanceof Node &&
+      (panel?.contains(event.target) || detail?.trigger?.contains(event.target))
+    )
+      return;
+    dismiss();
   }
 
-  onDestroy(dismissPreview);
+  onDestroy(dismiss);
 
   const display = $derived({
     now,
@@ -109,6 +136,7 @@
       }),
   });
   const warningId = $props.id();
+  const plan = $derived(combinedPlan(accounts));
   let showMore = $state(false);
   const { rows, order } = $derived(
     combinedLimits(accounts, catalog, now, settings.combinedLimitOrder?.[family]),
@@ -137,20 +165,36 @@
     ).length,
   );
   const refreshing = $derived(accounts.some(({ state }) => state?.refreshing));
+  const selected = $derived(detail && visible.find((row) => row.key === detail?.key));
+  $effect(() => {
+    if (detail && !selected) dismiss();
+  });
+
+  function limitTitle(row: (typeof rows)[number]) {
+    return row.count === accounts.length
+      ? row.data.label
+      : `${row.data.label} · ${row.count}/${accounts.length}`;
+  }
 </script>
 
-<svelte:document onvisibilitychange={dismissPreview} />
+<svelte:document onvisibilitychange={() => dismiss()} />
 <svelte:window
-  onblur={dismissPreview}
-  onresize={dismissPreview}
+  onblur={() => dismiss()}
+  onresize={() => dismiss()}
   onscrollcapture={(event) => {
-    // A scroll into view can arrive after pointerenter. Position at reveal time.
-    if (preview) dismissOutside(event);
+    if (detail) dismissOutside(event);
   }}
   onpointerdowncapture={dismissOutside}
+  onfocusin={(event) => {
+    if (detail?.trigger) dismissOutside(event);
+  }}
   onkeydowncapture={(event) => {
-    if (preview && event.key === 'Escape') event.preventDefault();
-    dismissPreview();
+    if (!detail?.trigger) clearTimeout(hoverTimer);
+    if (!detail || panel?.querySelector('[role="dialog"]')) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      dismiss(true);
+    } else if (!detail.trigger) dismiss();
   }}
 />
 
@@ -159,192 +203,289 @@
   tabindex="-1"
   aria-label={`Combined ${label} limits`}
 >
-  {#if !showAccounts}
-    {@render accountIssues()}
-  {/if}
-  {#if !rows.length}<div class="combined-empty">
-      {refreshing ? 'Refreshing…' : 'No limits available'}
-    </div>{/if}
-  {#each visible as row (row.key)}
-    {@const source = row.data.id}
-    {@const movable = sources.length > 1 && visible.find((item) => item.data.id === source) === row}
-    {@const title =
-      row.count === accounts.length
-        ? row.data.label
-        : `${row.data.label} · ${row.count}/${accounts.length}`}
-    <div
-      class:metric-context-target={movable}
-      data-reorder-group={movable ? group : undefined}
-      data-reorder-id={movable ? source : undefined}
-      use:pointerReorder={{
-        id: source,
-        group,
-        label: title,
-        disabled: !movable,
-        gripOnly: true,
-        onReorder: (target) => move(source, target),
-        onStart: onReorderStart,
-        onEnd: onReorderEnd,
-      }}
-      animate:flip={reorderFlip(reducedMotion)}
-    >
-      {#snippet heading()}
-        <button
-          type="button"
-          class="limit-toggle"
-          aria-label={`${title} by account`}
-          aria-expanded={expanded === row.key}
-          onclick={() => {
-            dismissPreview();
-            onToggle();
-            showAccounts = false;
-            expanded = expanded === row.key ? null : row.key;
-          }}
-        >
-          {title}
-          <Icon name={expanded === row.key ? 'chevron-up' : 'chevron-down'} size={10} />
-        </button>
-      {/snippet}
-      {#if movable}
-        <button
-          class="metric-reorder-handle"
-          data-reorder-handle
-          data-reorder-touch-handle
-          type="button"
-          aria-label={`Move combined ${title}`}
-          aria-describedby="reorder-instructions"
-          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-          ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
-        >
-      {/if}
-      <div
-        role="group"
-        aria-label={`${title} options`}
-        onpointerenter={(event) => hoverLimit(event, row.key)}
-        onpointerleave={leaveLimit}
-        oncontextmenu={(event) => {
-          dismissPreview();
-          onMetricMenu(event, row.data.id);
-        }}
-      >
-        {#if row.kind === 'quota'}
-          <QuotaMetric quota={{ ...row.data, label: title }} {heading} combined {...meter} />
-        {:else}
-          <ValueMetric label={title} metric={row.data} {heading} resetDates="hidden" {...display} />
-        {/if}
-      </div>
-      {#snippet readings()}
-        {#if row.kind === 'quota'}
-          {#each row.members as member (member.providerId)}
-            {@const name = accountName(member.providerId)}
-            <QuotaMetric quota={{ ...member.data, label: name }} {...meter}>
-              {#snippet heading()}<span class="member" title={name}>{name}</span>{/snippet}
-            </QuotaMetric>
-          {/each}
-        {:else}
-          {#each row.members as member (member.providerId)}
-            {@const name = accountName(member.providerId)}
-            <ValueMetric
-              label={name}
-              metric={member.data}
-              resetDates="inline"
-              resetTarget={expanded === row.key &&
-              source === 'rateLimitResets' &&
-              member.data.expiriesAt.length
-                ? liveReading(member.providerId, name)
-                : undefined}
-              {...display}
-            >
-              {#snippet heading()}<span class="member" title={name}>{name}</span>{/snippet}
-            </ValueMetric>
-          {/each}
-        {/if}
-      {/snippet}
-      {#if expanded === row.key}
-        <div class="limit-members" role="group" aria-label={`${title} by account`}>
-          {@render readings()}
-        </div>
-      {:else if preview?.key === row.key}
-        <div
-          bind:this={previewPanel}
-          class="limit-preview"
-          role="tooltip"
-          aria-label={`${title} by account`}
-          style:top={preview.above ? undefined : preview.edge + 'px'}
-          style:bottom={preview.above ? preview.edge + 'px' : undefined}
-          style:max-height={`calc(100vh - ${preview.edge + 8}px)`}
-          onpointerenter={() => clearTimeout(hoverTimer)}
-          onpointerleave={leaveLimit}
-        >
-          <header>
-            <strong>{row.data.label}</strong><span
-              >{row.count} {row.count === 1 ? 'account' : 'accounts'}</span
-            >
-          </header>
-          <div class="limit-members" inert>{@render readings()}</div>
-        </div>
-      {/if}
-    </div>
-  {/each}
-  <div class="combined-actions">
+  <div class="caption">
     <button
       type="button"
+      class="accounts"
       aria-label={`${showAccounts ? 'Hide' : 'Show'} ${label} accounts`}
       aria-expanded={showAccounts}
       aria-describedby={issues ? warningId : undefined}
+      data-tooltip={showAccounts
+        ? undefined
+        : issues
+          ? 'View accounts that need attention'
+          : 'Percentages average the accounts reporting each limit. Reset times show the next account to reset.'}
       onclick={() => {
+        dismiss();
         onToggle();
-        expanded = null;
         showAccounts = !showAccounts;
       }}
     >
-      {#if issues}
-        <span id={warningId} class="attention" data-tooltip="Check individual accounts">
-          <Icon name="warning" size={12} />{issues}<span hidden>
-            of {accounts.length} accounts need attention</span
+      {#if showAccounts}
+        <Icon name="chevron-left" size={11} /> Back to summary
+      {:else}
+        {accounts.length} accounts
+        {#if issues}
+          <span class="attention"><Icon name="warning" size={12} /></span>
+        {:else if refreshing}
+          <span class="provider-refreshing" aria-label="Refreshing"
+            ><Icon name="refresh" size={12} /></span
           >
-        </span>
+        {:else}
+          <Icon name="chevron-right" size={10} />
+        {/if}
       {/if}
-      {accounts.length} accounts
-      <Icon name={showAccounts ? 'chevron-up' : 'chevron-down'} size={11} />
     </button>
+    {#if issues}<span id={warningId} hidden
+        >{issues} of {accounts.length} accounts need attention</span
+      >{/if}
+    {#if plan && !showAccounts}<span class="plan" title={plan}>{plan}</span>{/if}
+  </div>
+  {#if !showAccounts}
+    {#if !rows.length}
+      <div class="combined-empty">{refreshing ? 'Refreshing…' : 'No limits available'}</div>
+    {/if}
+    {#each visible as row (row.key)}
+      {@const source = row.data.id}
+      {@const movable =
+        sources.length > 1 && visible.find((item) => item.data.id === source) === row}
+      {@const title = limitTitle(row)}
+      <div
+        class:metric-context-target={movable}
+        data-reorder-group={movable ? group : undefined}
+        data-reorder-id={movable ? source : undefined}
+        use:pointerReorder={{
+          id: source,
+          group,
+          label: title,
+          disabled: !movable,
+          gripOnly: true,
+          onReorder: (target) => move(source, target),
+          onStart: onReorderStart,
+          onEnd: onReorderEnd,
+        }}
+        animate:flip={reorderFlip(reducedMotion)}
+      >
+        {#snippet heading()}
+          <button
+            type="button"
+            class="limit-toggle"
+            aria-label={`${title} by account`}
+            aria-expanded={!!detail?.trigger && selected === row}
+            onpointerenter={(event) => hoverLimit(event, row.key)}
+            onpointerleave={leaveLimit}
+            onclick={(event) => toggleLimit(event.currentTarget, row.key)}
+          >
+            <span>{row.data.label}</span>
+            {#if row.count !== accounts.length}<small>{row.count}/{accounts.length}</small>{/if}
+          </button>
+        {/snippet}
+        {#if movable}
+          <button
+            class="metric-reorder-handle"
+            data-reorder-handle
+            data-reorder-touch-handle
+            type="button"
+            aria-label={`Move combined ${title}`}
+            aria-describedby="reorder-instructions"
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+            ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
+          >
+        {/if}
+        <div
+          class="limit-row"
+          class:active={selected === row}
+          role="group"
+          aria-label={`${title} options`}
+          oncontextmenu={(event) => {
+            dismiss();
+            onMetricMenu(event, row.data.id);
+          }}
+        >
+          {#if row.kind === 'quota'}
+            <QuotaMetric quota={row.data} {heading} combined compact {...meter} />
+          {:else}
+            <ValueMetric
+              label={title}
+              metric={row.data}
+              {heading}
+              resetDates="hidden"
+              {...display}
+            />
+          {/if}
+        </div>
+      </div>
+    {/each}
     {#if hasMore}
       <button
         type="button"
+        class="demand-divider"
+        class:labelled={!visible.length}
         aria-label={`${showMore ? 'Fewer' : 'More'} ${label} limits`}
         aria-expanded={showMore}
         onclick={() => {
+          dismiss();
           onToggle();
-          if (showMore && rows.some((row) => !row.always && row.key === expanded)) expanded = null;
           showMore = !showMore;
-        }}>{showMore ? 'Less' : 'More limits'}</button
+        }}
       >
+        {#if !visible.length}Show usage{/if}
+        <Icon name={showMore ? 'chevron-up' : 'chevron-down'} size={10} strokeWidth={2.2} />
+      </button>
     {/if}
-  </div>
+    {#if detail && selected}
+      {@const pinned = !!detail.trigger}
+      <div
+        bind:this={panel}
+        class="limit-preview"
+        role={pinned ? 'group' : 'tooltip'}
+        tabindex="-1"
+        aria-label={`${limitTitle(selected)} by account`}
+        style:top={detail.above ? undefined : detail.edge + 'px'}
+        style:bottom={detail.above ? detail.edge + 'px' : undefined}
+        style:max-height={`calc(100vh - ${detail.edge + 8}px)`}
+        onpointerenter={() => clearTimeout(hoverTimer)}
+        onpointerleave={leaveLimit}
+      >
+        <header>
+          <strong>{selected.data.label}</strong>
+          <span>{selected.count} {selected.count === 1 ? 'account' : 'accounts'}</span>
+          {#if pinned}
+            <button type="button" aria-label="Close account details" onclick={() => dismiss(true)}>
+              <Icon name="close" size={12} />
+            </button>
+          {/if}
+        </header>
+        <div class="limit-members" inert={!pinned}>
+          {#if selected.kind === 'quota'}
+            {#each selected.members as member (member.providerId)}
+              {@const name = accountName(member.providerId)}
+              <QuotaMetric quota={{ ...member.data, label: name }} compact {...meter}>
+                {#snippet heading()}<span class="member" title={name}>{name}</span>{/snippet}
+              </QuotaMetric>
+            {/each}
+          {:else}
+            {#each selected.members as member (member.providerId)}
+              {@const name = accountName(member.providerId)}
+              <ValueMetric
+                label={name}
+                metric={member.data}
+                resetDates="inline"
+                resetTarget={pinned &&
+                selected.data.id === 'rateLimitResets' &&
+                member.data.expiriesAt.length
+                  ? liveReading(member.providerId, name)
+                  : undefined}
+                {...display}
+              >
+                {#snippet heading()}<span class="member" title={name}>{name}</span>{/snippet}
+              </ValueMetric>
+            {/each}
+          {/if}
+        </div>
+      </div>
+    {/if}
+  {/if}
 </section>
 {#if showAccounts}
   {@render children()}
 {/if}
 
 <style>
-  .limit-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 0;
-    background: none;
+  .accounts,
+  .limit-toggle,
+  .limit-preview header button {
+    cursor: pointer;
     border: 0;
-    font: inherit;
+    background: none;
+  }
+  .caption,
+  .accounts,
+  .limit-preview header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--secondary);
+    font-size: 11px;
+  }
+  .caption {
+    justify-content: space-between;
+    padding: 0 6px;
+    min-height: 24px;
+  }
+  .accounts {
+    flex-shrink: 0;
+    gap: 3px;
+    padding: 4px 0;
+    font-weight: 500;
+  }
+  .accounts::after {
+    left: 0;
+    transform-origin: left;
+    translate: 50% 0;
+  }
+  .accounts:hover,
+  .limit-preview button:hover {
+    color: var(--text);
+  }
+  .attention {
+    display: flex;
+    color: var(--warning);
+  }
+  .caption .plan,
+  .limit-toggle span,
+  .member,
+  .limit-preview strong {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .combined-empty {
+    padding: 6px;
+    color: var(--secondary);
+    font-size: 12px;
+  }
+  .limit-row {
+    position: relative;
+    cursor: pointer;
+    border-radius: 7px;
+  }
+  .limit-row:hover,
+  .limit-row.active,
+  .limit-row:has(:global(.limit-toggle:focus-visible)) {
+    background: var(--button-hover);
+  }
+  .limit-toggle {
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
+    gap: 4px;
+    padding: 0;
     color: inherit;
+    font: inherit;
+    text-align: left;
+    transform: none;
   }
-  .limit-toggle:hover,
-  .limit-toggle[aria-expanded='true'] {
-    color: var(--meter-fill);
+  .limit-toggle::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
   }
-  .limit-members {
-    margin: 0 10px 6px;
-    background: color-mix(in srgb, var(--text) 4%, transparent);
-    border-radius: 9px;
+  .limit-toggle small {
+    color: var(--secondary);
+    font-size: 10px;
+    font-weight: 400;
+  }
+  .limit-row :global(.value-row) {
+    padding: 0 6px;
+    min-height: var(--limit-height, 31px);
+    align-items: center;
+  }
+  .limit-row :global(.value-row > span:first-child),
+  .limit-members :global(.value-row > span:first-child) {
+    display: flex;
+    min-width: 0;
   }
   .limit-preview {
     position: fixed;
@@ -356,56 +497,43 @@
     border-radius: 12px;
     color: var(--text);
     background: var(--tray);
-    box-shadow: 0 12px 36px rgb(0 0 0 / 28%);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
   }
   .limit-preview header {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    padding: 12px 14px 4px;
-    font-size: 13px;
+    padding: 8px 14px;
+    min-height: 38px;
+    border-bottom: 1px solid var(--separator);
   }
-  .limit-preview header span {
-    font-size: 11px;
-    color: var(--secondary);
-  }
-  .limit-preview .limit-members {
-    background: transparent;
-    margin: 0 0 4px;
-  }
-  .limit-members :global(.metric__heading h2),
-  .limit-members :global(.value-row > span:first-child) {
-    min-width: 0;
-  }
-  .member {
-    display: block;
+  .limit-preview strong {
+    margin-right: auto;
     font-size: 12px;
-    font-weight: 500;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .combined-actions,
-  .combined-actions button,
-  .attention {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .combined-actions {
-    justify-content: space-between;
-    padding-top: 3px;
-  }
-  .combined-actions button,
-  .combined-empty {
-    padding: 4px 0;
-    font-size: 11px;
-    color: var(--secondary);
-  }
-  .combined-actions button:hover {
     color: var(--text);
   }
-  .attention {
-    color: var(--warning);
+  .limit-preview header span {
+    white-space: nowrap;
+  }
+  .limit-preview header button {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border-radius: 5px;
+    color: inherit;
+  }
+  .limit-preview header button:hover {
+    background: var(--button-hover);
+  }
+  .limit-members {
+    --limit-label: 38%;
+    --limit-padding: 14px;
+    padding: 4px 0;
+  }
+  .member {
+    font-size: 12px;
+    font-weight: 500;
+  }
+  :global(:root[data-density='compact']) .combined-limits {
+    --limit-height: 26px;
   }
 </style>

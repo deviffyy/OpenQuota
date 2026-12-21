@@ -74,11 +74,11 @@ export function formatReset(
   now: number,
   mode: 'countdown' | 'exact',
   timeFormat: TimeFormat = 'system',
+  style: 'full' | 'compact' = 'full',
 ) {
-  if (!value) return 'Reset unavailable';
-  const reset = new Date(value).getTime();
-  if (!Number.isFinite(reset)) return 'Reset unavailable';
-  return formatDeadline('Resets', reset, now, mode, timeFormat);
+  const reset = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(reset)) return style === 'compact' ? '—' : 'Reset unavailable';
+  return formatDeadline(style === 'compact' ? null : 'Resets', reset, now, mode, timeFormat);
 }
 
 export function formatExpiry(
@@ -104,7 +104,7 @@ export function formatLimit(
 }
 
 function formatDeadline(
-  prefix: string,
+  prefix: string | null,
   value: number,
   now: number,
   mode: 'countdown' | 'exact',
@@ -112,9 +112,12 @@ function formatDeadline(
 ) {
   const remaining = value - now;
   if (remaining <= 0 || (mode === 'countdown' && remaining <= 5 * 60_000)) {
-    return `${prefix} soon`;
+    return prefix ? `${prefix} soon` : 'Soon';
   }
-  if (mode === 'countdown') return `${prefix} in ${formatDuration(remaining)}`;
+  if (mode === 'countdown') {
+    const duration = formatDuration(remaining);
+    return prefix ? `${prefix} in ${duration}` : duration;
+  }
 
   const date = new Date(value);
   const current = new Date(now);
@@ -126,13 +129,13 @@ function formatDeadline(
     minute: '2-digit',
     hour12: timeFormat === 'system' ? undefined : timeFormat === 'twelveHour',
   });
-  if (dayDifference <= 0) return `${prefix} today at ${time}`;
-  if (dayDifference === 1) return `${prefix} tomorrow at ${time}`;
+  if (dayDifference <= 0) return prefix ? `${prefix} today at ${time}` : time;
+  if (dayDifference === 1 && prefix) return `${prefix} tomorrow at ${time}`;
   const monthDay = new Intl.DateTimeFormat(undefined, {
     month: 'short',
     day: 'numeric',
   }).format(date);
-  return `${prefix} ${monthDay} at ${time}`;
+  return prefix ? `${prefix} ${monthDay} at ${time}` : `${monthDay}\n${time}`;
 }
 
 function formatDuration(milliseconds: number) {

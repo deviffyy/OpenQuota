@@ -11,7 +11,7 @@
   import Icon from './Icon.svelte';
   import MetricRenderer from './MetricRenderer.svelte';
   import CombinedLimits from './CombinedLimits.svelte';
-  import { combinedPlan, withCombinedAccounts } from './combinedAccounts';
+  import { withCombinedAccounts } from './combinedAccounts';
   import LocalHistory from './LocalHistory.svelte';
   import TotalSpend from './TotalSpend.svelte';
   import type { SpendProjection } from './totalSpend';
@@ -565,18 +565,7 @@
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"><Icon name="grip-dots" size={13} /></span
         >
         <h1>{label}</h1>
-        {#if combined}
-          {@const plan = combinedPlan(accounts)}
-          {#if plan}<span class="plan">{plan}</span>{/if}
-          <span
-            class="combined-hint"
-            role="img"
-            aria-label="Combined limits"
-            data-tooltip="Percentages average the accounts reporting each limit. Reset times show the next account to reset."
-          >
-            <Icon name="about" size={12} />
-          </span>
-        {:else}
+        {#if !combined}
           <span class="plan">{accounts.length} accounts</span>
         {/if}
         <button
@@ -597,45 +586,11 @@
     <div class:account-group={grouped || hasLocalSource} class:multi-account={grouped}>
       {#snippet individualAccounts()}
         {#each accounts as account (account.provider.id)}
-          {@render accountCard(account, grouped, id)}
+          {@render accountCard(account, grouped, id, combined)}
         {/each}
       {/snippet}
       {#if combined}
-        {#snippet accountIssues()}
-          {#each accounts.filter(({ state }) => state?.error || state?.stale) as issue (issue.provider.id)}
-            {@const providerId = issue.provider.id}
-            {@const name = catalog.accountTitle(
-              providerId,
-              viewState,
-              settings.providerNames,
-              true,
-            ).name}
-            {@const problem = issue.state?.error
-              ? catalog.connectionLabel(providerId, issue.state)
-              : 'Outdated'}
-            <div class="provider-error-row">
-              <span class="provider-error-row__icon"><Icon name="warning" size={12} /></span>
-              <span class="provider-error-row__message" role="status">{name} · {problem}</span>
-              {#if needsAccountAccess(issue)}
-                <button
-                  type="button"
-                  aria-label={`Fix ${name}`}
-                  onclick={() => onAccounts(providerId)}>Fix</button
-                >
-              {:else}
-                <button
-                  type="button"
-                  aria-label={`Retry ${name}`}
-                  disabled={issue.state?.refreshing}
-                  onclick={(event) =>
-                    void retryProvider(event, providerId, !!issue.state?.refreshing)}>Retry</button
-                >
-              {/if}
-            </div>
-          {/each}
-        {/snippet}
         <CombinedLimits
-          {accountIssues}
           family={id}
           {onCustomizationChange}
           {onReorderStart}
@@ -671,7 +626,7 @@
   </div>
 {/each}
 
-{#snippet accountCard(account: Account, grouped: boolean, groupId: string)}
+{#snippet accountCard(account: Account, grouped: boolean, groupId: string, combined = false)}
   {@const { provider, state, snapshot, alwaysMetrics, demandMetrics, links } = account}
   {@const title = catalog.accountTitle(provider.id, viewState, settings.providerNames, grouped)}
   {@const errorMessage =
@@ -719,7 +674,7 @@
       >
       <h1 title={title.name}>{title.name}</h1>
       {#if title.plan}<span class="plan">{title.plan}</span>{/if}
-      {#if state?.snapshot && state.stale}<span
+      {#if state?.snapshot && state.stale && (!combined || state.error)}<span
           class="status-badge"
           data-tooltip={stalenessTooltip(snapshot.refreshedAt)}
           >Outdated<span class="sr-only">. {stalenessTooltip(snapshot.refreshedAt)}</span></span
@@ -760,15 +715,24 @@
       {#each snapshot.notices as notice (notice.id)}
         <ProviderNoticeRow {notice} />
       {/each}
-      {#if state?.error}
+      {#if state?.error || (combined && state?.stale)}
         <div class="provider-error-row">
           <span class="provider-error-row__icon" aria-hidden="true"
             ><Icon name="warning" size={12} strokeWidth={2} /></span
           >
-          <span class="provider-error-row__message" role="alert">{errorMessage}</span>
+          <span
+            class="provider-error-row__message"
+            role={state.error ? 'alert' : 'status'}
+            data-tooltip={state.error ? undefined : stalenessTooltip(snapshot.refreshedAt)}
+            >{errorMessage || 'Outdated'}</span
+          >
           <span class="provider-error-row__actions">
-            {#if catalog.isConnectedProfile(provider.id) && needsAccountAccess(account)}
-              <button type="button" onclick={() => onAccounts(provider.id)}>Fix</button>
+            {#if (combined || catalog.isConnectedProfile(provider.id)) && needsAccountAccess(account)}
+              <button
+                type="button"
+                aria-label={combined ? `Fix ${title.name}` : undefined}
+                onclick={() => onAccounts(provider.id)}>Fix</button
+              >
             {:else if catalog.supportsApiKeyConfiguration(provider.id) && (state.errorKind === 'authentication' || state.errorKind === 'permission' || state.errorKind === 'credentialStorage')}
               <button
                 type="button"
@@ -1054,11 +1018,6 @@
 {/if}
 
 <style>
-  .combined-hint {
-    display: flex;
-    align-items: center;
-    color: var(--secondary);
-  }
   .account-group {
     background: var(--card);
     border-radius: 12px;

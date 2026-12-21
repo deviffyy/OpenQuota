@@ -368,11 +368,16 @@ describe('OpenQuota dashboard', () => {
         return fallback(cmd, args);
       }, catalog);
       render(App);
+      const accounts = await screen.findByRole('button', { name: 'Show Codex accounts' });
+      expect(accounts).toHaveAccessibleDescription('2 of 2 accounts need attention');
+      expect(screen.queryByRole('button', { name: 'Retry Default' })).toBeNull();
+      await fireEvent.click(accounts);
       const fix = await screen.findByRole('button', { name: 'Fix ' + name });
       const retry = screen.getByRole('button', { name: 'Retry Default' });
       if (hidden) expect(document.body).not.toHaveTextContent(label);
       await fireEvent.click(retry);
       await waitFor(() => expect(retry).not.toBeInTheDocument());
+      expect(accounts).toHaveAccessibleDescription('1 of 2 accounts need attention');
       expect(mocks.invoke).toHaveBeenCalledWith('refresh_provider_usage', { providerId: 'codex' });
       expect(fix).toBeVisible();
       await fireEvent.click(fix);
@@ -466,19 +471,18 @@ describe('OpenQuota dashboard', () => {
       }, catalog);
       render(App);
       const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
-      const row = summary.getByRole('group', { name: 'Session options' });
       const button = summary.getByRole('button', { name: 'Session by account' });
       const preview = () => summary.queryByRole('tooltip', { name: 'Session by account' });
       vi.useFakeTimers();
       try {
-        await fireEvent.pointerEnter(row, { pointerType: 'mouse' });
+        await fireEvent.pointerEnter(button, { pointerType: 'mouse' });
         await vi.advanceTimersByTimeAsync(399);
         expect(preview()).toBeNull();
-        await fireEvent.pointerLeave(row);
+        await fireEvent.pointerLeave(button);
         await vi.advanceTimersByTimeAsync(401);
         expect(preview()).toBeNull();
         const reveal = async () => {
-          await fireEvent.pointerEnter(row, { pointerType: 'mouse' });
+          await fireEvent.pointerEnter(button, { pointerType: 'mouse' });
           await vi.advanceTimersByTimeAsync(400);
           expect(preview()).toBeVisible();
         };
@@ -487,7 +491,7 @@ describe('OpenQuota dashboard', () => {
         expect(preview()!.querySelectorAll('[role="progressbar"]')).toHaveLength(2);
         expect(preview()).toHaveTextContent(hidden ? 'Account 1' : work.accountLabel);
         if (hidden) expect(preview()!.outerHTML).not.toContain(work.accountLabel);
-        await fireEvent.pointerLeave(row);
+        await fireEvent.pointerLeave(button);
         await vi.advanceTimersByTimeAsync(150);
         await fireEvent.pointerEnter(preview()!);
         await vi.advanceTimersByTimeAsync(200);
@@ -499,7 +503,7 @@ describe('OpenQuota dashboard', () => {
         await fireEvent.keyDown(document, { key: 'Escape' });
         expect(preview()).toBeNull();
         expect(mocks.invoke).not.toHaveBeenCalledWith('dismiss_main_window');
-        await fireEvent.pointerEnter(row, { pointerType: 'mouse' });
+        await fireEvent.pointerEnter(button, { pointerType: 'mouse' });
         await fireEvent.scroll(document);
         await vi.advanceTimersByTimeAsync(400);
         expect(preview()).toBeVisible();
@@ -512,11 +516,19 @@ describe('OpenQuota dashboard', () => {
         expect(preview()).toBeNull();
         await reveal();
         await fireEvent.click(button);
-        await fireEvent.pointerLeave(row);
+        await fireEvent.pointerLeave(button);
         await vi.advanceTimersByTimeAsync(400);
         expect(preview()).toBeNull();
         expect(button).toHaveAttribute('aria-expanded', 'true');
-        expect(summary.getByRole('group', { name: 'Session by account' })).toBeVisible();
+        const pinned = summary.getByRole('group', { name: 'Session by account' });
+        expect(pinned).toHaveFocus();
+        await fireEvent.keyDown(pinned, { key: 'Escape' });
+        expect(pinned).not.toBeInTheDocument();
+        expect(button).toHaveFocus();
+        expect(mocks.invoke).not.toHaveBeenCalledWith('dismiss_main_window');
+        await fireEvent.click(button);
+        await fireEvent.pointerDown(document.body);
+        expect(button).toHaveAttribute('aria-expanded', 'false');
         expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
       } finally {
         vi.useRealTimers();
@@ -586,6 +598,7 @@ describe('OpenQuota dashboard', () => {
       return fallback(cmd, args);
     }, catalog);
     render(App);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show Codex accounts' }));
     const retry = await screen.findByRole('button', { name: 'Retry Work' });
     await fireEvent.click(retry);
     await waitFor(() => expect(retry).not.toBeInTheDocument());
@@ -709,7 +722,9 @@ describe('OpenQuota dashboard', () => {
     const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
     expect(screen.getByText('Multiple plans')).toBeVisible();
     expect(summary.getByText('<1% left')).toBeVisible();
-    expect(summary.getByText('Weekly · 1/2')).toBeVisible();
+    expect(summary.getByRole('button', { name: 'Weekly · 1/2 by account' })).toHaveTextContent(
+      '1/2',
+    );
     expect(summary.queryByText('Limit reached')).not.toBeInTheDocument();
     expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
     const expandLimit = async (name: string) => {
@@ -737,7 +752,9 @@ describe('OpenQuota dashboard', () => {
       summary.queryByRole('group', { name: 'Rate Limit Resets by account' }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'work@example.invalid' })).toBeVisible();
+    expect(summary.queryByRole('button', { name: 'Session by account' })).toBeNull();
     await fireEvent.click(summary.getByRole('button', { name: 'Hide Codex accounts' }));
+    expect(summary.getByRole('button', { name: 'Session by account' })).toBeVisible();
     expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
     const options = screen.getByRole('button', { name: 'Codex account options' });
     await fireEvent.click(options);

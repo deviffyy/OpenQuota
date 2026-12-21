@@ -117,6 +117,19 @@ describe('quota pacing', () => {
     );
   });
 
+  it('keeps a compact reset unambiguous across midnight', () => {
+    const start = new Date(2026, 6, 10, 22, 0).getTime();
+    const compact = (time: string | null, mode: 'countdown' | 'exact') =>
+      formatReset(time, start, mode, 'twentyFourHour', 'compact');
+    const later = new Date(start + 90 * 60_000).toISOString();
+    const tomorrow = new Date(start + 14 * 60 * 60_000).toISOString();
+    expect(compact(later, 'countdown')).toBe('1h 30m');
+    expect(compact(later, 'exact')).toBe('23:30');
+    expect(compact(tomorrow, 'exact')).toMatch(/^.+\n12:00$/);
+    expect(compact(null, 'countdown')).toBe('—');
+    expect(compact(new Date(start).toISOString(), 'exact')).toBe('Soon');
+  });
+
   it('honors explicit 12-hour and 24-hour clock preferences', () => {
     const reset = new Date('2026-07-10T18:30:00Z').toISOString();
     const twelveHour = formatReset(reset, now, 'exact', 'twelveHour');
