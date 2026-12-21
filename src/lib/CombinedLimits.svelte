@@ -260,8 +260,12 @@
           label: title,
           disabled: !movable,
           gripOnly: true,
+          touchGripOnly: true,
           onReorder: (target) => move(source, target),
-          onStart: onReorderStart,
+          onStart: () => {
+            dismiss();
+            onReorderStart();
+          },
           onEnd: onReorderEnd,
         }}
         animate:flip={reorderFlip(reducedMotion)}
@@ -270,28 +274,19 @@
           <button
             type="button"
             class="limit-toggle"
+            data-reorder-handle={movable ? '' : undefined}
             aria-label={`${title} by account`}
+            aria-describedby={movable ? 'reorder-instructions' : undefined}
+            aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
             aria-expanded={!!detail?.trigger && selected === row}
             onpointerenter={(event) => hoverLimit(event, row.key)}
             onpointerleave={leaveLimit}
             onclick={(event) => toggleLimit(event.currentTarget, row.key)}
           >
-            <span>{row.data.label}</span>
+            <span data-reorder-touch-handle={movable ? '' : undefined}>{row.data.label}</span>
             {#if row.count !== accounts.length}<small>{row.count}/{accounts.length}</small>{/if}
           </button>
         {/snippet}
-        {#if movable}
-          <button
-            class="metric-reorder-handle"
-            data-reorder-handle
-            data-reorder-touch-handle
-            type="button"
-            aria-label={`Move combined ${title}`}
-            aria-describedby="reorder-instructions"
-            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-            ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
-          >
-        {/if}
         <div
           class="limit-row"
           class:active={selected === row}
@@ -450,9 +445,9 @@
     cursor: pointer;
     border-radius: 7px;
   }
-  .limit-row:hover,
   .limit-row.active,
-  .limit-row:has(:global(.limit-toggle:focus-visible)) {
+  .limit-row:has(:global(.limit-toggle:hover)),
+  .limit-row:not(:hover):has(:global(.limit-toggle:focus-visible)) {
     background: var(--button-hover);
   }
   .limit-toggle {
@@ -466,11 +461,17 @@
     text-align: left;
     transform: none;
   }
-  .limit-toggle::after {
+  .limit-toggle::before {
     content: '';
     position: absolute;
     inset: 0;
     z-index: 1;
+  }
+  /* Keep touch drags on the label so swiping the meter can still scroll. */
+  .limit-toggle span {
+    position: relative;
+    z-index: 1;
+    line-height: 22px;
   }
   .limit-toggle small {
     color: var(--secondary);

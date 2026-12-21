@@ -330,7 +330,8 @@
     const focusFirstItem = event.button !== 2;
     metricMenu = {
       target,
-      trigger: event.target instanceof HTMLButtonElement ? event.target : undefined,
+      trigger:
+        event.target instanceof Element ? (event.target.closest('button') ?? undefined) : undefined,
       x: Math.max(6, Math.min(event.clientX, window.innerWidth - 196)),
       y: Math.max(6, Math.min(event.clientY, window.innerHeight - 154)),
     };

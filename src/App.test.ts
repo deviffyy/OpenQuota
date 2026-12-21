@@ -415,9 +415,9 @@ describe('OpenQuota dashboard', () => {
       }, catalog);
       render(App);
       const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
-      const buttons = summary.getAllByRole('button', { name: /^Move combined/ });
-      expect(buttons[0]).toHaveAccessibleName('Move combined Session · 1/2');
-      expect(buttons[1]).toHaveAccessibleName('Move combined Weekly');
+      const buttons = summary.getAllByRole('button', { name: / by account$/ });
+      expect(buttons[0]).toHaveAccessibleName('Session · 1/2 by account');
+      expect(buttons[1]).toHaveAccessibleName('Weekly by account');
       await fireEvent.click(summary.getByRole('button', { name: 'Show Codex accounts' }));
       const personal = within(screen.getByRole('region', { name: 'Default usage' }));
       expect(personal.queryByRole('group', { name: 'Session options' })).toBeNull();
@@ -556,10 +556,20 @@ describe('OpenQuota dashboard', () => {
     }, catalog);
     render(App);
     const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
-    const handle = summary.getByRole('button', { name: 'Move combined Weekly' });
+    const handle = summary.getByRole('button', { name: 'Weekly by account' });
+    expect(handle).toHaveAccessibleDescription(/Drag to reorder/);
+    expect(handle).toHaveAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+    expect(summary.queryByRole('button', { name: /^Move combined/ })).toBeNull();
+    await fireEvent.contextMenu(within(handle).getByText('Weekly'));
+    await fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Hide for all accounts' }), {
+      key: 'Escape',
+    });
+    expect(handle).toHaveFocus();
     await fireEvent.keyDown(handle, { key: 'ArrowUp', altKey: true });
-    const buttons = summary.getAllByRole('button', { name: /^Move combined/ });
+    const buttons = summary.getAllByRole('button', { name: / by account$/ });
     expect(buttons[0]).toBe(handle);
+    expect(handle).toHaveFocus();
+    expect(handle).toHaveAttribute('aria-expanded', 'false');
     expect(await screen.findByText(/Weekly moved to position 1 of/)).toHaveRole('status');
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith(
