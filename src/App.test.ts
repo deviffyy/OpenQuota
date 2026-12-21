@@ -2715,7 +2715,7 @@ describe('OpenQuota dashboard', () => {
       expect(writeText).toHaveBeenCalledWith(snippet);
       expect(screen.queryByText(/\/Apps\/quota/)).not.toBeInTheDocument();
       const folder = screen.getByRole('button', { name: /Choose Claude Code folder/ });
-      const start = setup ? screen.getByRole('button', { name: 'Set up new profile…' }) : folder;
+      const start = setup ? screen.getByRole('button', { name: 'Choose empty folder…' }) : folder;
       await fireEvent.click(start);
       expect(link).toHaveBeenCalledWith({
         family: 'claude',
@@ -2724,7 +2724,7 @@ describe('OpenQuota dashboard', () => {
       });
       await waitFor(() => expect(start).toBeEnabled());
       await fireEvent.click(
-        setup ? screen.getByRole('button', { name: 'Set up new profile…' }) : folder,
+        setup ? screen.getByRole('button', { name: 'Choose empty folder…' }) : folder,
       );
       expect(await screen.findByRole('heading', { name: 'Claude — Work' })).toBeVisible();
       expect(link).toHaveBeenCalledTimes(2);
@@ -2772,11 +2772,11 @@ describe('OpenQuota dashboard', () => {
       fireEvent.click(await screen.findByRole('button', { name }));
     for (const name of ['Accounts', 'Add account', 'Claude Code']) await click(name);
     expect(setup).not.toHaveBeenCalled();
-    await click('Set up new profile…');
-    await click('Set up new profile…');
+    await click('Choose empty folder…');
+    await click('Choose empty folder…');
     expect(await screen.findByRole('alert')).toHaveTextContent('Choose an empty folder.');
-    await click('Set up new profile…');
-    expect(setup).toHaveBeenLastCalledWith({ family: 'claude', providerId: null, setup: true });
+    await click('Create separate profile');
+    expect(setup).toHaveBeenLastCalledWith({ family: 'claude', providerId: null, create: true });
     const prompt = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')![1];
     const ready = { payload: { id: 'attempt', code: null, opened: false, canOpenClaude: true } };
     prompt(ready);
@@ -2795,7 +2795,7 @@ describe('OpenQuota dashboard', () => {
     expect(writeText).toHaveBeenCalledWith(command);
     expect(screen.queryByText(/tmp\/private/)).not.toBeInTheDocument();
     await click('Cancel setup');
-    await screen.findByRole('button', { name: 'Set up new profile…' });
+    await screen.findByRole('button', { name: 'Create separate profile' });
     prompt(ready);
     expect(screen.queryByText(/Profile ready/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Choose Claude Code folder…' })).toBeVisible();

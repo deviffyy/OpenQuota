@@ -112,11 +112,16 @@ export function claudeStatuslineSettings() {
   return invoke<string>('claude_statusline_settings');
 }
 
-export function linkLocalProfile(family: string, providerId: string | null, setup = false) {
+export function linkLocalProfile(
+  family: string,
+  providerId: string | null,
+  method: 'localProfile' | 'claudeSetup' | 'claudeCreate',
+) {
   return invoke<BootstrapState | null>('link_local_profile', {
     family,
     providerId,
-    ...(setup ? { setup } : {}),
+    ...(method === 'claudeSetup' ? { setup: true } : {}),
+    ...(method === 'claudeCreate' ? { create: true } : {}),
   });
 }
 

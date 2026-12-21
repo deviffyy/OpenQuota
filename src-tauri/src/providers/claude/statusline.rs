@@ -98,6 +98,28 @@ pub(crate) fn profile_command(root: &Path) -> Result<String, &'static str> {
         .ok_or("Choose a folder with a path supported by your terminal.")
 }
 
+// Keep the CLI's files outside the application data directory. Removing a card
+// or uninstalling OpenQuota must never remove a user's Claude Code sessions.
+pub(crate) fn create_profile(home: &Path, settings: &str) -> Result<PathBuf, &'static str> {
+    const ERROR: &str =
+        "Could not create a separate Claude Code profile. Choose an empty folder instead.";
+    let root = home.join(".openquota").join("claude-profiles");
+    fs::create_dir_all(&root).map_err(|_| ERROR)?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let folder = builder
+        .prefix("profile-")
+        .rand_bytes(12)
+        .tempdir_in(root)
+        .map_err(|_| ERROR)?;
+    initialize(folder.path(), settings)?;
+    Ok(folder.keep())
+}
+
 pub(crate) fn initialize(root: &Path, settings: &str) -> Result<String, &'static str> {
     let dir = root
         .canonicalize()
@@ -339,6 +361,35 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::tempdir;
+
+    #[test]
+    fn quick_setup_creates_independent_folders_and_preserves_existing_settings() {
+        let home = tempdir().unwrap();
+        let default = home.path().join(".claude");
+        fs::create_dir(&default).unwrap();
+        fs::write(default.join("settings.json"), "previous").unwrap();
+        let work = create_profile(home.path(), "work").unwrap();
+        let personal = create_profile(home.path(), "personal").unwrap();
+        assert_ne!(work, personal);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(work.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        assert_eq!(
+            fs::read_to_string(work.join("settings.json")).unwrap(),
+            "work"
+        );
+        assert_eq!(
+            fs::read_to_string(personal.join("settings.json")).unwrap(),
+            "personal"
+        );
+        assert_eq!(
+            fs::read_to_string(default.join("settings.json")).unwrap(),
+            "previous"
+        );
+        assert!(!enabled(&work));
+    }
 
     fn login(path: &Path, org: &str) -> String {
         fs::write(path.join(".claude.json"), json!({

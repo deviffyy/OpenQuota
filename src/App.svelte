@@ -311,7 +311,7 @@
   async function changeAccount(action: AccountAction, id?: string, key = '', name?: string) {
     if (accountPending) return false;
     const origin = screen;
-    accountPending = action;
+    accountPending = action === 'claudeCreate' ? 'claudeSetup' : action;
     connectionError = null;
     settingsError = null;
     try {
@@ -350,10 +350,10 @@
         state = await signInCli(family, family === id ? undefined : id, options);
       } else if (action === 'console') state = await signInOpenCode(id);
       else if (action === 'folder') state = await addCodexProfile();
-      else if (action === 'localProfile' || action === 'claudeSetup') {
+      else if (action === 'localProfile' || action === 'claudeSetup' || action === 'claudeCreate') {
         if (!id) return false;
         const family = catalog.groupId(id);
-        state = await linkLocalProfile(family, family === id ? null : id, action === 'claudeSetup');
+        state = await linkLocalProfile(family, family === id ? null : id, action);
       } else if (action === 'credentialFile') state = await linkDevinProfile(id);
       else if (action === 'device') state = await signInCodexWithDevice(id);
       else state = await signInCodex(id);

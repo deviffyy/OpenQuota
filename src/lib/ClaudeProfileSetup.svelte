@@ -10,6 +10,7 @@
     signingIn,
     setupPrompt,
     onSetup,
+    onCreate,
     onChoose,
     onCancel,
   }: {
@@ -17,6 +18,7 @@
     signingIn: boolean;
     setupPrompt: LoginPrompt | null;
     onSetup: () => void;
+    onCreate: () => void;
     onChoose: () => void;
     onCancel: () => void;
   } = $props();
@@ -65,14 +67,21 @@
         class="account-action primary"
         type="button"
         disabled={!settings || pending}
+        onclick={onCreate}
+      >
+        Create separate profile <Icon name="chevron-right" size={13} />
+      </button>
+      <button
+        class="account-action"
+        type="button"
+        disabled={!settings || pending}
         onclick={onSetup}
       >
-        Set up new profile… <Icon name="chevron-right" size={13} />
+        Choose empty folder… <Icon name="chevron-right" size={13} />
       </button>
     </div>
     <p class="account-note">
-      Limits require Claude Code 2.1.80 or later. Choose an empty folder. OpenQuota creates
-      <code>settings.json</code> with the status line there.
+      Limits require Claude Code 2.1.80 or later. A new profile gets its own folder and status line.
     </p>
   {/if}
   <h3 class="account-group-title">Existing profile</h3>

@@ -9,6 +9,7 @@
     | 'folder'
     | 'localProfile'
     | 'claudeSetup'
+    | 'claudeCreate'
     | 'credentialFile'
     | 'workspace'
     | 'apiKey'
@@ -135,6 +136,7 @@
         {setupPrompt}
         {onCancel}
         onSetup={() => onConnect('claudeSetup', 'claude')}
+        onCreate={() => onConnect('claudeCreate', 'claude')}
         onChoose={() => onConnect('localProfile', 'claude')}
       />
     {:else if signingIn}

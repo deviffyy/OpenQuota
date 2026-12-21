@@ -903,15 +903,16 @@ pub fn launch_claude_profile(
 #[tauri::command]
 pub async fn link_local_profile(
     app: AppHandle,
-    popup: State<'_, crate::popup::PopupDismissGuard>,
     service: State<'_, Arc<ProviderService>>,
     settings: State<'_, Arc<SettingsService>>,
     family: String,
     provider_id: Option<String>,
     setup: Option<bool>,
+    create: Option<bool>,
 ) -> Result<Option<BootstrapState>, String> {
     use crate::providers::claude;
-    let setup = setup.unwrap_or_default();
+    let create = create.unwrap_or_default();
+    let setup = setup.unwrap_or_default() || create;
     if setup && (family != "claude" || provider_id.is_some()) {
         return Err("Choose a new Claude Code profile.".into());
     }
@@ -942,22 +943,34 @@ pub async fn link_local_profile(
     } else {
         None
     };
-    let dialog = popup.native_dialog();
-    let Some(folder) = rfd::AsyncFileDialog::new()
-        .set_title(title)
-        .pick_folder()
-        .await
-    else {
-        return Ok(None);
+    let folder = if create {
+        None
+    } else {
+        let popup = app.state::<crate::popup::PopupDismissGuard>();
+        let _dialog = popup.native_dialog();
+        let Some(folder) = rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .pick_folder()
+            .await
+        else {
+            return Ok(None);
+        };
+        Some(folder.path().to_owned())
     };
-    drop(dialog);
-    let folder = folder.path().to_owned();
-    if let Some((cancel, link)) = attempt.as_mut() {
+    let folder = if let Some((cancel, link)) = attempt.as_mut() {
         if cancel.try_recv().is_ok() {
             return Ok(None);
         }
-        let target = folder.clone();
+        let app_handle = app.clone();
         let home = tauri::async_runtime::spawn_blocking(move || {
+            let Some(target) = folder else {
+                let root = app_handle
+                    .path()
+                    .home_dir()
+                    .map_err(|_| "Could not locate your home folder.")?;
+                return claude::statusline::create_profile(&root, &claude_statusline_settings()?)
+                    .map_err(String::from);
+            };
             let home = target
                 .canonicalize()
                 .map_err(|_| "Cannot read that folder.")?;
@@ -985,7 +998,10 @@ pub async fn link_local_profile(
         if !claude::statusline::wait_for_report(&home, cancel).await? {
             return Ok(None);
         }
-    }
+        home
+    } else {
+        folder.ok_or("Choose a profile folder.")?
+    };
     let storage = app.state::<Arc<Storage>>().inner().clone();
     let pricing = app
         .state::<Arc<crate::pricing::PricingStore>>()

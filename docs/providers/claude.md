@@ -59,8 +59,9 @@ After the first response in a session, [Claude Code can report](https://code.cla
 the five-hour and seven-day percentages and reset times. Either window can be absent.
 The status line does not report model-specific limits or plan details.
 
-For a new login, open **Accounts → Add account → Claude Code → Set up new profile…**.
-Choose an empty folder outside your default Claude Code configuration. OpenQuota creates
+For a new login, open **Accounts → Add account → Claude Code → Create separate profile**.
+This creates a private folder under `~/.openquota/claude-profiles` in your home directory.
+Use **Choose empty folder…** if you prefer a specific location. OpenQuota creates
 `settings.json` with the status line in that folder. On Windows, choose **Open Claude Code**
 if the native CLI is installed in its default location. Otherwise copy the launch command
 and run it in PowerShell on Windows or a POSIX shell on macOS or Linux. Sign in through
