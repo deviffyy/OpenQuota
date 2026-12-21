@@ -123,6 +123,7 @@
     id: string;
     x: number;
     y: number;
+    width?: number;
     groupTrigger?: HTMLButtonElement;
   } | null>(null);
   type MetricTarget =
@@ -311,10 +312,12 @@
     }
     const trigger = event.currentTarget as HTMLButtonElement;
     const rect = trigger.getBoundingClientRect();
+    const width = catalog.combinableFamilies.includes(id) ? 208 : 190;
     providerMenu = {
       id,
       groupTrigger: trigger,
-      x: Math.max(6, rect.right - 190),
+      width,
+      x: Math.max(6, rect.right - width),
       y: rect.bottom + 112 > window.innerHeight ? Math.max(6, rect.top - 108) : rect.bottom + 4,
     };
     queueMicrotask(() => focusContextMenu(true));
@@ -897,6 +900,7 @@
     <div
       class="context-menu"
       style={`left:${providerMenu.x}px;top:${providerMenu.y}px`}
+      style:width={providerMenu.width ? providerMenu.width + 'px' : undefined}
       role="menu"
       tabindex="-1"
       onkeydown={handleContextMenuKey}
@@ -914,10 +918,10 @@
               onCustomizationChange(withCombinedAccounts(settings, menuProvider.id, !checked));
             }}
           >
-            <span class="menu-check"
-              >{#if checked}<Icon name="check" size={14} />{/if}</span
-            >
-            Combine {catalog.displayName(menuProvider.id)} accounts
+            <Icon name="layers" size={15} />Combine {catalog.displayName(menuProvider.id)} accounts
+            {#if checked}
+              <span class="menu-check"><Icon name="check" size={13} strokeWidth={2.2} /></span>
+            {/if}
           </button>
         {/if}
       {:else}
@@ -1048,9 +1052,8 @@
     border-radius: 5px;
   }
   .menu-check {
-    width: 15px;
-    display: grid;
-    place-items: center;
+    margin-left: auto;
+    color: var(--meter-fill);
   }
   .provider-section:focus-visible {
     border-radius: 9px;

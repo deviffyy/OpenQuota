@@ -83,6 +83,7 @@
     {#each catalog.combinableFamilies as family (family)}
       {#if visible.filter((p) => catalog.groupId(p.id) === family).length > 1}
         <label class="combine-accounts">
+          <Icon name="layers" size={15} />
           <span>Combine {catalog.displayName(family)} accounts</span>
           <input
             type="checkbox"
@@ -194,12 +195,12 @@
   .combine-accounts {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
     padding: 8px 10px;
     font-size: 12px;
     cursor: pointer;
   }
+  .combine-accounts > span,
   .provider-list-main > span:first-of-type {
     flex: 1;
   }
