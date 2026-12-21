@@ -299,7 +299,14 @@ impl CodexProvider {
                 duplicate.attempted_identity = identity;
                 return Err(duplicate);
             }
-            match self.refresh_candidate(&auth, now, identity.as_deref(), single_account) {
+            let result = self.refresh_candidate(&auth, now, identity.as_deref(), single_account);
+            // Failed requests can retain the last reading, so verify its owner on both paths.
+            if let Some(profile) = &self.profile {
+                profile.login(identity.as_deref())?;
+            } else {
+                Self::ensure_candidate_source_current(&auth, identity.as_deref(), single_account)?;
+            }
+            match result {
                 Ok(snapshot) => {
                     return Ok(ProviderRefresh {
                         snapshot,
@@ -389,11 +396,6 @@ impl CodexProvider {
         } else {
             Default::default()
         };
-        if let Some(profile) = &self.profile {
-            profile.login(account_identity)?;
-        } else {
-            Self::ensure_candidate_source_current(auth, account_identity, single_account)?;
-        }
         Ok(ProviderSnapshot {
             provider_id: id.to_owned(),
             plan: mapped.plan,

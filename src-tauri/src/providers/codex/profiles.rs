@@ -464,6 +464,41 @@ mod tests {
     }
 
     #[test]
+    fn failed_quota_request_cannot_retain_a_reading_after_a_login_switch() {
+        let dir = tempdir().unwrap();
+        let profiles = profiles(dir.path());
+        let home = dir.path().join("cli");
+        for linked in [false, true] {
+            let owner = login(&home, "owner", "team");
+            let provider = CodexProvider {
+                limits: Default::default(),
+                profile: linked.then(|| Profile {
+                    id: "codex@abcdef12".into(),
+                    home: home.clone(),
+                    browser: false,
+                }),
+                account_identity: owner.profile_key(),
+                storage: profiles.storage.clone(),
+                pricing: profiles.pricing.clone(),
+                client: client(429),
+            };
+            // The caller has already loaded the original login for this request.
+            login(&home, "coworker", "team");
+            let failure = provider
+                .refresh_candidates(vec![owner.clone()])
+                .err()
+                .unwrap();
+            assert!(failure.discards_snapshot());
+            assert_eq!(failure.kind(), ProviderErrorKind::Authentication);
+
+            login(&home, "owner", "team");
+            let limited = provider.refresh_candidates(vec![owner]).err().unwrap();
+            assert_eq!(limited.kind(), ProviderErrorKind::RateLimited);
+            assert!(!limited.discards_snapshot());
+        }
+    }
+
+    #[test]
     fn saved_profiles_get_distinct_export_and_notification_labels() {
         let dir = tempdir().unwrap();
         let profiles = profiles(dir.path());
