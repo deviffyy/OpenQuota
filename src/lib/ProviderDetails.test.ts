@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { providerCatalog, settingsState } from '../test/appFixtures';
-import LocalHistory from './LocalHistory.svelte';
+import ProviderDetails from './ProviderDetails.svelte';
 import { ProviderCatalogIndex } from './metrics';
 
 afterEach(cleanup);
@@ -14,7 +14,7 @@ it('keeps periods accessible without a trend and removes the rows when all are h
   const settings = structuredClone(settingsState.settings);
   const metrics = settings.providers[0].metrics;
   for (const metric of metrics) metric.enabled = metric.id === 'codex.today';
-  const { rerender } = render(LocalHistory, {
+  const { rerender } = render(ProviderDetails, {
     id: 'codex',
     catalog,
     settings,

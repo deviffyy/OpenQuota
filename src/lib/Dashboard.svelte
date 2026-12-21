@@ -12,7 +12,7 @@
   import MetricRenderer from './MetricRenderer.svelte';
   import CombinedLimits from './CombinedLimits.svelte';
   import { withCombinedAccounts } from './combinedAccounts';
-  import LocalHistory from './LocalHistory.svelte';
+  import ProviderDetails from './ProviderDetails.svelte';
   import TotalSpend from './TotalSpend.svelte';
   import type { SpendProjection } from './totalSpend';
   import type { ProviderCatalogIndex } from './metrics';
@@ -589,10 +589,21 @@
         {#each accounts as account (account.provider.id)}
           {@render accountCard(account, grouped, id, combined)}
         {/each}
+        {#if hasLocalSource}
+          <ProviderDetails
+            {id}
+            {catalog}
+            {settings}
+            {reducedMotion}
+            history={viewState.sharedUsage?.[id]}
+            onToggle={beginDemandMorph}
+          />
+        {/if}
       {/snippet}
       {#if combined}
         <CombinedLimits
           family={id}
+          history={viewState.sharedUsage?.[id]}
           {onCustomizationChange}
           {onReorderStart}
           {onReorderEnd}
@@ -612,16 +623,6 @@
         />
       {:else}
         {@render individualAccounts()}
-      {/if}
-      {#if hasLocalSource}
-        <LocalHistory
-          {id}
-          {catalog}
-          {settings}
-          {reducedMotion}
-          history={viewState.sharedUsage?.[id]}
-          onToggle={beginDemandMorph}
-        />
       {/if}
     </div>
   </div>

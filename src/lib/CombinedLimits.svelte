@@ -10,13 +10,15 @@
     type AccountReading,
   } from './combinedAccounts';
   import type { ProviderCatalogIndex } from './metrics';
-  import type { AppSettings, ResetTarget } from './types';
+  import type { AppSettings, ResetTarget, UsageHistory } from './types';
   import Icon from './Icon.svelte';
+  import ProviderDetails from './ProviderDetails.svelte';
   import QuotaMetric from './QuotaMetric.svelte';
   import ValueMetric from './ValueMetric.svelte';
 
   interface Props {
     family: string;
+    history?: UsageHistory;
     reducedMotion: boolean;
     onCustomizationChange: (settings: AppSettings) => void;
     onReorderStart: () => void;
@@ -36,6 +38,7 @@
 
   let {
     family,
+    history,
     reducedMotion,
     onCustomizationChange,
     onReorderStart,
@@ -137,19 +140,23 @@
   });
   const warningId = $props.id();
   const plan = $derived(combinedPlan(accounts));
-  let showMore = $state(false);
   const { rows, order } = $derived(
     combinedLimits(accounts, catalog, now, settings.combinedLimitOrder?.[family]),
   );
-  const visible = $derived(
-    rows
-      .filter((row) => row.always || showMore)
-      .sort((a, b) => order.indexOf(a.data.id) - order.indexOf(b.data.id)),
-  );
-  const sources = $derived([...new Set(visible.map((row) => row.data.id))]);
-  const group = $derived(`combined-limits:${family}`);
+  function limitSection(always: boolean) {
+    const limits = rows
+      .filter((row) => row.always === always)
+      .sort((a, b) => order.indexOf(a.data.id) - order.indexOf(b.data.id));
+    return {
+      limits,
+      sources: [...new Set(limits.map((row) => row.data.id))],
+      group: `combined-limits:${family}:${always ? 'alwaysVisible' : 'onDemand'}`,
+    };
+  }
+  const primary = $derived(limitSection(true));
+  const additional = $derived(limitSection(false));
 
-  function move(source: string, target: string) {
+  function move(sources: string[], source: string, target: string) {
     const next = moveCombinedLimit(order, sources, source, target);
     if (next === order) return;
     onCustomizationChange({
@@ -157,7 +164,6 @@
       combinedLimitOrder: { ...settings.combinedLimitOrder, [family]: next },
     });
   }
-  const hasMore = $derived(rows.some((row) => !row.always));
   const issues = $derived(
     accounts.filter(
       ({ state, snapshot }) =>
@@ -165,7 +171,7 @@
     ).length,
   );
   const refreshing = $derived(accounts.some(({ state }) => state?.refreshing));
-  const selected = $derived(detail && visible.find((row) => row.key === detail?.key));
+  const selected = $derived(detail && rows.find((row) => row.key === detail?.key));
   $effect(() => {
     if (detail && !selected) dismiss();
   });
@@ -245,89 +251,93 @@
     {#if !rows.length}
       <div class="combined-empty">{refreshing ? 'Refreshing…' : 'No limits available'}</div>
     {/if}
-    {#each visible as row (row.key)}
-      {@const source = row.data.id}
-      {@const movable =
-        sources.length > 1 && visible.find((item) => item.data.id === source) === row}
-      {@const title = limitTitle(row)}
-      <div
-        class:metric-context-target={movable}
-        data-reorder-group={movable ? group : undefined}
-        data-reorder-id={movable ? source : undefined}
-        use:pointerReorder={{
-          id: source,
-          group,
-          label: title,
-          disabled: !movable,
-          gripOnly: true,
-          touchGripOnly: true,
-          onReorder: (target) => move(source, target),
-          onStart: () => {
-            dismiss();
-            onReorderStart();
-          },
-          onEnd: onReorderEnd,
-        }}
-        animate:flip={reorderFlip(reducedMotion)}
-      >
-        {#snippet heading()}
-          <button
-            type="button"
-            class="limit-toggle"
-            data-reorder-handle={movable ? '' : undefined}
-            aria-label={`${title} by account`}
-            aria-describedby={movable ? 'reorder-instructions' : undefined}
-            aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
-            aria-expanded={!!detail?.trigger && selected === row}
-            onpointerenter={(event) => hoverLimit(event, row.key)}
-            onpointerleave={leaveLimit}
-            onclick={(event) => toggleLimit(event.currentTarget, row.key)}
-          >
-            <span data-reorder-touch-handle={movable ? '' : undefined}>{row.data.label}</span>
-            {#if row.count !== accounts.length}<small>{row.count}/{accounts.length}</small>{/if}
-          </button>
-        {/snippet}
+    {#snippet limitRows({ limits, sources, group }: ReturnType<typeof limitSection>)}
+      {#each limits as row (row.key)}
+        {@const source = row.data.id}
+        {@const movable =
+          sources.length > 1 && limits.find((item) => item.data.id === source) === row}
+        {@const title = limitTitle(row)}
         <div
-          class="limit-row"
-          class:active={selected === row}
-          role="group"
-          aria-label={`${title} options`}
-          oncontextmenu={(event) => {
-            dismiss();
-            onMetricMenu(event, row.data.id);
+          class:metric-context-target={movable}
+          data-reorder-group={movable ? group : undefined}
+          data-reorder-id={movable ? source : undefined}
+          use:pointerReorder={{
+            id: source,
+            group,
+            label: title,
+            disabled: !movable,
+            gripOnly: true,
+            touchGripOnly: true,
+            onReorder: (target) => move(sources, source, target),
+            onStart: () => {
+              dismiss();
+              onReorderStart();
+            },
+            onEnd: onReorderEnd,
           }}
+          animate:flip={reorderFlip(reducedMotion)}
         >
-          {#if row.kind === 'quota'}
-            <QuotaMetric quota={row.data} {heading} combined compact {...meter} />
-          {:else}
-            <ValueMetric
-              label={title}
-              metric={row.data}
-              {heading}
-              resetDates="hidden"
-              {...display}
-            />
-          {/if}
+          {#snippet heading()}
+            <button
+              type="button"
+              class="limit-toggle"
+              data-reorder-handle={movable ? '' : undefined}
+              aria-label={`${title} by account`}
+              aria-describedby={movable ? 'reorder-instructions' : undefined}
+              aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+              aria-expanded={!!detail?.trigger && selected === row}
+              onpointerenter={(event) => hoverLimit(event, row.key)}
+              onpointerleave={leaveLimit}
+              onclick={(event) => toggleLimit(event.currentTarget, row.key)}
+            >
+              <span data-reorder-touch-handle={movable ? '' : undefined}>{row.data.label}</span>
+              {#if row.count !== accounts.length}<small>{row.count}/{accounts.length}</small>{/if}
+            </button>
+          {/snippet}
+          <div
+            class="limit-row"
+            class:active={selected === row}
+            role="group"
+            aria-label={`${title} options`}
+            oncontextmenu={(event) => {
+              dismiss();
+              onMetricMenu(event, row.data.id);
+            }}
+          >
+            {#if row.kind === 'quota'}
+              <QuotaMetric quota={row.data} {heading} combined compact {...meter} />
+            {:else}
+              <ValueMetric
+                label={title}
+                metric={row.data}
+                {heading}
+                resetDates="hidden"
+                {...display}
+              />
+            {/if}
+          </div>
         </div>
-      </div>
-    {/each}
-    {#if hasMore}
-      <button
-        type="button"
-        class="demand-divider"
-        class:labelled={!visible.length}
-        aria-label={`${showMore ? 'Fewer' : 'More'} ${label} limits`}
-        aria-expanded={showMore}
-        onclick={() => {
-          dismiss();
-          onToggle();
-          showMore = !showMore;
-        }}
-      >
-        {#if !visible.length}Show usage{/if}
-        <Icon name={showMore ? 'chevron-up' : 'chevron-down'} size={10} strokeWidth={2.2} />
-      </button>
-    {/if}
+      {/each}
+    {/snippet}
+    {#snippet extraLimits()}
+      {@render limitRows(additional)}
+    {/snippet}
+    {@render limitRows(primary)}
+    <ProviderDetails
+      id={family}
+      {history}
+      {settings}
+      {catalog}
+      {reducedMotion}
+      combined={{
+        limits: additional.limits.length ? extraLimits : undefined,
+        hasVisibleLimits: primary.limits.length > 0,
+      }}
+      onToggle={() => {
+        dismiss();
+        onToggle();
+      }}
+    />
     {#if detail && selected}
       {@const pinned = !!detail.trigger}
       <div

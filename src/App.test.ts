@@ -305,7 +305,7 @@ describe('OpenQuota dashboard', () => {
       }, catalog);
       render(App);
       const summary = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
-      await fireEvent.click(summary.getByRole('button', { name: 'More Codex limits' }));
+      await fireEvent.click(summary.getByRole('button', { name: 'Show more' }));
       const title = 'Rate Limit Resets by account';
       expect(summary.getByText('4 available').closest('button')).toBeNull();
       await fireEvent.click(summary.getByRole('button', { name: title }));
@@ -536,6 +536,60 @@ describe('OpenQuota dashboard', () => {
     },
   );
 
+  it.each([
+    { limits: true, periods: true },
+    { limits: true, periods: false },
+    { limits: false, periods: true },
+    { limits: false, periods: false },
+  ])(
+    'uses one combined disclosure for limits ($limits) and periods ($periods)',
+    async ({ limits, periods }) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const { saved, catalog, active } = combinedCodexAccounts();
+      for (const provider of saved.settings.providers) {
+        for (const metric of provider.metrics) {
+          if (metric.section === 'onDemand')
+            metric.enabled = /\.(today|yesterday|last30)$/.test(metric.id) ? periods : limits;
+        }
+      }
+      const work = structuredClone(codexState);
+      work.snapshot!.providerId = active;
+      mockInvoke((cmd, args) => {
+        if (cmd === 'get_app_settings') return Promise.resolve(saved);
+        if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+          return Promise.resolve({
+            providers: { codex: codexState, [active]: work },
+            sharedUsage: { codex: work.snapshot!.usage },
+          });
+        return fallback(cmd, args);
+      }, catalog);
+      render(App);
+      const card = within(await screen.findByRole('region', { name: 'Combined Codex limits' }));
+      const trend = card.getByRole('region', { name: 'Usage Trend' });
+      expect(screen.getAllByText('Usage Trend')).toHaveLength(1);
+      expect(screen.queryByRole('button', { name: 'Show Codex usage details' })).toBeNull();
+      expect(card.queryByText('Today')).toBeNull();
+      expect(card.queryByText('Rate Limit Resets')).toBeNull();
+      if (!limits && !periods) {
+        expect(card.queryByRole('button', { name: 'Show more' })).toBeNull();
+        return;
+      }
+      const toggle = card.getByRole('button', { name: 'Show more' });
+      expect(trend.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await fireEvent.click(toggle);
+      expect(toggle).toHaveAccessibleName('Show less');
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      expect(card.queryAllByText('Rate Limit Resets')).toHaveLength(limits ? 1 : 0);
+      for (const label of ['Today', 'Yesterday', 'Last 30 Days'])
+        expect(card.queryAllByText(label)).toHaveLength(periods ? 1 : 0);
+      await fireEvent.click(toggle);
+      await waitFor(() => expect(card.queryByText('Today')).toBeNull());
+      await waitFor(() => expect(card.queryByText('Rate Limit Resets')).toBeNull());
+      expect(trend).toBeVisible();
+      expect(mocks.invoke).not.toHaveBeenCalledWith('save_app_settings', expect.anything());
+    },
+  );
+
   it('moves a combined limit without changing the underlying account layouts', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const { saved, catalog, active } = combinedCodexAccounts();
@@ -654,7 +708,7 @@ describe('OpenQuota dashboard', () => {
     expect(await choose('Unstar for all accounts')).toEqual(expected);
     for (const metric of weeklyMetrics) metric.pinned = true;
     expect(await choose('Star for all accounts')).toEqual(expected);
-    await fireEvent.click(summary.getByRole('button', { name: 'More Codex limits' }));
+    await fireEvent.click(summary.getByRole('button', { name: 'Show more' }));
     await fireEvent.contextMenu(summary.getByRole('button', { name: /Extra Usage.*by account/ }));
     expect(screen.getByRole('menuitem', { name: 'Star for all accounts' })).toBeDisabled();
     await fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Hide for all accounts' }), {
@@ -747,7 +801,7 @@ describe('OpenQuota dashboard', () => {
     const weekly = await expandLimit('Weekly · 1/2 by account');
     expect(weekly.getAllByRole('progressbar')).toHaveLength(1);
     expect(screen.queryByText('work@example.invalid')).not.toBeInTheDocument();
-    await fireEvent.click(summary.getByRole('button', { name: 'More Codex limits' }));
+    await fireEvent.click(summary.getByRole('button', { name: 'Show more' }));
     expect(summary.getByText('4 available')).not.toHaveAttribute('data-tooltip');
     const resets = await expandLimit('Rate Limit Resets by account');
     expect(resets.getAllByText('2 available')).toHaveLength(2);
