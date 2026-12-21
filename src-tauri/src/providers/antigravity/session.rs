@@ -11,7 +11,7 @@ use crate::providers::cli_login::{self, wait_for_login};
 const TOKEN: &str = "antigravity-oauth-token";
 const UNIFIED: &str = "antigravity-oauth-token-unified";
 const MARKER: &str = "antigravity-oauth-token-unified-session";
-const INSTALL: &str = "Install Antigravity CLI 1.6.1 or later to connect another account.";
+const VERSION_CHECK: &str = "Could not verify the Antigravity CLI version. Check agy --version.";
 
 pub(super) fn invalid() -> ProviderError {
     ProviderError::new(
@@ -128,24 +128,47 @@ fn isolated(exe: &Path, home: &Path) -> Command {
 }
 
 pub(super) fn command(home: &Path) -> Result<Command, ProviderError> {
-    let unavailable = || ProviderError::new(ProviderErrorKind::LocalData, INSTALL);
-    let exe = cli_path().ok_or_else(unavailable)?;
+    let exe = cli_path()?;
     let output = output_with_timeout(
         isolated(&exe, home).arg("--version"),
         Duration::from_secs(5),
     )
-    .map_err(|_| unavailable())?;
-    let version = String::from_utf8_lossy(&output.stdout);
+    .map_err(|_| {
+        ProviderError::new(
+            ProviderErrorKind::LocalData,
+            "Could not run Antigravity CLI. Check its installation and permissions.",
+        )
+    })?;
+    if !output.status.success() {
+        return Err(ProviderError::new(
+            ProviderErrorKind::LocalData,
+            VERSION_CHECK,
+        ));
+    }
+    check_version(&output.stdout)?;
+    Ok(isolated(&exe, home))
+}
+
+fn check_version(stdout: &[u8]) -> Result<(), ProviderError> {
+    let unreadable = || ProviderError::new(ProviderErrorKind::LocalData, VERSION_CHECK);
+    let version = std::str::from_utf8(stdout)
+        .map_err(|_| unreadable())?
+        .trim();
     let numbers = version
-        .trim()
         .split('.')
         .map(str::parse::<u32>)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| unavailable())?;
-    if !output.status.success() || numbers.len() != 3 || numbers.as_slice() < [1, 6, 1].as_slice() {
-        return Err(unavailable());
+        .map_err(|_| unreadable())?;
+    let [major, minor, patch] = numbers.as_slice() else {
+        return Err(unreadable());
+    };
+    if numbers.as_slice() < [1, 6, 1].as_slice() {
+        return Err(ProviderError::new(
+            ProviderErrorKind::LocalData,
+            format!("Update Antigravity CLI from {major}.{minor}.{patch} to 1.6.1 or later."),
+        ));
     }
-    Ok(isolated(&exe, home))
+    Ok(())
 }
 
 pub(super) async fn login_command() -> Result<(TempDir, Command), String> {
@@ -155,7 +178,7 @@ pub(super) async fn login_command() -> Result<(TempDir, Command), String> {
         Ok::<_, ProviderError>((home, cmd))
     })
     .await
-    .map_err(|_| INSTALL)?
+    .map_err(|_| "Could not prepare Antigravity sign-in. Try again.")?
     .map_err(|e| e.to_string())?;
     cmd.arg("login");
     Ok((home, cmd))
@@ -169,6 +192,21 @@ pub(crate) async fn login(cancel: &mut oneshot::Receiver<()>) -> Result<Option<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn additional_accounts_distinguish_old_and_unreadable_cli_versions() {
+        for version in ["1.6.1\r\n", "1.10.0", "2.0.0"] {
+            check_version(version.as_bytes()).unwrap();
+        }
+        let old = check_version(b"1.5.22").unwrap_err().to_string();
+        assert!(old.contains("1.5.22") && old.contains("1.6.1"));
+        for bad in ["", "1.6", "1.6.1.0", "sensitive diagnostic text"] {
+            assert_eq!(
+                check_version(bad.as_bytes()).unwrap_err().to_string(),
+                VERSION_CHECK
+            );
+        }
+    }
 
     #[test]
     fn login_process_uses_a_private_home_and_cancellation_cleans_it_up() {

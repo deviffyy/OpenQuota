@@ -96,7 +96,8 @@ impl AntigravityProvider {
     }
 }
 
-fn cli_path() -> Option<PathBuf> {
+fn cli_path() -> Result<PathBuf, ProviderError> {
+    let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
     let mut directories = Vec::new();
     #[cfg(windows)]
     if let Some(local) = env::var_os("LOCALAPPDATA") {
@@ -104,40 +105,58 @@ fn cli_path() -> Option<PathBuf> {
     }
     #[cfg(unix)]
     {
-        if let Some(home) = env::var_os("HOME") {
-            directories.push(PathBuf::from(home).join(".local/bin"));
+        if let Some(home) = &home {
+            directories.push(home.join(".local/bin"));
         }
         directories.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     }
     if let Some(path) = env::var_os("PATH") {
-        directories.extend(env::split_paths(&path).filter(|path| path.is_absolute()));
+        directories.extend(env::split_paths(&path));
     }
     // Desktop launches on Unix may not inherit the shell's mise shims.
     #[cfg(unix)]
     if let Some(data) = env::var_os("MISE_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| env::var_os("XDG_DATA_HOME").map(|root| PathBuf::from(root).join("mise")))
-        .or_else(|| env::var_os("HOME").map(|root| PathBuf::from(root).join(".local/share/mise")))
-        .filter(|path| path.is_absolute())
+        .or_else(|| home.as_ref().map(|root| root.join(".local/share/mise")))
     {
         directories.push(data.join("shims"));
     }
-    directories
-        .into_iter()
-        .map(|dir| dir.join(if cfg!(windows) { "agy.exe" } else { "agy" }))
-        .find(|path| {
-            let Ok(metadata) = path.metadata() else {
-                return false;
-            };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if metadata.permissions().mode() & 0o111 == 0 {
-                    return false;
+    find_cli(directories, home.as_deref())
+}
+
+fn find_cli(mut directories: Vec<PathBuf>, home: Option<&Path>) -> Result<PathBuf, ProviderError> {
+    // The VS Code extension manages its own binary outside PATH. Prefer an
+    // existing standalone installation and resolve this before isolating HOME.
+    if let Some(home) = home {
+        directories.push(home.join(".gemini/bin"));
+    }
+    let mut message = "Antigravity CLI was not found. Install it or add agy to PATH.";
+    for dir in directories.into_iter().filter(|dir| dir.is_absolute()) {
+        let path = dir.join(if cfg!(windows) { "agy.exe" } else { "agy" });
+        let meta = match path.metadata() {
+            Ok(meta) => meta,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    message = "OpenQuota cannot access Antigravity CLI. Check its permissions.";
                 }
+                continue;
             }
-            metadata.is_file()
-        })
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                message = "Antigravity CLI is not executable. Check its permissions.";
+                continue;
+            }
+        }
+        return Ok(path);
+    }
+    Err(ProviderError::new(ProviderErrorKind::LocalData, message))
 }
 
 impl UsageProvider for AntigravityProvider {
@@ -146,16 +165,11 @@ impl UsageProvider for AntigravityProvider {
     }
 
     fn has_local_credentials(&self) -> bool {
-        cli_path().is_some()
+        cli_path().is_ok()
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        let executable = cli_path().ok_or_else(|| {
-            ProviderError::new(
-                ProviderErrorKind::LocalData,
-                "Install Antigravity CLI 1.5.22 or later, then refresh.",
-            )
-        })?;
+        let executable = cli_path()?;
         usage(&mut background_command(executable.as_os_str()), false)
     }
 
@@ -220,4 +234,52 @@ fn snapshot(bytes: &[u8]) -> Result<ProviderSnapshot, ProviderError> {
         warnings: Vec::new(),
         refreshed_at: Utc::now(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_cli(dir: &Path) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join(format!("agy{}", env::consts::EXE_SUFFIX));
+        fs::write(&path, []).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn extension_cli_is_a_fallback_after_standard_and_path_installations() {
+        let home = tempfile::tempdir().unwrap();
+        let standard = home.path().join("standard");
+        let on_path = home.path().join("on path");
+        let find = || find_cli(vec![standard.clone(), on_path.clone()], Some(home.path()));
+        assert!(find().unwrap_err().to_string().contains("not found"));
+        let extension = fake_cli(&home.path().join(".gemini/bin"));
+        assert_eq!(find().unwrap(), extension);
+        let terminal = fake_cli(&on_path);
+        assert_eq!(find().unwrap(), terminal);
+        let preferred = fake_cli(&standard);
+        assert_eq!(find().unwrap(), preferred);
+    }
+
+    #[test]
+    fn rejects_directories_and_non_executable_files() {
+        let home = tempfile::tempdir().unwrap();
+        let find = || find_cli(Vec::new(), Some(home.path()));
+        let path = fake_cli(&home.path().join(".gemini/bin"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(find().unwrap_err().to_string().contains("not executable"));
+        }
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(find().unwrap_err().to_string().contains("not found"));
+    }
 }

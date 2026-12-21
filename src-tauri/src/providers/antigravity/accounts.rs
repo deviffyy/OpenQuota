@@ -188,7 +188,8 @@ fn default_email() -> Result<String, ProviderError> {
         )
         .without_snapshot()
     };
-    let mut cmd = super::background_command(super::cli_path().ok_or_else(unverified)?);
+    let mut cmd =
+        super::background_command(super::cli_path().map_err(ProviderError::without_snapshot)?);
     cmd.args(["login", "--status"])
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     let output =
