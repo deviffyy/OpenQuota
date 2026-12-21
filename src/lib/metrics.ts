@@ -134,6 +134,34 @@ export class ProviderCatalogIndex {
     return [...groups];
   }
 
+  // A move across providers moves the whole family. Only active rows of the
+  // current screen participate, leaving hidden and paused layouts in place.
+  orderProviders(
+    layouts: ProviderLayout[],
+    active: ProviderLayout[],
+    fromId?: string,
+    toId?: string,
+  ) {
+    const groups = this.groupAccounts(active);
+    if (fromId && toId) {
+      const from = groups.findIndex(([family]) => family === this.groupId(fromId));
+      const to = groups.findIndex(([family]) => family === this.groupId(toId));
+      if (from < 0 || to < 0) return layouts;
+      if (from !== to) {
+        groups.splice(to, 0, ...groups.splice(from, 1));
+      } else {
+        const members = groups[from][1];
+        const i = members.findIndex((p) => p.id === fromId);
+        const j = members.findIndex((p) => p.id === toId);
+        if (i < 0 || j < 0) return layouts;
+        members.splice(j, 0, ...members.splice(i, 1));
+      }
+    }
+    const ordered = groups.flatMap(([, members]) => members);
+    let index = 0;
+    return layouts.map((p) => (active.includes(p) ? ordered[index++] : p));
+  }
+
   isBrowserProfile(id: string) {
     return this.#browserIds.has(id);
   }
@@ -174,13 +202,29 @@ export class ProviderCatalogIndex {
     const family = this.groupId(provider.id);
     if (!this.sharedFamilies.has(family)) return provider.metrics;
     // Every account edits the same history layout, including profiles without local metrics.
-    const owner = this.hasLocalSource(family, settings)
-      ? settings.providers.find((item) => item.id === family)
-      : undefined;
+    const owner = settings.providers.find((item) => item.id === family);
+    const local = this.hasLocalSource(family, settings);
     return [
       ...provider.metrics.filter((metric) => !this.isSharedMetric(metric.id)),
-      ...(owner?.metrics.filter((metric) => this.isSharedMetric(metric.id)) ?? []),
+      ...(owner?.metrics.filter(
+        (metric) =>
+          this.isSharedMetric(metric.id) &&
+          (local ||
+            (this.activityFamilies.includes(family) &&
+              this.metric(metric.id)?.source.kind === 'usage')),
+      ) ?? []),
     ];
+  }
+
+  reportPeriods(family: string, settings: AppSettings) {
+    if (!this.sharedFamilies.has(family) || !this.activityFamilies.includes(family)) return [];
+    const owner = settings.providers.find((p) => p.id === family);
+    return (
+      owner?.metrics.flatMap((m) => {
+        const source = this.metric(m.id)?.source;
+        return m.enabled && source?.kind === 'usage' ? [source.period] : [];
+      }) ?? []
+    );
   }
 
   accountMetrics(provider: ProviderLayout, snapshot: ProviderSnapshot, grouped = false) {

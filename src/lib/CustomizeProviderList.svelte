@@ -32,7 +32,7 @@
     reducedMotion,
     accounts,
   }: Props = $props();
-  const visible = $derived(
+  const filtered = $derived(
     settings.providers.filter(
       ({ id, detected }) =>
         catalog.provider(id) &&
@@ -48,6 +48,8 @@
             !viewState.providers[id]?.covered)),
     ),
   );
+  const active = $derived(filtered.filter((p) => p.enabled && !viewState.providers[p.id]?.covered));
+  const visible = $derived(catalog.orderProviders(filtered, active));
   function updateProvider(provider: ProviderLayout) {
     onChange({
       ...settings,
@@ -56,21 +58,13 @@
   }
   function reorder(draggedId: string, targetId: string) {
     if (draggedId === targetId) return;
-    const enabled = (accounts ? visible : settings.providers).filter(
-      (provider) => provider.enabled,
-    );
-    const from = enabled.findIndex((provider) => provider.id === draggedId);
-    const to = enabled.findIndex((provider) => provider.id === targetId);
-    if (from < 0 || to < 0) return;
-    const [provider] = enabled.splice(from, 1);
-    enabled.splice(to, 0, provider);
-    // The Accounts list is filtered. Move only its active rows through their original slots.
-    let index = 0;
+    const ordered = catalog.orderProviders(settings.providers, active, draggedId, targetId);
     onChange({
       ...settings,
+      // Accounts is a filtered view. Only the full list moves disabled providers to the end.
       providers: accounts
-        ? settings.providers.map((item) => (enabled.includes(item) ? enabled[index++] : item))
-        : [...enabled, ...settings.providers.filter((item) => !item.enabled)],
+        ? ordered
+        : [...ordered.filter((p) => p.enabled), ...ordered.filter((p) => !p.enabled)],
     });
   }
 </script>
@@ -101,17 +95,18 @@
       {@const controlName =
         accounts || catalog.isConnectedProfile(provider.id) ? name : provider.id}
       {@const metricCount = catalog.customizableMetrics(provider, settings).length}
+      {@const movable = active.includes(provider)}
       <div
         role="listitem"
         class:inactive={!provider.enabled && !accounts}
         class="provider-list-row"
-        data-reorder-group={provider.enabled ? 'customize-providers' : undefined}
-        data-reorder-id={provider.enabled ? provider.id : undefined}
+        data-reorder-group={movable ? 'customize-providers' : undefined}
+        data-reorder-id={movable ? provider.id : undefined}
         use:pointerReorder={{
           id: provider.id,
           group: 'customize-providers',
           label: name,
-          disabled: !provider.enabled,
+          disabled: !movable,
           gripOnly: true,
           touchGripOnly: true,
           onReorder: (targetId) => reorder(provider.id, targetId),
@@ -125,7 +120,8 @@
           data-reorder-handle
           data-reorder-touch-handle
           role="button"
-          tabindex={provider.enabled ? 0 : undefined}
+          tabindex={movable ? 0 : undefined}
+          aria-disabled={!movable}
           aria-label={`Move ${name}`}
           aria-describedby="reorder-instructions"
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"

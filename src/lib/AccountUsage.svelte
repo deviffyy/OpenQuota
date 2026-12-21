@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import UsagePopover from './UsagePopover.svelte';
   import UsageMetric from './UsageMetric.svelte';
   import ReportBreakdown from './ReportBreakdown.svelte';
@@ -9,7 +9,6 @@
 
   const labels = { today: 'Today', yesterday: 'Yesterday', last30Days: 'Last 30 Days' };
   type Period = keyof typeof labels;
-  const periods: Period[] = ['today', 'yesterday', 'last30Days'];
   const reports = ['models', 'credits', 'profile'] as const;
   type Report = (typeof reports)[number];
 
@@ -18,12 +17,16 @@
     refreshedAt,
     now,
     profileOnly = false,
+    periods = ['today', 'yesterday', 'last30Days'],
+    refreshing = false,
     local,
   }: {
     providerId: string;
     refreshedAt: string;
     now: number;
     profileOnly?: boolean;
+    periods?: Period[];
+    refreshing?: boolean;
     local?: { window: Period; label: string; period: UsagePeriod | null };
   } = $props();
 
@@ -56,6 +59,21 @@
   function days(period: Period) {
     return period === 'last30Days' ? dates : [dates[period === 'today' ? 0 : 1]];
   }
+  function windowInfo(period: Period) {
+    // Daily account totals can't be split into device-local calendar days.
+    if (!local) return ' Days start at midnight UTC.';
+    const range = days(period);
+    const format = new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    const start = Date.parse(range[range.length - 1] + 'T00:00:00Z');
+    const end = Date.parse(range[0] + 'T00:00:00Z') + 86_400_000;
+    return ` Local costs use device days. Report days start at midnight UTC (${format.format(start)} – ${format.format(end)} local time).`;
+  }
   function reading(period: Period) {
     const counts = days(period)
       .map((day) => (profileOnly ? profile?.daily[day] : models?.days[day]?.textTokens))
@@ -69,29 +87,61 @@
     };
   }
   const month = $derived(reading('last30Days'));
-  const showPeriods = $derived(!!month || (!errors[primary] && !models && !profile));
-  const visiblePeriods: Period[] = $derived(showPeriods ? periods : ['last30Days']);
+  const fallbackPeriod = $derived(periods.includes('last30Days') ? 'last30Days' : periods[0]);
+  const showPeriods = $derived(
+    !!month ||
+      (detail?.pinned && detail.period !== fallbackPeriod) ||
+      (!errors[primary] && !models && !profile),
+  );
+  const visiblePeriods: Period[] = $derived(showPeriods ? periods : [fallbackPeriod]);
 
-  // The CLI-managed browser session can report profile totals, never workspace totals.
-  onMount(() => {
-    if (!local) void load(primary);
+  // Keep the dialog open across a refresh, but never reuse data from a different snapshot.
+  let loadedAt: string | undefined;
+  $effect(() => {
+    const stamp = refreshedAt;
+    const busy = refreshing;
+    untrack(() => {
+      if (loadedAt !== stamp) {
+        loadedAt = stamp;
+        models = credits = profile = undefined;
+        pending = {};
+        errors = {};
+      }
+      if (busy) return;
+      if (!local && !errors[primary]) void load(primary);
+      if (detail?.pinned && !errors[selected]) void load(selected);
+    });
   });
   onDestroy(() => clearTimeout(timer));
 
+  function available(kind: Report) {
+    return kind === 'profile' ? profile : kind === 'models' ? models : credits;
+  }
   async function load(kind: Report) {
-    if (pending[kind] || (kind === 'profile' ? profile : kind === 'models' ? models : credits))
-      return;
-    pending[kind] = true;
+    if (refreshing || pending[kind] || available(kind)) return;
+    const requests = pending;
+    requests[kind] = true;
     errors[kind] = '';
     try {
-      if (kind === 'profile') profile = await profileActivity(providerId, refreshedAt, profileOnly);
-      else if (kind === 'models')
-        models = await activityBreakdown(providerId, refreshedAt, kind, true);
-      else credits = await activityBreakdown(providerId, refreshedAt, kind);
+      if (kind === 'profile') {
+        const result = await profileActivity(providerId, refreshedAt, profileOnly);
+        if (requests === pending) profile = result;
+      } else {
+        const result = await activityBreakdown(
+          providerId,
+          refreshedAt,
+          kind,
+          kind === 'models' ? true : undefined,
+        );
+        if (requests !== pending) return;
+        if (kind === 'models') models = result;
+        else credits = result;
+      }
     } catch (cause) {
-      errors[kind] = typeof cause === 'string' ? cause : 'Could not load usage.';
+      if (requests === pending)
+        errors[kind] = typeof cause === 'string' ? cause : 'Could not load usage.';
     } finally {
-      pending[kind] = false;
+      requests[kind] = false;
     }
   }
 
@@ -175,7 +225,8 @@
     {pinned}
     {dismiss}
     title={labels[period]}
-    info={reportInfo + ' Days start at midnight UTC.'}
+    heading={local ? 'Account usage' : undefined}
+    info={reportInfo + windowInfo(period)}
     onEnter={() => clearTimeout(timer)}
     onLeave={leave}
   >
@@ -199,7 +250,7 @@
         {/each}
       </div>
     {/if}
-    {#if pending[selected]}
+    {#if pending[selected] || (refreshing && !available(selected))}
       <p role="status">Loading usage…</p>
     {:else if errors[selected]}
       <p role="status">{errors[selected]}</p>

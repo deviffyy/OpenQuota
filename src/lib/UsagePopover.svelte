@@ -6,6 +6,7 @@
     trigger,
     pinned,
     title,
+    heading,
     info,
     onEnter,
     onLeave,
@@ -15,6 +16,7 @@
     trigger: HTMLButtonElement;
     pinned: boolean;
     title: string;
+    heading?: string;
     info?: string;
     onEnter: () => void;
     onLeave: () => void;
@@ -79,7 +81,7 @@
   onpointerleave={onLeave}
 >
   <header>
-    <h3>{title}</h3>
+    <h3>{heading ?? title}</h3>
     {#if info}
       <span class="report-info" role="img" aria-label={info} data-tooltip={info}>
         <Icon name="about" size={13} strokeWidth={1.9} />

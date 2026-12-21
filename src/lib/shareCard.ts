@@ -99,16 +99,10 @@ export function buildProviderShareRows(
   layout: ProviderLayout,
   settings: AppSettings,
   now: number,
+  grouped = false,
 ) {
-  const alwaysVisible = layout.metrics.filter(
-    (metric) => metric.enabled && metric.section === 'alwaysVisible',
-  );
-  const visible = layout.expanded
-    ? [
-        ...alwaysVisible,
-        ...layout.metrics.filter((metric) => metric.enabled && metric.section === 'onDemand'),
-      ]
-    : alwaysVisible;
+  const { alwaysMetrics, demandMetrics } = catalog.accountMetrics(layout, snapshot, grouped);
+  const visible = layout.expanded ? [...alwaysMetrics, ...demandMetrics] : alwaysMetrics;
   const rows: ShareRow[] = [];
   let previousTextSection: ProviderLayout['metrics'][number]['section'] | null = null;
 
@@ -118,7 +112,7 @@ export function buildProviderShareRows(
 
   for (const metric of visible) {
     const definition = catalog.metric(metric.id);
-    if (!definition || !catalog.showsAccountMetric(metric.id, snapshot)) continue;
+    if (!definition) continue;
     const source = definition.source;
     if (source.kind === 'quota' || source.kind === 'quotaOrValue') {
       const quota = snapshot.quotas.find((item) => item.id === source.sourceId);

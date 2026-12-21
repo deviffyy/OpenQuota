@@ -12,12 +12,24 @@
     layout: MetricLayout;
     snapshot: ProviderSnapshot;
     resetTarget?: ResetTarget;
+    reportKey?: string;
+    refreshing?: boolean;
     settings: AppSettings;
     now: number;
     catalog: ProviderCatalogIndex;
     onSettingsChange: (settings: AppSettings) => void;
   }
-  let { layout, snapshot, resetTarget, settings, now, catalog, onSettingsChange }: Props = $props();
+  let {
+    layout,
+    snapshot,
+    resetTarget,
+    reportKey,
+    refreshing,
+    settings,
+    now,
+    catalog,
+    onSettingsChange,
+  }: Props = $props();
   const definition = $derived(catalog.metric(layout.id));
   const quota = $derived.by(() => {
     const source = definition?.source;
@@ -96,10 +108,11 @@
 {:else if definition?.source.kind === 'status'}
   <StatusMetric label={definition.label} metric={statusMetric} />
 {:else if definition?.source.kind === 'usage'}
-  {#if resetTarget && catalog.activityFamilies.includes(snapshot.providerId)}
-    {#key snapshot.refreshedAt}
+  {#if reportKey}
+    {#key reportKey}
       <AccountUsage
         {now}
+        {refreshing}
         providerId={snapshot.providerId}
         refreshedAt={snapshot.refreshedAt}
         local={{ label: definition.label, period, window: definition.source.period }}

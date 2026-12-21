@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, type Snippet } from 'svelte';
   import { flip } from 'svelte/animate';
   import { scale, slide } from 'svelte/transition';
   import { reorderFlip, springMotion } from './motion';
@@ -30,6 +30,7 @@
   } from './types';
 
   interface Props {
+    expandedDetails: Record<string, boolean>;
     viewState: UsageViewState;
     settings: AppSettings;
     now: number;
@@ -59,6 +60,7 @@
     onOpenUpdatePage: () => void;
   }
   let {
+    expandedDetails = $bindable(),
     viewState,
     settings,
     now,
@@ -156,11 +158,10 @@
     };
   }
   type Account = ReturnType<typeof dashboardAccount>;
-  function liveReading(providerId: string, name: string) {
+  function currentReading(providerId: string, name: string) {
     const state = viewState.providers[providerId];
     if (
       state?.source !== 'live' ||
-      state.refreshing ||
       state.stale ||
       state.error ||
       state.covered ||
@@ -168,6 +169,9 @@
     )
       return;
     return { providerId, name, refreshedAt: state.snapshot.refreshedAt };
+  }
+  function liveReading(providerId: string, name: string) {
+    if (!viewState.providers[providerId]?.refreshing) return currentReading(providerId, name);
   }
   function needsAccountAccess({ state }: Account) {
     return (
@@ -221,20 +225,11 @@
   onDestroy(() => window.clearTimeout(demandMorphTimer));
   function reorderProvider(draggedId: string, targetId: string) {
     if (draggedId === targetId) return;
-    const sameGroup = catalog.groupId(draggedId) === catalog.groupId(targetId);
-    const order = sameGroup ? enabledProviders.map((p) => p.id) : groups.map((g) => g.id);
-    const from = order.indexOf(draggedId);
-    const to = order.indexOf(targetId);
-    if (from < 0 || to < 0) return;
-    order.splice(from, 1);
-    order.splice(to, 0, draggedId);
-    const key = (p: ProviderLayout) => (sameGroup ? p.id : catalog.groupId(p.id));
-    const sorted = enabledProviders
-      .slice()
-      .sort((a, b) => order.indexOf(key(a)) - order.indexOf(key(b)));
-    let index = 0;
-    const providers = settings.providers.map((p) =>
-      enabledProviders.includes(p) ? sorted[index++] : p,
+    const providers = catalog.orderProviders(
+      settings.providers,
+      enabledProviders,
+      draggedId,
+      targetId,
     );
     onCustomizationChange({ ...settings, providers });
   }
@@ -260,8 +255,12 @@
     providerId: string,
     targetMetricId: string,
   ) {
-    if (targetMetricId === 'section:onDemand') {
-      moveMetricIntoSection(draggedMetricId, providerId, 'onDemand');
+    if (targetMetricId === 'section:onDemand' || targetMetricId === 'section:alwaysVisible') {
+      moveMetricIntoSection(
+        draggedMetricId,
+        providerId,
+        targetMetricId === 'section:onDemand' ? 'onDemand' : 'alwaysVisible',
+      );
       return;
     }
     const target = settings.providers
@@ -338,6 +337,12 @@
   }
   function focusContextMenu(focusFirstItem: boolean) {
     const menu = document.querySelector<HTMLElement>('.context-menu');
+    if (!menu) return;
+    // Long account names can wrap. Use the laid-out size, before the opening animation.
+    menu.style.top =
+      Math.max(6, Math.min(menu.offsetTop, innerHeight - menu.offsetHeight - 6)) + 'px';
+    menu.style.left =
+      Math.max(6, Math.min(menu.offsetLeft, innerWidth - menu.offsetWidth - 6)) + 'px';
     if (focusFirstItem) menu?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     else menu?.focus({ preventScroll: true });
   }
@@ -372,7 +377,8 @@
   }
   function menuMetrics(target: MetricTarget) {
     // Include configured copies even when an account has not reported this limit yet.
-    return enabledProviders.flatMap((provider) => {
+    const shared = 'metricId' in target && catalog.isSharedMetric(target.metricId);
+    return (shared ? settings.providers : enabledProviders).flatMap((provider) => {
       const grouped = 'family' in target;
       if (
         grouped ? catalog.groupId(provider.id) !== target.family : provider.id !== target.providerId
@@ -584,25 +590,37 @@
       </header>
     {/if}
     <div class:account-group={grouped || hasLocalSource} class:multi-account={grouped}>
+      {#snippet providerDetails(limits?: Snippet, hasVisibleLimits?: boolean)}
+        <ProviderDetails
+          {id}
+          {catalog}
+          {settings}
+          {reducedMotion}
+          history={viewState.sharedUsage?.[id]}
+          combined={hasVisibleLimits === undefined ? undefined : { limits, hasVisibleLimits }}
+          open={!!expandedDetails[id]}
+          onToggle={() => {
+            beginDemandMorph();
+            expandedDetails[id] = !expandedDetails[id];
+          }}
+          {onReorderStart}
+          {onReorderEnd}
+          onMove={(source, target) => reorderMetricToTarget(source, id, target)}
+          onMenu={(event, metricId) => openMetricMenu(event, { providerId: id, metricId })}
+        />
+      {/snippet}
       {#snippet individualAccounts()}
         {#each accounts as account (account.provider.id)}
           {@render accountCard(account, grouped, id, combined)}
         {/each}
         {#if hasLocalSource}
-          <ProviderDetails
-            {id}
-            {catalog}
-            {settings}
-            {reducedMotion}
-            history={viewState.sharedUsage?.[id]}
-            onToggle={beginDemandMorph}
-          />
+          {@render providerDetails()}
         {/if}
       {/snippet}
       {#if combined}
         <CombinedLimits
           family={id}
-          history={viewState.sharedUsage?.[id]}
+          details={providerDetails}
           {onCustomizationChange}
           {onReorderStart}
           {onReorderEnd}
@@ -634,11 +652,19 @@
     state?.error && settings.hideAccountNames
       ? catalog.connectionLabel(provider.id, state)
       : state?.error}
-  {@const liveAccount = liveReading(provider.id, title.name)}
-  {@const accountUsage =
-    liveAccount &&
-    catalog.activityFamilies.includes(groupId) &&
-    catalog.sharedFamilies.has(groupId)}
+  {@const current = currentReading(provider.id, title.name)}
+  {@const liveAccount = state?.refreshing ? undefined : current}
+  {@const reportKey =
+    current && catalog.activityFamilies.includes(groupId)
+      ? JSON.stringify([
+          provider.id,
+          state?.accountLabel,
+          snapshot.plan,
+          catalog.isBrowserProfile(provider.id),
+        ])
+      : undefined}
+  {@const periods = reportKey ? catalog.reportPeriods(groupId, settings) : []}
+  {@const accountUsage = periods.length > 0}
   {@const dragGroup = grouped ? `accounts:${groupId}` : 'dashboard-providers'}
   {@const dragId = grouped ? provider.id : groupId}
   <section
@@ -788,6 +814,8 @@
           >
           <MetricRenderer
             resetTarget={liveAccount}
+            {reportKey}
+            refreshing={state?.refreshing}
             layout={metric}
             {snapshot}
             {settings}
@@ -855,6 +883,8 @@
                 >
                 <MetricRenderer
                   resetTarget={liveAccount}
+                  {reportKey}
+                  refreshing={state?.refreshing}
                   layout={metric}
                   {snapshot}
                   {settings}
@@ -865,9 +895,11 @@
               </div>
             {/each}
             {#if accountUsage}
-              {#key snapshot.refreshedAt}
+              {#key reportKey}
                 <AccountUsage
                   {now}
+                  {periods}
+                  refreshing={state?.refreshing}
                   providerId={provider.id}
                   profileOnly={catalog.isBrowserProfile(provider.id)}
                   refreshedAt={snapshot.refreshedAt}
@@ -962,6 +994,7 @@
   {@const target = metricMenu.target}
   {@const items = menuMetrics(target)}
   {@const combined = 'family' in target}
+  {@const shared = 'metricId' in target && catalog.isSharedMetric(target.metricId)}
   {@const pinned = items.some(({ metric }) => metric.pinned)}
   {#if items.length}
     <div
@@ -978,7 +1011,7 @@
         onclick={() => patchMetrics(items, { enabled: false })}
         ><Icon name="power" size={15} />{combined ? 'Hide for all accounts' : 'Hide'}</button
       >
-      {#if items.every(({ metric }) => metricDefinition(metric.id)?.pinnable)}
+      {#if items.every(({ metric, provider }) => metricDefinition(metric.id)?.pinnable && (!shared || provider.enabled || metric.pinned))}
         {@const full =
           !pinned &&
           items.some(({ provider }) => provider.metrics.filter((m) => m.pinned).length >= 2)}
@@ -1001,8 +1034,15 @@
       {#if 'family' in target}
         {@render groupActions(target.family)}
       {:else}
-        <button type="button" role="menuitem" onclick={() => onRefresh(target.providerId)}
-          ><Icon name="refresh" size={15} />Refresh {providerDisplayName(target.providerId)}</button
+        <button
+          type="button"
+          role="menuitem"
+          disabled={shared && anyRefreshing}
+          onclick={() =>
+            shared ? onRefreshGroup(target.providerId) : onRefresh(target.providerId)}
+          ><Icon name="refresh" size={15} />Refresh {shared
+            ? catalog.displayName(target.providerId)
+            : providerDisplayName(target.providerId)}</button
         >
         <button
           type="button"
@@ -1583,6 +1623,10 @@
       position: fixed;
       z-index: 80;
       width: 190px;
+      max-height: calc(100vh - 12px);
+      max-width: calc(100vw - 12px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 4px;
       border: 1px solid var(--separator);
       border-radius: 10px;

@@ -3,6 +3,21 @@ import { codexState, providerCatalog, settingsState } from '../test/appFixtures'
 import { ProviderCatalogIndex, usageSourceNote } from './metrics';
 
 describe('provider catalog index', () => {
+  it('keeps families together while moving only the active slots', () => {
+    const catalog = new ProviderCatalogIndex(providerCatalog);
+    const [a, paused, c, b] = ['codex', 'other', 'claude', 'codex@1234abcd'].map((id) => ({
+      ...settingsState.settings.providers[0],
+      id,
+    }));
+    const all = [a, paused, c, b];
+    const active = [a, c, b];
+    expect(catalog.orderProviders(all, active)).toEqual([a, paused, b, c]);
+    expect(catalog.orderProviders(all, active, b.id, c.id)).toEqual([c, paused, a, b]);
+    expect(catalog.orderProviders(all, active, b.id, a.id)).toEqual([b, paused, a, c]);
+    expect(catalog.orderProviders(all, [c, b], a.id, c.id)).toEqual([a, paused, b, c]);
+    expect(all).toEqual([a, paused, c, b]);
+  });
+
   it('uses reported limits in saved order instead of empty placeholders on a single account', () => {
     const catalog = new ProviderCatalogIndex(providerCatalog);
     const provider = structuredClone(settingsState.settings.providers[0]);

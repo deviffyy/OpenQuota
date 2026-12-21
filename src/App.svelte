@@ -115,6 +115,7 @@
   let slideDirection = $state(1);
   let slidePageTransition = $state(true);
   let customizationHistory = $state<AppSettings[]>([]);
+  let expandedDetails = $state<Record<string, boolean>>({});
   let customizationGestureStart: AppSettings | null = null;
   let reordering = $state(false);
   let confirmationMessage = $state<string | null>(null);
@@ -632,7 +633,22 @@
       `[data-provider-id="${providerId}"] .provider-card`,
     );
     try {
-      const rows = buildProviderShareRows(catalog, provider, layout, current.settings, now);
+      const grouped = current.settings.providers.some(
+        (other) =>
+          other.id !== providerId &&
+          other.enabled &&
+          !viewState.providers[other.id]?.covered &&
+          catalog.provider(other.id) &&
+          catalog.groupId(other.id) === catalog.groupId(providerId),
+      );
+      const rows = buildProviderShareRows(
+        catalog,
+        provider,
+        layout,
+        current.settings,
+        now,
+        grouped,
+      );
       // Collapsed groups have no individual card in the DOM. Never export the group total.
       const text =
         card?.innerText?.trim() ??
@@ -1104,6 +1120,7 @@
               <Dashboard
                 {viewState}
                 {catalog}
+                bind:expandedDetails
                 renamableProviderIds={hideNames ? [] : settingsState.renamableProviderIds}
                 settings={settingsState.settings}
                 {now}

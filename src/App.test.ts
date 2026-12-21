@@ -965,6 +965,40 @@ describe('OpenQuota dashboard', () => {
     expect(reports).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])(
+    'respects period visibility on browser-only accounts (show yesterday %s)',
+    async (showYesterday) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      const { saved, catalog, active } = combinedCodexAccounts();
+      saved.settings.combinedAccounts = [];
+      catalog.browserProfileIds = [active];
+      const owner = saved.settings.providers.find((p) => p.id === 'codex')!;
+      owner.enabled = false;
+      for (const metric of owner.metrics)
+        metric.enabled = showYesterday && metric.id === 'codex.yesterday';
+      saved.settings.providers.find((p) => p.id === active)!.expanded = true;
+      const work = structuredClone(codexState);
+      work.snapshot!.providerId = active;
+      const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+      const report = vi.fn(async () => ({ daily: { [yesterday]: 42 } }));
+      mockInvoke((cmd, args) => {
+        if (cmd === 'get_app_settings') return Promise.resolve(saved);
+        if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+          return Promise.resolve({ providers: { [active]: work } });
+        if (cmd === 'codex_profile_activity') return report();
+        return fallback(cmd, args);
+      }, catalog);
+      render(App);
+      await screen.findByText('Weekly');
+      if (showYesterday) {
+        const summary = within(await screen.findByRole('group', { name: 'Profile tokens (UTC)' }));
+        expect(await summary.findByRole('button', { name: /Yesterday: 42 tokens/ })).toBeVisible();
+        expect(summary.getAllByRole('button')).toHaveLength(1);
+      } else expect(screen.queryByRole('group', { name: 'Profile tokens (UTC)' })).toBeNull();
+      expect(report).toHaveBeenCalledTimes(showYesterday ? 1 : 0);
+    },
+  );
+
   it('drops the previous workspace summary when a login changes during the read', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const { saved, catalog, active } = combinedCodexAccounts();
@@ -1128,12 +1162,20 @@ describe('OpenQuota dashboard', () => {
     });
     const update = mocks.listen.mock.calls.find(([name]) => name === 'usage-state')![1];
     const next = structuredClone(liveState);
+    update({ payload: { providers: { codex: { ...codexState, refreshing: true } } } });
+    await waitFor(() => expect(screen.getByLabelText('Refreshing')).toBeInTheDocument());
+    expect(button()).toHaveAttribute('aria-expanded', 'true');
+    expect(activity).toHaveBeenCalledOnce();
     next.providers.codex.snapshot!.refreshedAt = '2026-07-10T10:10:00Z';
     update({ payload: next });
-    await waitFor(() => expect(button()).toHaveAttribute('aria-expanded', 'false'));
+    expect(await screen.findByText('Temporarily unavailable')).toBeVisible();
+    expect(button()).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('heading', { name: 'Account usage' })).toBeVisible();
+    expect(
+      screen.getByRole('img', { name: /device days.*midnight UTC.*local time/ }),
+    ).toBeVisible();
     complete();
     await delayed;
-    await fireEvent.click(button());
     expect(await screen.findByText('Temporarily unavailable')).toBeVisible();
     expect(screen.queryByText('999 turns')).not.toBeInTheDocument();
     await fireEvent.click(button());
@@ -1419,7 +1461,7 @@ describe('OpenQuota dashboard', () => {
       const demand = within(screen.getByRole('group', { name: 'On Demand metrics' }));
       expect(always.getByRole('checkbox', { name: 'Show Usage Trend' })).toBeChecked();
       expect(demand.getByRole('checkbox', { name: 'Show Today' })).toBeChecked();
-      expect(demand.queryByRole('button', { name: 'Pin Today' })).not.toBeInTheDocument();
+      expect(demand.getByRole('button', { name: 'Pin Today' })).toBeVisible();
       if (source === 'browser') {
         expect(mocks.invoke).toHaveBeenCalledWith('sign_in_codex', { providerId: null });
         await fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));

@@ -11,15 +11,14 @@
     type AccountReading,
   } from './combinedAccounts';
   import type { ProviderCatalogIndex } from './metrics';
-  import type { AppSettings, ResetTarget, UsageHistory } from './types';
+  import type { AppSettings, ResetTarget } from './types';
   import Icon from './Icon.svelte';
-  import ProviderDetails from './ProviderDetails.svelte';
   import QuotaMetric from './QuotaMetric.svelte';
   import ValueMetric from './ValueMetric.svelte';
 
   interface Props {
     family: string;
-    history?: UsageHistory;
+    details: Snippet<[Snippet | undefined, boolean]>;
     reducedMotion: boolean;
     onCustomizationChange: (settings: AppSettings) => void;
     onReorderStart: () => void;
@@ -39,7 +38,7 @@
 
   let {
     family,
-    history,
+    details,
     reducedMotion,
     onCustomizationChange,
     onReorderStart,
@@ -330,21 +329,10 @@
         <div class="combined-empty">{refreshing ? 'Refreshing…' : 'No limits available'}</div>
       {/if}
       {@render limitRows(primary)}
-      <ProviderDetails
-        id={family}
-        {history}
-        {settings}
-        {catalog}
-        {reducedMotion}
-        combined={{
-          limits: additional.limits.length ? extraLimits : undefined,
-          hasVisibleLimits: primary.limits.length > 0,
-        }}
-        onToggle={() => {
-          dismiss();
-          onToggle();
-        }}
-      />
+      {@render details(
+        additional.limits.length ? extraLimits : undefined,
+        primary.limits.length > 0,
+      )}
     </div>
     {#if detail && selected}
       {@const pinned = !!detail.trigger}

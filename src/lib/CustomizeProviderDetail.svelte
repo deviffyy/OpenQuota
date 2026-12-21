@@ -122,8 +122,9 @@
     });
   }
   function togglePin(metric: MetricLayout, button: HTMLButtonElement) {
-    if (!provider || !metricDefinition(metric.id)?.pinnable) return;
-    if (!metric.pinned && provider.metrics.filter((item) => item.pinned).length >= 2) {
+    const owner = metricOwner(metric.id);
+    if (!owner || !metricDefinition(metric.id)?.pinnable) return;
+    if (!metric.pinned && owner.metrics.filter((item) => item.pinned).length >= 2) {
       showMessage('Up to 2 stars per provider', 'denied');
       if (!reducedMotion) {
         button.animate?.(
@@ -358,7 +359,7 @@
                 >{metricDefinition(metric.id)?.label ?? metric.id}</span
               >
               <span class="customize-metric-pin-slot">
-                {#if catalog.isSharedMetric(metric.id) && !metric.pinned}
+                {#if catalog.isSharedMetric(metric.id) && !metric.pinned && (!historyOwner?.enabled || !metricDefinition(metric.id)?.pinnable)}
                   <span
                     class="history-info"
                     role="img"
@@ -372,6 +373,7 @@
                     class="pin-button"
                     type="button"
                     aria-label={`${metric.pinned ? 'Unpin' : 'Pin'} ${metricDefinition(metric.id)?.label}`}
+                    title={catalog.isSharedMetric(metric.id) ? sharedNote : undefined}
                     onclick={(event) => togglePin(metric, event.currentTarget)}
                     ><Icon
                       name={metric.pinned ? 'star-filled' : 'star'}
