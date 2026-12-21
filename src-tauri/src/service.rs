@@ -287,19 +287,6 @@ impl ProviderService {
             }
         } else {
             states.remove(id);
-            // A manual-only provider must become visible without issuing a
-            // surprise request when its matching linked account is removed.
-            let family = provider_family(id);
-            if catalog
-                .runtime(family)
-                .is_some_and(|p| p.manual_refresh_only())
-            {
-                if let Some(default) = states.get_mut(family) {
-                    if default.covered_identity.as_deref() == Some(identity) {
-                        *default = ProviderViewState::default();
-                    }
-                }
-            }
         }
         self.last_live_refresh
             .lock()
@@ -806,17 +793,7 @@ impl ProviderService {
             provider_ids.len()
         );
         let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut scheduled = 0usize;
         for provider_id in provider_ids {
-            if reason != RefreshReason::Manual
-                && self
-                    .registry
-                    .runtime(provider_id)
-                    .is_some_and(|p| p.manual_refresh_only())
-            {
-                continue;
-            }
-            scheduled += 1;
             let service = self.clone();
             let provider_id = provider_id.clone();
             let completed_tx = completed_tx.clone();
@@ -842,7 +819,7 @@ impl ProviderService {
             let current = self.state();
             on_progress(&current);
         }
-        failed += scheduled.saturating_sub(completed);
+        failed += provider_ids.len().saturating_sub(completed);
         self.refresh_shared_usage_for((reason == RefreshReason::Manual).then_some(provider_ids))
             .await;
         crate::app_info!(
@@ -1320,10 +1297,6 @@ mod tests {
     }
 
     impl UsageProvider for SlowProvider {
-        fn manual_refresh_only(&self) -> bool {
-            self.id == "antigravity"
-        }
-
         fn definition(&self) -> ProviderDefinition {
             test_definition(self.id)
         }
@@ -2100,10 +2073,22 @@ mod tests {
         ));
         assert!(completed.last_full_refresh_at.is_some());
         let before = calls.load(Ordering::SeqCst);
-        for reason in [RefreshReason::ProviderEnabled, RefreshReason::Scheduled] {
-            tauri::async_runtime::block_on(service.refresh_all(&["antigravity".into()], reason));
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), before);
+        let ids = ["antigravity".into()];
+        tauri::async_runtime::block_on(service.refresh_all(&ids, RefreshReason::ProviderEnabled));
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+        tauri::async_runtime::block_on(service.refresh_all(&ids, RefreshReason::Scheduled));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            before + 1,
+            "fresh usage should be reused"
+        );
+        service
+            .last_live_refresh
+            .lock()
+            .unwrap()
+            .remove("antigravity");
+        tauri::async_runtime::block_on(service.refresh_all(&ids, RefreshReason::Scheduled));
+        assert_eq!(calls.load(Ordering::SeqCst), before + 2);
     }
 
     #[test]

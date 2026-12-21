@@ -157,9 +157,6 @@ impl UsageProvider for Profile {
     fn has_local_credentials(&self) -> bool {
         true
     }
-    fn manual_refresh_only(&self) -> bool {
-        true
-    }
     fn is_connected_profile(&self) -> bool {
         true
     }
@@ -216,7 +213,7 @@ fn signed_in_email(out: &str, err: &str) -> Option<String> {
     emails.next().is_none().then(|| email.to_owned())
 }
 
-// Only a manual refresh with linked accounts needs to identify the default CLI.
+// When profiles are linked, check which account the default CLI represents.
 pub(super) fn refresh_default(
     catalog: &RegistrySnapshot,
     fetch: impl FnOnce() -> Result<ProviderSnapshot, ProviderError>,

@@ -323,10 +323,6 @@ pub trait UsageProvider: Send + Sync {
         Ok(link.url.clone())
     }
 
-    fn manual_refresh_only(&self) -> bool {
-        false
-    }
-
     fn can_reuse_saved_snapshot(&self, _snapshot: &ProviderSnapshot) -> bool {
         false
     }

@@ -5,10 +5,11 @@ in your terminal to check that your account reports quota. Enable Antigravity in
 click Refresh in OpenQuota to read it.
 
 The panel shows Gemini and Claude/GPT session and weekly windows, plus Argon Weekly when the
-account reports it. An unused window can have no reset time. OpenQuota keeps the last reading
-between manual refreshes. Launching the app or enabling the provider does not poll Google.
+account reports it. An unused window can have no reset time. Enabled accounts refresh on
+the same schedule as other providers. Disable a card to pause its automatic checks.
 
 OpenQuota checks the official CLI install directory and your PATH on Windows, macOS and Linux.
+It also checks the mise shims directory on macOS and Linux.
 If a refresh fails, run the command above to see the CLI's own sign-in or version message.
 
 ## Track another account
@@ -26,7 +27,7 @@ Each linked account uses a separate system keyring entry. The CLI works in a tem
 for each sign-in and refresh. OpenQuota removes that folder when the operation ends. Removing
 a card clears its saved session and leaves the terminal's login in place.
 
-Refreshes are manual for every Antigravity card. When you have linked accounts, OpenQuota
+When you have linked accounts, OpenQuota
 checks the terminal's login with `agy login --status` when you refresh the default card.
 If it matches a linked account, only the linked card shows its quota. If you switch accounts
 during a refresh, refresh again to read the new account.

@@ -112,6 +112,16 @@ fn cli_path() -> Option<PathBuf> {
     if let Some(path) = env::var_os("PATH") {
         directories.extend(env::split_paths(&path).filter(|path| path.is_absolute()));
     }
+    // Desktop launches on Unix may not inherit the shell's mise shims.
+    #[cfg(unix)]
+    if let Some(data) = env::var_os("MISE_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("XDG_DATA_HOME").map(|root| PathBuf::from(root).join("mise")))
+        .or_else(|| env::var_os("HOME").map(|root| PathBuf::from(root).join(".local/share/mise")))
+        .filter(|path| path.is_absolute())
+    {
+        directories.push(data.join("shims"));
+    }
     directories
         .into_iter()
         .map(|dir| dir.join(if cfg!(windows) { "agy.exe" } else { "agy" }))
@@ -137,10 +147,6 @@ impl UsageProvider for AntigravityProvider {
 
     fn has_local_credentials(&self) -> bool {
         cli_path().is_some()
-    }
-
-    fn manual_refresh_only(&self) -> bool {
-        true
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {

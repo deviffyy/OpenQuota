@@ -163,9 +163,7 @@
         {@render method('Sign in with Google', () => onConnect('cliLogin', selected?.id), true)}
         {@render method('Use a sign-in code', () => onConnect('googleCode', selected?.id))}
       </div>
-      <p class="account-note">
-        Requires Antigravity CLI 1.6.1 or later. Refresh this account manually to check its limits.
-      </p>
+      <p class="account-note">Requires Antigravity CLI 1.6.1 or later.</p>
     {:else if catalog.usesProfileFolder(selected.id)}
       <div class="account-actions">
         {#if catalog.usesCliSignIn(selected.id)}

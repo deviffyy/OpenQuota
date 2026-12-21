@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     providers::ProviderRegistry,
-    service::{ProviderService, RefreshReason},
+    service::ProviderService,
     settings::{ProfileSource, SettingsService},
 };
 use std::fs;
@@ -53,7 +53,6 @@ fn separate_homes_hold_only_the_selected_login_and_preserve_rotation() {
             .unwrap()
             .as_str()
             .contains("rotated"));
-        assert!(profile.manual_refresh_only());
         assert!(profile
             .definition()
             .metrics
@@ -151,7 +150,7 @@ fn only_one_default_identity_is_accepted_and_duplicate_usage_is_skipped() {
 }
 
 #[test]
-fn linked_cards_survive_restart_without_using_the_cli_or_keyring_on_startup() {
+fn linked_cards_restore_cached_usage_before_the_first_scheduled_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Storage::open(&dir.path().join("test.db")).unwrap());
     let start = || {
@@ -186,11 +185,7 @@ fn linked_cards_survive_restart_without_using_the_cli_or_keyring_on_startup() {
     let records = format!("{:?}", db.load_provider_account_records(FAMILY).unwrap());
     assert!(!records.contains("work@example.invalid") && !records.contains("test-value"));
     let restored = start();
-    let state = tauri::async_runtime::block_on(restored.refresh_enabled_with_progress(
-        &[id.clone(), FAMILY.into()],
-        RefreshReason::Scheduled,
-        |_| {},
-    ));
+    let state = restored.state();
     assert!(state.providers[id].snapshot.is_some());
     assert!(state.providers[id].error.is_none());
     restored.change_profile(id, identity, None).unwrap();
