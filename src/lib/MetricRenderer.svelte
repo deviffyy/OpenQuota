@@ -3,6 +3,7 @@
   import QuotaMetric from './QuotaMetric.svelte';
   import StatusMetric from './StatusMetric.svelte';
   import UsageMetric from './UsageMetric.svelte';
+  import AccountUsage from './AccountUsage.svelte';
   import UsageTrend from './UsageTrend.svelte';
   import ValueMetric from './ValueMetric.svelte';
   import type { AppSettings, MetricLayout, ProviderSnapshot, ResetTarget } from './types';
@@ -95,7 +96,18 @@
 {:else if definition?.source.kind === 'status'}
   <StatusMetric label={definition.label} metric={statusMetric} />
 {:else if definition?.source.kind === 'usage'}
-  <UsageMetric label={definition.label} {period} />
+  {#if resetTarget && catalog.activityFamilies.includes(snapshot.providerId)}
+    {#key snapshot.refreshedAt}
+      <AccountUsage
+        {now}
+        providerId={snapshot.providerId}
+        refreshedAt={snapshot.refreshedAt}
+        local={{ label: definition.label, period, window: definition.source.period }}
+      />
+    {/key}
+  {:else}
+    <UsageMetric label={definition.label} {period} />
+  {/if}
 {:else if definition?.source.kind === 'value'}
   <ValueMetric
     {resetTarget}

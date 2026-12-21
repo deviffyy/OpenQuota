@@ -38,6 +38,16 @@ describe('UsageMetric model detail', () => {
     expect(detail).toHaveTextContent('gpt-5.3-codex');
     expect(detail).toHaveTextContent('75%');
     expect(detail).toHaveTextContent('25%');
+    await fireEvent.click(reading);
+    await fireEvent.mouseLeave(reading);
+    await vi.advanceTimersByTimeAsync(400);
+    const pinned = screen.getByRole('dialog', { name: 'Today model usage' });
+    expect(pinned).toHaveFocus();
+    await fireEvent.keyDown(pinned, { key: 'Escape' });
+    expect(reading).toHaveFocus();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
   it('shows the unknown model warning without inventing a model breakdown', () => {

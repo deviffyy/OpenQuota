@@ -1,25 +1,41 @@
 <script lang="ts">
   import { SvelteMap } from 'svelte/reactivity';
   import SelectMenu from './SelectMenu.svelte';
-  import type { ActivityBreakdown } from './types';
+  import { formatMetricValue } from './metricFormat';
+  import type { ActivityBreakdown, ProfileActivity } from './types';
 
   let {
+    days,
     data,
+    profile,
     credits,
-    list = $bindable(),
+    pinned,
   }: {
-    data: ActivityBreakdown;
+    days: string[];
+    data?: ActivityBreakdown;
+    profile?: ProfileActivity;
     credits: boolean;
-    list?: HTMLOListElement;
+    pinned: boolean;
   } = $props();
 
   let period = $state('all');
-  const dates = $derived(Object.keys(data.days).sort().reverse());
-  const days = $derived(period === 'all' ? Object.values(data.days) : [data.days[period]]);
-  const total = $derived(days.reduce((sum, day) => sum + day.total, 0));
+  const dates = $derived(
+    days.filter((date) => (profile ? profile.daily[date] !== undefined : !!data?.days[date])),
+  );
+  const selected = $derived(period === 'all' ? dates : dates.filter((day) => day === period));
+  const entries = $derived(data && !profile ? selected.map((day) => data!.days[day]) : []);
+  const total = $derived(entries.reduce((sum, day) => sum + day.total, 0));
+  const counts = $derived(
+    selected
+      .map((date) => (profile ? profile.daily[date] : data?.days[date]?.textTokens))
+      .filter((n): n is number => n !== undefined),
+  );
+  const tokens = $derived(counts.reduce((sum, n) => sum + n, 0));
   const rows = $derived.by(() => {
+    if (profile)
+      return selected.map((name) => ({ name, value: profile!.daily[name], tokens: null }));
     const amounts = new SvelteMap<string, { value: number; tokens: number | null }>();
-    for (const day of days) {
+    for (const day of entries) {
       for (const [name, value] of Object.entries(day.values)) {
         const row = amounts.get(name) ?? { value: 0, tokens: 0 };
         row.value += value;
@@ -28,10 +44,10 @@
         amounts.set(name, row);
       }
     }
-    return [...amounts].sort(([, a], [, b]) => b.value - a.value);
+    return [...amounts].map(([name, row]) => ({ name, ...row })).sort((a, b) => b.value - a.value);
   });
   const partial = $derived(
-    days.some(
+    entries.some(
       (day) =>
         Math.abs(day.total - Object.values(day.values).reduce((sum, value) => sum + value, 0)) >
         1e-9,
@@ -45,88 +61,109 @@
   }
 </script>
 
-<section aria-label={credits ? 'Credit usage' : 'Model usage'}>
+<section aria-label={profile ? 'Profile tokens' : credits ? 'Credit usage' : 'Model usage'}>
   {#if dates.length}
     <div class="summary">
-      <SelectMenu
-        label="Report period"
-        value={period}
-        variant="title"
-        options={[
-          { value: 'all', label: '30 days' },
-          ...dates.map((date) => ({ value: date, label: date })),
-        ]}
-        onChange={(value) => (period = value)}
-      />
+      {#if days.length > 1 && !profile && pinned}
+        <SelectMenu
+          label="Report period"
+          value={period}
+          variant="title"
+          options={[
+            { value: 'all', label: '30 days' },
+            ...dates.map((date) => ({ value: date, label: date })),
+          ]}
+          onChange={(value) => (period = value)}
+        />
+      {:else}
+        <span>{days.length === 1 ? days[0] : `${dates.length} of 30 days reported`}</span>
+      {/if}
       <strong
-        >{format(total)}
-        {credits ? (total === 1 ? 'credit' : 'credits') : total === 1 ? 'turn' : 'turns'}</strong
+        >{#if profile}{formatMetricValue(tokens, 'count', 'full', 'tokens')}{:else}{format(total)}
+          {credits
+            ? total === 1
+              ? 'credit'
+              : 'credits'
+            : total === 1
+              ? 'turn'
+              : 'turns'}{/if}</strong
       >
     </div>
-    {#if rows.length}
-      <ol bind:this={list} aria-label={data.group === 'product' ? 'By product' : 'By model'}>
-        {#each rows as [name, row] (name)}
-          <li>
-            <span title={name}>{name}</span>
-            {#if !credits && row.tokens !== null}
-              <small>{format(row.tokens)} tokens</small>
-            {/if}
-            <b>{format(row.value)}</b>
-          </li>
-        {/each}
-      </ol>
+    {#if !profile && !credits && counts.length}
+      <div class="model-usage-secondary">
+        <span
+          >Text tokens{#if counts.length < entries.length}
+            ({counts.length} of {entries.length} days){/if}</span
+        >
+        <span>{formatMetricValue(tokens, 'count', 'full', 'tokens')}</span>
+      </div>
     {/if}
-    <p>
-      {#if partial}Partial breakdown.
-      {/if}
-      {#if period === 'all'}{data.start} – {data.end} UTC. Reported days only.{:else}UTC day.{/if}
-      {#if credits}Credit usage by {data.group}. Excluded from local spend.{:else}Turns by model.
-        Text tokens where reported.{/if}
-    </p>
+    {#if rows.length && (!profile || days.length > 1)}
+      {@const base = profile ? Math.max(...rows.map((row) => row.value)) : total}
+      <div
+        class="model-usage-list"
+        role="list"
+        aria-label={profile
+          ? 'Daily tokens'
+          : data?.group === 'product'
+            ? 'By product'
+            : 'By model'}
+      >
+        {#each rows as row (row.name)}
+          <div class="model-usage-row" role="listitem">
+            <div class="model-usage-primary">
+              <strong title={row.name}>{row.name}</strong><span>{format(row.value)}</span>
+            </div>
+            {#if !profile}
+              <div class="model-usage-secondary">
+                <span>{total > 0 ? Math.round((row.value / total) * 100) : 0}%</span>
+                {#if !credits && row.tokens !== null}
+                  <span>{formatMetricValue(row.tokens, 'count', 'full', 'tokens')}</span>
+                {/if}
+              </div>
+            {/if}
+            <div class="model-usage-meter" aria-hidden="true">
+              <i style:width={`${base > 0 ? Math.min(100, (row.value / base) * 100) : 0}%`}></i>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   {:else}
-    <p>No reported usage for {data.start} – {data.end} UTC.</p>
+    <p>No usage reported for this period.</p>
   {/if}
+  <p>
+    {#if partial}Partial breakdown.
+    {/if}
+    {#if profile}Profile totals may include other workspaces.
+    {:else if credits}Credits by {data?.group}. Excluded from local spend.
+    {:else}Workspace usage by model.{/if}
+    {#if days.length > 1 && !profile && period === 'all' && pinned && dates.length}
+      {dates.length} of 30 days reported.{/if}
+  </p>
 </section>
 
 <style>
-  .summary,
-  li {
+  .summary {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    font-size: 11px;
     font-variant-numeric: tabular-nums;
-  }
-  strong {
-    overflow-wrap: anywhere;
-    text-align: right;
-  }
-  ol {
-    max-height: 140px;
-    overflow: auto;
     margin: 4px 0;
-    padding: 0 4px 0 0;
-    list-style: none;
   }
-  li {
-    min-height: 20px;
-  }
-  span {
-    flex: 1;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  b {
-    font-weight: 550;
-  }
-  small,
-  p {
-    font-size: 10px;
+  .summary > span {
     color: var(--secondary);
   }
+  .summary strong {
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
   p {
-    margin: 4px 0 8px;
+    margin: 8px 0 0;
+    color: var(--secondary);
+    font-size: 10px;
     line-height: 1.4;
   }
 </style>

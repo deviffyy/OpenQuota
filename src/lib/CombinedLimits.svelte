@@ -189,6 +189,11 @@
   onblur={() => dismiss()}
   onresize={() => dismiss()}
   onscrollcapture={(event) => {
+    if (detail?.trigger && event.target instanceof Element) {
+      const row = detail.trigger.closest('.limit-row') ?? detail.trigger;
+      const { top, bottom } = row.getBoundingClientRect();
+      if (Math.floor(detail.above ? innerHeight - top : bottom) === detail.edge) return;
+    }
     if (detail) dismissOutside(event);
   }}
   onpointerdowncapture={dismissOutside}
@@ -514,6 +519,7 @@
     color: var(--text);
     background: var(--tray);
     box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+    animation: model-detail-in 120ms ease-out both;
   }
   .limit-preview header {
     padding: 8px 14px;

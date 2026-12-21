@@ -5,7 +5,7 @@
   import { reorderFlip, springMotion } from './motion';
   import { pointerReorder } from './pointerReorder';
   import ProviderIcon from './ProviderIcon.svelte';
-  import ProfileActivity from './ProfileActivity.svelte';
+  import AccountUsage from './AccountUsage.svelte';
   import ProviderLinks from './ProviderLinks.svelte';
   import ProviderNoticeRow from './ProviderNoticeRow.svelte';
   import Icon from './Icon.svelte';
@@ -635,6 +635,10 @@
       ? catalog.connectionLabel(provider.id, state)
       : state?.error}
   {@const liveAccount = liveReading(provider.id, title.name)}
+  {@const accountUsage =
+    liveAccount &&
+    catalog.activityFamilies.includes(groupId) &&
+    catalog.sharedFamilies.has(groupId)}
   {@const dragGroup = grouped ? `accounts:${groupId}` : 'dashboard-providers'}
   {@const dragId = grouped ? provider.id : groupId}
   <section
@@ -793,11 +797,11 @@
           />
         </div>
       {/each}
-      {#if demandMetrics.length > 0 || links.length > 0}
+      {#if demandMetrics.length > 0 || links.length > 0 || accountUsage}
         {@const showLabel =
           !provider.expanded &&
           !alwaysMetrics.length &&
-          demandMetrics.length > 0 &&
+          (demandMetrics.length > 0 || accountUsage) &&
           (grouped || catalog.isConnectedProfile(provider.id))}
         <button
           class="demand-divider"
@@ -860,15 +864,13 @@
                 />
               </div>
             {/each}
-            {#if liveAccount && catalog.activityFamilies.includes(groupId)}
-              {#key `${snapshot.refreshedAt}:${grouped}`}
-                <ProfileActivity
-                  {grouped}
+            {#if accountUsage}
+              {#key snapshot.refreshedAt}
+                <AccountUsage
                   {now}
                   providerId={provider.id}
-                  showReports={!catalog.isBrowserProfile(provider.id)}
+                  profileOnly={catalog.isBrowserProfile(provider.id)}
                   refreshedAt={snapshot.refreshedAt}
-                  onToggle={beginDemandMorph}
                 />
               {/key}
             {/if}

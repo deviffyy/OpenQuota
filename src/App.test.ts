@@ -931,25 +931,33 @@ describe('OpenQuota dashboard', () => {
     render(App);
     const profile = await screen.findByRole('group', { name: 'Profile tokens (UTC)' });
     expect(profile.closest('[data-provider-id]')).toHaveAttribute('data-provider-id', active);
+    expect(
+      await within(profile).findByRole('button', { name: /^Last 30 Days: 18 tokens/ }),
+    ).toBeVisible();
     expect(profile).toHaveTextContent('May include other workspaces');
-    expect(within(profile).getByText('18')).toBeVisible();
     expect(within(profile).queryByText('9,999')).not.toBeInTheDocument();
-    expect(screen.queryByRole('group', { name: 'Workspace tokens (UTC)' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Profile activity' })).toBeNull();
     finish();
     const workspace = await screen.findByRole('group', { name: 'Workspace tokens (UTC)' });
     expect(workspace.closest('[data-provider-id]')).toHaveAttribute('data-provider-id', 'codex');
-    expect(within(workspace).getByText('0')).toBeVisible();
-    expect(within(workspace).getByText('—')).toHaveAttribute('aria-label', 'Not reported');
-    expect(within(workspace).getByText('315')).toHaveAttribute(
-      'aria-label',
-      '315 · 2 of 30 days reported',
-    );
+    expect(await within(workspace).findByText('0 tokens')).toBeVisible();
+    expect(
+      within(workspace).getByRole('button', { name: /^Yesterday: Not reported/ }),
+    ).toHaveTextContent('—');
+    expect(
+      within(workspace).getByRole('button', { name: /^Last 30 Days: 315 tokens · 2 of 30 days/ }),
+    ).toBeVisible();
     expect(reports).toHaveBeenCalledWith(
       expect.objectContaining({ providerId: 'codex', kind: 'models', summary: true }),
     );
-    const card = within(profile.closest<HTMLElement>('[data-provider-id]')!);
-    await fireEvent.click(card.getByRole('button', { name: 'Profile activity' }));
-    expect(card.getByText('9,999')).toBeVisible();
+    const trigger = within(profile).getByRole('button', { name: /^Last 30 Days:/ });
+    await fireEvent.click(trigger);
+    const popup = within(screen.getByRole('dialog', { name: 'Last 30 Days account usage' }));
+    expect(popup.getAllByRole('listitem')).toHaveLength(2);
+    expect(popup.queryByText('9,999')).toBeNull();
+    expect(popup.queryByRole('button', { name: 'Models' })).toBeNull();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(trigger).toHaveFocus();
     expect(reports).toHaveBeenCalledTimes(2);
   });
 
@@ -980,8 +988,8 @@ describe('OpenQuota dashboard', () => {
     const next = structuredClone(usage);
     next.providers.codex.snapshot!.refreshedAt = '2026-07-10T10:10:00Z';
     update({ payload: next });
-    const summary = await screen.findByRole('group', { name: 'Workspace tokens (UTC)' });
-    expect(summary).toHaveTextContent('418');
+    await screen.findByRole('button', { name: /^Today: 418 tokens/ });
+    const summary = screen.getByRole('group', { name: 'Workspace tokens (UTC)' });
     finish();
     await pending;
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
@@ -991,17 +999,49 @@ describe('OpenQuota dashboard', () => {
     await waitFor(() => expect(summary).not.toBeInTheDocument());
   });
 
+  it('keeps turns accessible without filling missing token readings with zeroes', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    const { saved, catalog, active } = combinedCodexAccounts();
+    saved.settings.combinedAccounts = [];
+    for (const card of saved.settings.providers) card.expanded = card.id === 'codex';
+    const other = structuredClone(codexState);
+    other.snapshot!.providerId = active;
+    const today = new Date().toISOString().slice(0, 10);
+    const report = vi.fn(async () => ({
+      group: 'model',
+      days: { [today]: { total: 3, values: { alpha: 3 }, tokens: {} } },
+    }));
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_app_settings') return Promise.resolve(saved);
+      if (cmd === 'get_usage_state' || cmd === 'refresh_usage')
+        return Promise.resolve({ providers: { codex: codexState, [active]: other } });
+      if (cmd === 'codex_profile_activity') return report();
+      return fallback(cmd, args);
+    }, catalog);
+    render(App);
+    const summary = within(await screen.findByRole('group', { name: 'Workspace tokens (UTC)' }));
+    const button = await summary.findByRole('button', { name: /Last 30 Days: View details/ });
+    expect(summary.getAllByRole('button')).toHaveLength(1);
+    await fireEvent.click(button);
+    await fireEvent.scroll(button.parentElement!);
+    expect(await screen.findByText('3 turns')).toBeVisible();
+    expect(screen.queryByText('0 tokens')).toBeNull();
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps model reports independent of token and credit failures and uses only reported UTC days', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
+    const date = (offset: number) =>
+      new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
     const activity = vi.fn(async (args: { kind?: string }) => {
       if (args.kind === 'models')
         return {
-          start: '2026-06-01',
-          end: '2026-06-30',
+          start: date(29),
+          end: date(0),
           group: 'model',
           days: {
-            '2026-06-02': { total: 2, values: { alpha: 2 }, tokens: { alpha: 125 } },
-            '2026-06-28': { total: 4, values: { alpha: 1, beta: 2 }, tokens: {} },
+            [date(28)]: { total: 2, values: { alpha: 2 }, tokens: { alpha: 125 } },
+            [date(0)]: { total: 4, values: { alpha: 1, beta: 2 }, tokens: {} },
           },
         };
       if (args.kind === 'credits') throw 'Credit report rate limited';
@@ -1012,11 +1052,12 @@ describe('OpenQuota dashboard', () => {
     );
     render(App);
     await fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Profile activity' }));
-    expect(await screen.findByText('Profile unavailable')).toBeVisible();
+    expect(screen.getAllByRole('button', { name: /View account usage/ })).toHaveLength(3);
+    await fireEvent.click(
+      screen.getByRole('button', { name: /^Last 30 Days: .*View account usage/ }),
+    );
     expect(activity).toHaveBeenCalledTimes(1);
     const models = screen.getByRole('button', { name: 'Models' });
-    await fireEvent.click(models);
     const report = within(await screen.findByRole('region', { name: 'Model usage' }));
     expect(report.getByText('6 turns')).toBeVisible();
     expect(report.queryByText('125 tokens')).not.toBeInTheDocument();
@@ -1025,39 +1066,53 @@ describe('OpenQuota dashboard', () => {
     expect(report.getByText(/Partial breakdown/)).toBeVisible();
     await fireEvent.click(report.getByRole('combobox', { name: 'Report period' }));
     expect(screen.getAllByRole('option')).toHaveLength(3);
-    await fireEvent.click(screen.getByRole('option', { name: '2026-06-02' }));
+    await fireEvent.click(screen.getByRole('option', { name: date(28) }));
     expect(report.getByText('2 turns')).toBeVisible();
     expect(report.getByText('125 tokens')).toBeVisible();
     expect(report.queryByText('beta')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Profile' }));
+    expect(await screen.findByText('Profile unavailable')).toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Credits' }));
     expect(await screen.findByText('Credit report rate limited')).toBeVisible();
     await fireEvent.click(models);
     expect(await screen.findByText('6 turns')).toBeVisible();
     expect(activity).toHaveBeenCalledTimes(3);
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await fireEvent.click(screen.getByRole('button', { name: /^Today: .*View account usage/ }));
+    expect(await screen.findByText('4 turns')).toBeVisible();
+    expect(screen.queryByRole('combobox', { name: 'Report period' })).toBeNull();
   });
 
-  it('loads profile activity on demand and discards a response after the account refreshes', async () => {
+  it('loads account usage on demand and discards a response after the account refreshes', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
+    const today = new Date().toISOString().slice(0, 10);
+    const sample = (total: number) => ({
+      group: 'model',
+      days: { [today]: { total, values: { alpha: total, beta: 0 }, tokens: {} } },
+    });
     let complete!: () => void;
     const delayed = new Promise((resolve) => {
-      complete = () => resolve({ lifetimeTokens: 999, daily: {} });
+      complete = () => resolve(sample(999));
     });
     const activity = vi
       .fn()
       .mockReturnValueOnce(delayed)
       .mockRejectedValueOnce('Temporarily unavailable')
-      .mockResolvedValue({ lifetimeTokens: 75, daily: { '2026-07-01': 0, '2026-07-03': 42 } });
+      .mockResolvedValue(sample(42));
     mockInvoke((cmd, args) =>
       cmd === 'codex_profile_activity' ? activity(args) : fallback(cmd, args),
     );
     render(App);
     await fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
-    const button = () => screen.getByRole('button', { name: 'Profile activity' });
+    const button = () =>
+      screen.getByRole('button', { name: /^Last 30 Days: .*View account usage/ });
     expect(activity).not.toHaveBeenCalled();
     await fireEvent.click(button());
     expect(activity).toHaveBeenCalledWith({
       providerId: 'codex',
       refreshedAt: codexState.snapshot!.refreshedAt,
+      kind: 'models',
+      summary: true,
     });
     const update = mocks.listen.mock.calls.find(([name]) => name === 'usage-state')![1];
     const next = structuredClone(liveState);
@@ -1068,11 +1123,11 @@ describe('OpenQuota dashboard', () => {
     await delayed;
     await fireEvent.click(button());
     expect(await screen.findByText('Temporarily unavailable')).toBeVisible();
-    expect(screen.queryByText('999')).not.toBeInTheDocument();
+    expect(screen.queryByText('999 turns')).not.toBeInTheDocument();
     await fireEvent.click(button());
     await fireEvent.click(button());
-    const report = within(await screen.findByRole('region', { name: 'Profile tokens' }));
-    expect(report.getByText('75')).toBeVisible();
+    const report = within(await screen.findByRole('region', { name: 'Model usage' }));
+    expect(report.getByText('42 turns')).toBeVisible();
     expect(report.getAllByRole('listitem')).toHaveLength(2);
     expect(report.getAllByRole('listitem')[0]).toHaveTextContent('42');
     expect(report.getAllByRole('listitem')[1]).toHaveTextContent('0');
@@ -1080,7 +1135,9 @@ describe('OpenQuota dashboard', () => {
     await fireEvent.click(button());
     expect(activity).toHaveBeenCalledTimes(3);
     update({ payload: { providers: { codex: { ...codexState, source: 'cache' } } } });
-    await waitFor(() => expect(screen.queryByText('Profile activity')).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /View account usage/ })).not.toBeInTheDocument(),
+    );
   });
 
   it.each([false, true])(

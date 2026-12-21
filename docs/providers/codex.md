@@ -96,30 +96,33 @@ readings with their original pins.
 
 ### Activity by account
 
-With multiple Codex accounts, select **Show more** on an individual account to see token
-counts for today, yesterday and the last 30 days including today. Days start at midnight UTC.
-The summary appears when the provider reports at least one day. A dash means a day was
-not reported. Hover over the 30-day total to see how many days it covers.
+Expand an individual Codex account to see **Today**, **Yesterday** and **Last 30 Days**.
+Hover over a token count to preview the report. Select the count to keep it open.
+Days start at midnight UTC and the 30-day period includes today. A dash means Codex
+didn't report a count for that day. If no daily token counts are available, use
+**View details** to check for other readings.
 
 - **Workspace tokens** shows your text tokens in the selected workspace for an automatic
   login or a linked folder. This includes usage without a per-model breakdown.
-- **Profile tokens** shows the totals available through the Codex CLI for browser sign-ins.
+- **Profile totals** shows the counts available through the Codex CLI for browser sign-ins.
   A profile can span several workspaces, so avoid adding these numbers across cards.
 
 OpenQuota keeps the summary in memory for up to one hour or until midnight UTC. Refresh
 the account to request an update sooner. Provider rate limits still apply.
 
-Choose **Profile activity** to see lifetime profile tokens and up to 30 recent reported days.
-With a single account, reports load only when you open them. All reports require a verified
-live account. Browser sign-ins require a Codex CLI version that supports profile activity.
+If you use only the automatic login, the period rows still show local estimates. Hover over
+an estimate for its local breakdown or select it to load the account report for that period.
+All reports require a verified live account. Browser sign-ins require a Codex CLI version
+that supports profile activity.
 
-For an automatic login or a linked folder, two tabs show your usage in the selected workspace
-over the last 30 UTC days. Choose a reported day to see its details.
+For an automatic login or a linked folder, select a report in the details panel.
+In **Last 30 Days**, use the date menu in **Models** or **Credits** to inspect a reported day.
 
 - **Models** shows turns by model and text tokens when available. A partial breakdown means
   the reported total includes activity without a matching row.
 - **Credits** shows credit usage by product for personal plans or by model for supported
   workspaces. Credit usage is separate from your remaining balance and reset credits.
+- **Profile** shows token totals across workspaces. **Last 30 Days** lists each reported day.
 
 Each report loads independently and may require plan permissions. Opening the same report
 again while it loads does not send a second request. A rate limit applies to that account
@@ -132,7 +135,8 @@ conversation content and never contribute to **Total Spend**.
 
 By default, **Usage Trend** appears once below the accounts. Expand the arrow below the trend
 to see token counts and estimated costs for today, yesterday and the last 30 days. Hover over a
-reading for the model breakdown when available. In **Customize**, changes to these metrics apply
+reading for the model breakdown when available, or select it to keep the breakdown open.
+In **Customize**, changes to these metrics apply
 to all Codex accounts.
 
 The readings use local logs from enabled CLI and folder connections. Browser sign-ins do not
