@@ -102,10 +102,10 @@ Days start at midnight UTC and the 30-day period includes today. A dash means Co
 didn't report a count for that day. If no daily token counts are available, use
 **View details** to check for other readings.
 
-- **Workspace tokens** shows your text tokens in the selected workspace for an automatic
-  login or a linked folder. This includes usage without a per-model breakdown.
-- **Profile totals** shows the counts available through the Codex CLI for browser sign-ins.
-  A profile can span several workspaces, so avoid adding these numbers across cards.
+Hover over the info icon beside the report title to check which usage it covers.
+An automatic login or linked folder shows text tokens in the selected workspace, including
+usage without a per-model breakdown. Browser sign-ins show profile totals from the Codex CLI.
+A profile can span several workspaces, so avoid adding these numbers across cards.
 
 OpenQuota keeps the summary in memory for up to one hour or until midnight UTC. Refresh
 the account to request an update sooner. Provider rate limits still apply.

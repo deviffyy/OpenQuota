@@ -934,11 +934,12 @@ describe('OpenQuota dashboard', () => {
     expect(
       await within(profile).findByRole('button', { name: /^Last 30 Days: 18 tokens/ }),
     ).toBeVisible();
-    expect(profile).toHaveTextContent('May include other workspaces');
+    expect(profile).not.toHaveTextContent(/Profile totals|UTC|workspaces/);
     expect(within(profile).queryByText('9,999')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Profile activity' })).toBeNull();
     finish();
     const workspace = await screen.findByRole('group', { name: 'Workspace tokens (UTC)' });
+    expect(workspace).not.toHaveTextContent(/Workspace tokens|UTC/);
     expect(workspace.closest('[data-provider-id]')).toHaveAttribute('data-provider-id', 'codex');
     expect(await within(workspace).findByText('0 tokens')).toBeVisible();
     expect(
@@ -953,6 +954,9 @@ describe('OpenQuota dashboard', () => {
     const trigger = within(profile).getByRole('button', { name: /^Last 30 Days:/ });
     await fireEvent.click(trigger);
     const popup = within(screen.getByRole('dialog', { name: 'Last 30 Days account usage' }));
+    expect(popup.getByRole('heading')).toHaveTextContent(/^Last 30 Days$/);
+    const info = popup.getByRole('img', { name: /Profile totals may include other workspaces/ });
+    expect(info).toHaveAttribute('data-tooltip', expect.stringContaining('midnight UTC'));
     expect(popup.getAllByRole('listitem')).toHaveLength(2);
     expect(popup.queryByText('9,999')).toBeNull();
     expect(popup.queryByRole('button', { name: 'Models' })).toBeNull();
@@ -1059,6 +1063,7 @@ describe('OpenQuota dashboard', () => {
     expect(activity).toHaveBeenCalledTimes(1);
     const models = screen.getByRole('button', { name: 'Models' });
     const report = within(await screen.findByRole('region', { name: 'Model usage' }));
+    expect(screen.getByRole('img', { name: /Model usage in this workspace.*UTC/ })).toBeVisible();
     expect(report.getByText('6 turns')).toBeVisible();
     expect(report.queryByText('125 tokens')).not.toBeInTheDocument();
     expect(report.getByText('alpha')).toBeVisible();

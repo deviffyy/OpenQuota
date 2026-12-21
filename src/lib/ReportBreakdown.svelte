@@ -23,6 +23,9 @@
     days.filter((date) => (profile ? profile.daily[date] !== undefined : !!data?.days[date])),
   );
   const selected = $derived(period === 'all' ? dates : dates.filter((day) => day === period));
+  const showCoverage = $derived(
+    !profile && period === 'all' && pinned && dates.length > 0 && dates.length < days.length,
+  );
   const entries = $derived(data && !profile ? selected.map((day) => data!.days[day]) : []);
   const total = $derived(entries.reduce((sum, day) => sum + day.total, 0));
   const counts = $derived(
@@ -76,7 +79,13 @@
           onChange={(value) => (period = value)}
         />
       {:else}
-        <span>{days.length === 1 ? days[0] : `${dates.length} of 30 days reported`}</span>
+        <span
+          >{days.length === 1
+            ? days[0]
+            : dates.length === 30
+              ? 'Total'
+              : `${dates.length} of 30 days reported`}</span
+        >
       {/if}
       <strong
         >{#if profile}{formatMetricValue(tokens, 'count', 'full', 'tokens')}{:else}{format(total)}
@@ -90,7 +99,7 @@
       >
     </div>
     {#if !profile && !credits && counts.length}
-      <div class="model-usage-secondary">
+      <div class="model-usage-secondary token-total">
         <span
           >Text tokens{#if counts.length < entries.length}
             ({counts.length} of {entries.length} days){/if}</span
@@ -132,15 +141,13 @@
   {:else}
     <p>No usage reported for this period.</p>
   {/if}
-  <p>
-    {#if partial}Partial breakdown.
-    {/if}
-    {#if profile}Profile totals may include other workspaces.
-    {:else if credits}Credits by {data?.group}. Excluded from local spend.
-    {:else}Workspace usage by model.{/if}
-    {#if days.length > 1 && !profile && period === 'all' && pinned && dates.length}
-      {dates.length} of 30 days reported.{/if}
-  </p>
+  {#if partial || showCoverage}
+    <p>
+      {[partial && 'Partial breakdown.', showCoverage && `${dates.length} of 30 days reported.`]
+        .filter(Boolean)
+        .join(' ')}
+    </p>
+  {/if}
 </section>
 
 <style>
@@ -148,17 +155,37 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    font-size: 11px;
+    gap: 10px;
+    min-height: 20px;
+    font-size: 12px;
+    line-height: 16px;
     font-variant-numeric: tabular-nums;
-    margin: 4px 0;
+  }
+  .summary :global(.select-menu--title .select-menu__trigger) {
+    padding: 0;
+    min-height: 20px;
+    font-size: inherit;
+    font-weight: 500;
   }
   .summary > span {
     color: var(--secondary);
   }
   .summary strong {
     text-align: right;
-    overflow-wrap: anywhere;
+    font-weight: 600;
+    overflow-wrap: break-word;
+    min-width: 0;
+  }
+  .token-total {
+    margin-top: 5px;
+  }
+  .model-usage-list {
+    border-top: 1px solid var(--separator);
+    margin-top: 10px;
+    padding-top: 4px;
+  }
+  .model-usage-list > :last-child {
+    padding-bottom: 0;
   }
   p {
     margin: 8px 0 0;

@@ -6,7 +6,7 @@
     trigger,
     pinned,
     title,
-    utc = false,
+    info,
     onEnter,
     onLeave,
     dismiss,
@@ -15,7 +15,7 @@
     trigger: HTMLButtonElement;
     pinned: boolean;
     title: string;
-    utc?: boolean;
+    info?: string;
     onEnter: () => void;
     onLeave: () => void;
     dismiss: (restore?: boolean) => void;
@@ -71,7 +71,7 @@
   class="model-usage-detail"
   tabindex="-1"
   role={pinned ? 'dialog' : 'tooltip'}
-  aria-label={title + (utc ? ' account usage' : ' model usage')}
+  aria-label={title + (info ? ' account usage' : ' model usage')}
   style:top={above ? undefined : edge + 'px'}
   style:bottom={above ? edge + 'px' : undefined}
   style:max-height={`calc(100vh - ${edge + 8}px)`}
@@ -79,10 +79,12 @@
   onpointerleave={onLeave}
 >
   <header>
-    <h3>
-      {title}{#if utc}
-        <small>UTC</small>{/if}
-    </h3>
+    <h3>{title}</h3>
+    {#if info}
+      <span class="report-info" role="img" aria-label={info} data-tooltip={info}>
+        <Icon name="about" size={13} strokeWidth={1.9} />
+      </span>
+    {/if}
     {#if pinned}<button type="button" aria-label="Close usage details" onclick={() => dismiss(true)}
         ><Icon name="close" size={12} /></button
       >{/if}
@@ -92,17 +94,33 @@
 
 <style>
   header {
+    position: relative;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    margin-bottom: 8px;
+    gap: 6px;
+    margin-bottom: 10px;
   }
-  small {
-    font-size: 10px;
-    font-weight: 500;
+  .report-info {
+    display: flex;
+    align-items: center;
+    height: 18px;
+    position: static;
     color: var(--secondary);
+    cursor: help;
+  }
+  .report-info::after {
+    box-sizing: border-box;
+    top: calc(100% + 4px);
+    left: 0;
+    max-width: 100%;
+    transform: translateY(-2px) scale(0.97);
+    transform-origin: top left;
+  }
+  .report-info:hover::after {
+    transform: none;
   }
   header button {
+    margin-left: auto;
     display: grid;
     place-items: center;
     width: 22px;

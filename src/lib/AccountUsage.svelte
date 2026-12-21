@@ -34,6 +34,13 @@
   let errors = $state<Partial<Record<Report, string>>>({});
   const primary = $derived(profileOnly ? 'profile' : 'models');
   let selected = $state<Report>('models');
+  const reportInfo = $derived(
+    selected === 'profile'
+      ? 'Profile totals may include other workspaces.'
+      : selected === 'credits'
+        ? `Credits by ${credits?.group ?? 'product or model'}. Excluded from local spend.`
+        : 'Model usage in this workspace.',
+  );
   let detail = $state<{
     period: Period;
     trigger: HTMLButtonElement;
@@ -158,11 +165,6 @@
         </button>
       </div>
     {/each}
-    {#if showPeriods}<p class="source">
-        {profileOnly
-          ? 'Profile totals · UTC · May include other workspaces'
-          : 'Workspace tokens · UTC'}
-      </p>{/if}
   </div>
 {/if}
 
@@ -173,7 +175,7 @@
     {pinned}
     {dismiss}
     title={labels[period]}
-    utc
+    info={reportInfo + ' Days start at midnight UTC.'}
     onEnter={() => clearTimeout(timer)}
     onLeave={leave}
   >
@@ -216,15 +218,9 @@
 {/if}
 
 <style>
-  .source {
-    margin: 0;
-    padding: 3px 14px 6px;
-    font-size: 10px;
-    color: var(--secondary);
-  }
   .period-switcher {
     --total-switcher-height: 26px;
     --total-period-size: 11px;
-    margin-bottom: 8px;
+    margin-bottom: 10px;
   }
 </style>
