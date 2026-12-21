@@ -17,6 +17,10 @@ OpenQuota tracks plan usage from the Cursor account already signed in on your co
 
 ## Sign-in and local data
 
+Merged plans show one included pool. Prepaid credits and additional monthly spend use
+their own balances and reset times. A shared spending allowance is labeled **Team Spend**.
+When the account has a personal allowance, it excludes charges against the team's pool.
+
 Sign in through the Cursor app or run `agent login`. OpenQuota looks for Cursor's local application
 state and platform credential storage. Cursor renews the session. If the desktop token expires and
 the agent has a current sign-in for the same account, OpenQuota uses the agent session.

@@ -275,7 +275,16 @@ fn resolved_groups(
         .providers
         .iter()
         .filter(|p| p.enabled && registry.definition(&p.id).is_some())
-        .map(|p| tray_layout(p, settings, state, &registry))
+        .map(|p| {
+            let mut layout = tray_layout(p, settings, state, &registry);
+            let snapshot = state.providers.get(&p.id).and_then(|s| s.snapshot.as_ref());
+            if let Some(pool) = snapshot.and_then(|s| registry.single_pool_pin(&layout, s)) {
+                for metric in &mut layout.to_mut().metrics {
+                    metric.pinned = metric.id == pool;
+                }
+            }
+            layout
+        })
         .collect();
     let active = layouts.iter().map(|p| p.as_ref());
     let mut families = std::collections::BTreeMap::<_, Vec<_>>::new();
@@ -760,6 +769,31 @@ mod tests {
             warnings: Vec::new(),
             refreshed_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn cursor_merged_pool_replaces_only_the_default_pair_without_changing_saved_pins() {
+        let mut snapshot = codex_snapshot();
+        snapshot.provider_id = "cursor".into();
+        snapshot.quotas.truncate(1);
+        snapshot.quotas[0].id = "usage".into();
+        let provider = ProviderViewState {
+            snapshot: Some(snapshot),
+            source: SnapshotSource::Live,
+            ..ProviderViewState::default()
+        };
+        let state = UsageViewState {
+            providers: [("cursor".into(), provider)].into_iter().collect(),
+            ..Default::default()
+        };
+        let catalog = ProviderRegistry::from_definitions(vec![cursor::definition()]).unwrap();
+        let mut settings = default_settings(&catalog, &HashSet::from(["cursor".to_owned()]));
+        let groups = resolved_groups(&state, &settings, &catalog);
+        assert_eq!(groups[0].metrics.len(), 1);
+        assert_eq!(groups[0].metrics[0].value, "75%");
+        assert!(!settings.providers[0].metrics[0].pinned);
+        settings.providers[0].metrics[1].pinned = false;
+        assert!(resolved_groups(&state, &settings, &catalog).is_empty());
     }
 
     #[test]

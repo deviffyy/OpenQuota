@@ -315,6 +315,37 @@ impl RegistrySnapshot {
             .collect()
     }
 
+    // A merged Cursor pool replaces the two default meters. Resolve it by
+    // source so saved accounts use their own metric ids.
+    pub fn single_pool_pin(
+        &self,
+        layout: &crate::models::ProviderLayout,
+        snapshot: &crate::models::ProviderSnapshot,
+    ) -> Option<&str> {
+        if super::provider_family(&layout.id) != "cursor" || snapshot.provider_id != layout.id {
+            return None;
+        }
+        let reports = |id: &str| snapshot.quotas.iter().any(|q| q.id == id);
+        if !reports("usage") || reports("auto") || reports("api") {
+            return None;
+        }
+        let metrics = &self.definition(&layout.id)?.metrics;
+        let quota = |id: &str| {
+            metrics.iter().find(
+                |m| matches!(&m.source, MetricSource::Quota { source_id, .. } if source_id == id),
+            )
+        };
+        let auto = quota("auto")?;
+        let api = quota("api")?;
+        let pool = quota("usage")?;
+        let pinned = |id: &str| layout.metrics.iter().any(|m| m.id == id && m.pinned);
+        (layout.metrics.iter().filter(|m| m.pinned).count() == 2
+            && pinned(&auto.id)
+            && pinned(&api.id)
+            && layout.metrics.iter().any(|m| m.id == pool.id))
+        .then_some(&pool.id)
+    }
+
     pub fn metric(&self, id: &str) -> Option<&crate::models::MetricDefinition> {
         let (provider_index, metric_index) = *self.metric_indices.get(id)?;
         self.catalog

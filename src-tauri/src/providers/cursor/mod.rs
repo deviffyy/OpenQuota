@@ -67,7 +67,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 MetricSection::AlwaysVisible,
                 true,
                 "A",
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::quota(
                 "cursor.api",
                 "API Usage",
@@ -77,7 +78,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 MetricSection::AlwaysVisible,
                 true,
                 "AP",
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::quota_or_value(
                 "cursor.onDemand",
                 "Extra Usage",
@@ -86,7 +88,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 MetricSection::OnDemand,
                 false,
                 "E",
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::quota(
                 "cursor.requests",
                 "Requests",
@@ -177,7 +180,35 @@ impl CursorProvider {
         let usage_response = self.client.fetch_usage(current_token)?;
         require_success(&usage_response, self.is_browser_profile())?;
         let usage = json_object(&usage_response)?;
-        let (plan_name, plan_unavailable) = self.fetch_plan_name(current_token);
+        let plan = self.optional_json("plan", self.client.fetch_plan(current_token).map(Some));
+        let plan_unavailable = plan.is_none();
+        let plan_name = plan
+            .as_ref()
+            .and_then(|p| p.pointer("/planInfo/planName"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if plan.as_ref().is_some_and(|p| p["isMerged"] == true) {
+            let credits = self.optional_json(
+                "merged-credits",
+                self.client.fetch_merged_credits(current_token).map(Some),
+            );
+            let status = self.optional_json(
+                "usage-status",
+                self.client.fetch_usage_status(current_token),
+            );
+            let mapped = mapper::map_merged_usage(
+                &usage,
+                plan_name.as_deref(),
+                credits.as_ref(),
+                status.as_ref(),
+            )?;
+            return Ok(snapshot(
+                mapped,
+                self.fetch_usage_history(current_token, now),
+                Vec::new(),
+                now,
+            ));
+        }
 
         if let Some(message) = request_fallback(&usage, plan_name.as_deref(), plan_unavailable) {
             let mapped = self.usage_summary_and_request_result(
@@ -219,23 +250,6 @@ impl CursorProvider {
         )?;
         let history = self.fetch_usage_history(current_token, now);
         Ok(snapshot(mapped, history, Vec::new(), now))
-    }
-
-    fn fetch_plan_name(&self, access_token: &str) -> (Option<String>, bool) {
-        let Some(body) = self
-            .client
-            .fetch_plan(access_token)
-            .ok()
-            .filter(|response| response.status.is_success())
-            .and_then(|response| response.json())
-        else {
-            return (None, true);
-        };
-        let name = body
-            .pointer("/planInfo/planName")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        (name, false)
     }
 
     fn request_based_result(
@@ -659,6 +673,8 @@ mod tests {
             credits: format!("{base}/credits"),
             rest_usage: format!("{base}/rest"),
             usage_summary: format!("{base}/summary"),
+            merged_credits: format!("{base}/merged-credits"),
+            usage_status: format!("{base}/usage-status"),
             stripe: format!("{base}/stripe"),
             csv: format!("{base}/csv"),
             profile: format!("{base}/profile"),
@@ -944,6 +960,43 @@ mod tests {
             1
         );
         assert!(requests.iter().any(|path| path.starts_with("/csv?")));
+    }
+
+    #[test]
+    fn merged_login_uses_only_its_prepaid_balance_and_monthly_spend() {
+        use crate::providers::test_http::serve_once;
+        let root = tempdir().unwrap();
+        let mut endpoints = local_endpoints("http://127.0.0.1:0");
+        endpoints.usage = serve_once(
+            200,
+            &[],
+            r#"{"planUsage":{"totalPercentUsed":42,"autoPercentUsed":42}}"#,
+        );
+        endpoints.plan = serve_once(
+            200,
+            &[],
+            r#"{"isMerged":true,"planInfo":{"planName":"Ultra"}}"#,
+        );
+        endpoints.merged_credits = serve_once(200, &[], r#"{"usdRemainingCents":"724"}"#);
+        endpoints.usage_status = serve_once(200, &[], r#"{"monthlyUsage":{"usedCents":345}}"#);
+        endpoints.csv = serve_once(403, &[], "");
+        let provider = CursorProvider {
+            pricing: Arc::new(PricingStore::new(root.path().join("pricing")).unwrap()),
+            client: CursorClient::with_endpoints(endpoints).unwrap(),
+            profile: None,
+        };
+        let snapshot = provider
+            .refresh_with_auth(
+                &CursorAuthState {
+                    access_token: jwt("google-oauth2|merged-user"),
+                },
+                Utc::now(),
+            )
+            .unwrap();
+        assert_eq!(snapshot.quotas.len(), 1);
+        assert_eq!(snapshot.quotas[0].used_percent, 42.0);
+        assert_eq!(snapshot.value_metrics[0].values[0].number, 7.24);
+        assert_eq!(snapshot.value_metrics[1].values[0].number, 3.45);
     }
 
     #[test]

@@ -38,6 +38,8 @@ pub(super) struct Endpoints {
     pub credits: String,
     pub rest_usage: String,
     pub usage_summary: String,
+    pub merged_credits: String,
+    pub usage_status: String,
     pub stripe: String,
     pub csv: String,
     pub profile: String,
@@ -52,6 +54,9 @@ impl Default for Endpoints {
             credits: CREDITS_URL.into(),
             rest_usage: REST_USAGE_URL.into(),
             usage_summary: USAGE_SUMMARY_URL.into(),
+            merged_credits:
+                "https://api2.cursor.sh/aiserver.v1.DashboardService/GetComplatCreditBalance".into(),
+            usage_status: "https://cursor.com/api/dashboard/v2/usage-status?scope=user".into(),
             stripe: STRIPE_URL.into(),
             csv: CSV_URL.into(),
             profile: "https://cursor.com/api/auth/me".into(),
@@ -192,13 +197,37 @@ impl CursorClient {
         &self,
         access_token: &str,
     ) -> Result<Option<CursorResponse>, CursorError> {
+        self.session_usage(access_token, "usage-summary", &self.endpoints.usage_summary)
+    }
+
+    pub fn fetch_usage_status(
+        &self,
+        access_token: &str,
+    ) -> Result<Option<CursorResponse>, CursorError> {
+        self.session_usage(access_token, "usage-status", &self.endpoints.usage_status)
+    }
+
+    pub fn fetch_merged_credits(&self, access_token: &str) -> Result<CursorResponse, CursorError> {
+        self.connect_post(
+            "merged-credits",
+            &self.endpoints.merged_credits,
+            access_token,
+        )
+    }
+
+    fn session_usage(
+        &self,
+        access_token: &str,
+        label: &str,
+        url: &str,
+    ) -> Result<Option<CursorResponse>, CursorError> {
         let Some(session) = session(access_token) else {
             return Ok(None);
         };
         self.send(
-            "usage-summary",
+            label,
             self.client
-                .get(&self.endpoints.usage_summary)
+                .get(url)
                 .header(
                     "Cookie",
                     format!("WorkosCursorSessionToken={}", session.session_token),
@@ -268,6 +297,8 @@ impl CursorClient {
                 &e.credits,
                 &e.rest_usage,
                 &e.usage_summary,
+                &e.usage_status,
+                &e.merged_credits,
                 &e.stripe,
                 &e.csv,
                 &e.profile,
@@ -334,6 +365,8 @@ mod tests {
             credits: format!("{base}/credits"),
             rest_usage: format!("{base}/rest"),
             usage_summary: format!("{base}/summary"),
+            merged_credits: format!("{base}/merged-credits"),
+            usage_status: format!("{base}/usage-status"),
             stripe: format!("{base}/stripe"),
             csv: format!("{base}/csv"),
             profile: format!("{base}/profile"),

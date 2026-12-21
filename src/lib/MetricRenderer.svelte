@@ -82,7 +82,7 @@
 {:else if definition?.source.kind === 'quotaOrValue' && valueMetric}
   <ValueMetric
     {resetTarget}
-    label={definition.label}
+    label={valueMetric.label || definition.label}
     metric={valueMetric}
     {now}
     resetDisplay={settings.resetDisplay}

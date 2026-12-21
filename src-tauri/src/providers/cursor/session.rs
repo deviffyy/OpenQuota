@@ -206,6 +206,8 @@ mod tests {
             credits: base.clone(),
             rest_usage: base.clone(),
             usage_summary: base.clone(),
+            merged_credits: base.clone(),
+            usage_status: base.clone(),
             stripe: base.clone(),
             csv: base.clone(),
             profile: base.clone(),

@@ -123,7 +123,7 @@ export function buildProviderShareRows(
         const valueMetric = snapshot.valueMetrics.find((item) => item.id === source.sourceId);
         rows.push({
           kind: 'text',
-          label: definition.label,
+          label: valueMetric?.label || definition.label,
           value: valueMetric
             ? valueMetric.values
                 .map((value) =>
