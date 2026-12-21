@@ -95,6 +95,21 @@ pub(super) fn isolated(exe: &Path, home: &Path) -> Command {
     cmd
 }
 
+// On Windows, a browser started by the CLI inherits its environment. Pointing
+// AppData at the disposable login folder makes Brave create an empty profile.
+// Keep HOME and USERPROFILE private, and only restore browser paths for login.
+pub(super) fn use_browser_paths(cmd: &mut Command) {
+    if !cfg!(windows) {
+        return;
+    }
+    for key in ["LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "TMPDIR"] {
+        cmd.env_remove(key);
+        if let Some(path) = env::var_os(key).filter(|path| Path::new(path).is_absolute()) {
+            cmd.env(key, path);
+        }
+    }
+}
+
 pub(super) async fn wait_for_login(
     name: &str,
     home: TempDir,
@@ -178,14 +193,12 @@ fn devin_command(exe: &Path, home: &Path) -> Result<Command, String> {
         .env("XDG_STATE_HOME", home)
         .env("NO_COLOR", "1");
     #[cfg(windows)]
-    for (key, folder) in [
-        ("APPDATA", "AppData/Roaming"),
-        ("LOCALAPPDATA", "AppData/Local"),
-    ] {
-        let dir = home.join(folder);
-        std::fs::create_dir_all(&dir).map_err(|_| "Cannot prepare a private Devin folder.")?;
-        cmd.env(key, dir);
+    for folder in ["AppData/Roaming", "AppData/Local"] {
+        std::fs::create_dir_all(home.join(folder))
+            .map_err(|_| "Cannot prepare a private Devin folder.")?;
     }
+    // The status check and login must see exactly the same known folders.
+    use_browser_paths(&mut cmd);
     Ok(cmd)
 }
 
@@ -222,6 +235,7 @@ fn verified_devin_command(exe: &Path, home: &Path) -> Result<Command, String> {
 
 fn grok_command(exe: &Path, home: &Path) -> Command {
     let mut cmd = isolated(exe, home);
+    use_browser_paths(&mut cmd);
     cmd.env("GROK_HOME", home).args(["login", "--oauth"]);
     cmd
 }
@@ -292,24 +306,57 @@ pub(crate) fn change(
     }
 }
 
+#[cfg(all(test, windows))]
+pub(super) fn assert_browser_paths(cmd: &Command, home: &Path) {
+    let vars: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+    let value = |key: &str| vars.get(std::ffi::OsStr::new(key)).copied().flatten();
+    for name in ["HOME", "USERPROFILE"] {
+        assert_eq!(value(name), Some(home.as_os_str()));
+    }
+    for name in ["LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "TMPDIR"] {
+        let expected = env::var_os(name).filter(|path| Path::new(path).is_absolute());
+        assert_eq!(value(name), expected.as_deref(), "{name}");
+        assert_ne!(value(name), Some(home.as_os_str()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn browser_logins_do_not_redirect_browser_data_into_the_cli_home() {
+        let home = private_home().unwrap();
+        let home = home.path();
+        let grok = grok_command(Path::new("grok"), home);
+        assert_browser_paths(&grok, home);
+        assert!(grok
+            .get_envs()
+            .any(|(key, value)| key == "GROK_HOME" && value == Some(home.as_os_str())));
+        let devin = devin_command(Path::new("devin"), home).unwrap();
+        assert_browser_paths(&devin, home);
+    }
+
     #[test]
     fn devin_checks_the_exact_private_target_before_starting_login() {
         let home = private_home().unwrap();
         let cmd = devin_command(Path::new("devin"), home.path()).unwrap();
         let env: std::collections::HashMap<_, _> = cmd.get_envs().collect();
-        let data = if cfg!(windows) {
-            "APPDATA"
-        } else {
-            "XDG_DATA_HOME"
-        };
         let file = devin_file(home.path());
         assert_eq!(
-            Path::new(env[std::ffi::OsStr::new(data)].unwrap()).join("devin/credentials.toml"),
-            file
+            env[std::ffi::OsStr::new("XDG_DATA_HOME")],
+            Some(home.path().as_os_str())
         );
+        #[cfg(windows)]
+        {
+            assert!(home.path().join("AppData/Roaming").is_dir());
+            assert!(home.path().join("AppData/Local").is_dir());
+            assert_eq!(
+                file,
+                home.path().join("AppData/Roaming/devin/credentials.toml")
+            );
+        }
         let line = format!("  Credentials path: {}", file.display());
         assert!(confirms_file(line.as_bytes(), &file));
         assert!(!confirms_file(format!("{line}.old").as_bytes(), &file));

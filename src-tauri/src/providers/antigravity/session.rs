@@ -185,7 +185,8 @@ pub(super) async fn login_command() -> Result<(TempDir, Command), String> {
 }
 
 pub(crate) async fn login(cancel: &mut oneshot::Receiver<()>) -> Result<Option<TempDir>, String> {
-    let (home, cmd) = login_command().await?;
+    let (home, mut cmd) = login_command().await?;
+    cli_login::use_browser_paths(&mut cmd);
     wait_for_login("Antigravity", home, cmd, cancel).await
 }
 
@@ -233,6 +234,9 @@ mod tests {
             env[std::ffi::OsStr::new("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")],
             Some(std::ffi::OsStr::new("true"))
         );
+        cli_login::use_browser_paths(&mut cmd);
+        #[cfg(windows)]
+        cli_login::assert_browser_paths(&cmd, &path);
         #[cfg(windows)]
         cmd.args([
             "-NoProfile",
