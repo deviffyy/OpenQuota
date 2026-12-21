@@ -2853,7 +2853,7 @@ describe('OpenQuota dashboard', () => {
     const prompt = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')![1];
     const ready = { payload: { id: 'attempt', code: null, opened: false, canOpenClaude: true } };
     prompt(ready);
-    expect(await screen.findByText(/Profile ready/)).toBeVisible();
+    expect(await screen.findByText(/OpenQuota will connect this profile/)).toBeVisible();
     expect(screen.queryByText(/tmp\/private/)).not.toBeInTheDocument();
     expect(writeText).not.toHaveBeenCalled();
     await click('Open Claude Code');
@@ -2870,7 +2870,7 @@ describe('OpenQuota dashboard', () => {
     await click('Cancel setup');
     await screen.findByRole('button', { name: 'Create separate profile' });
     prompt(ready);
-    expect(screen.queryByText(/Profile ready/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/OpenQuota will connect this profile/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Choose Claude Code folder…' })).toBeVisible();
   });
 

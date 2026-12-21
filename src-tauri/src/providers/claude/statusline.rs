@@ -3,6 +3,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use chrono::{DateTime, Duration, Utc};
@@ -98,9 +99,51 @@ pub(crate) fn profile_command(root: &Path) -> Result<String, &'static str> {
         .ok_or("Choose a folder with a path supported by your terminal.")
 }
 
+// A new profile should leave nothing behind if setup is cancelled before
+// launch. Once a command has been requested it may be used outside OpenQuota.
+pub(crate) enum ProfileSetup {
+    Selected(PathBuf),
+    Automatic {
+        home: PathBuf,
+        settings: String,
+        folder: OnceLock<Result<PathBuf, &'static str>>,
+    },
+}
+
+impl ProfileSetup {
+    pub fn automatic(home: PathBuf, settings: String) -> Self {
+        Self::Automatic {
+            home,
+            settings,
+            folder: OnceLock::new(),
+        }
+    }
+
+    pub fn launch_path(&self) -> Result<&Path, &'static str> {
+        match self {
+            Self::Selected(path) => Ok(path),
+            Self::Automatic {
+                home,
+                settings,
+                folder,
+            } => folder
+                .get_or_init(|| create_profile(home, settings))
+                .as_deref()
+                .map_err(|&error| error),
+        }
+    }
+
+    pub fn prepared_path(&self) -> Option<&Path> {
+        match self {
+            Self::Selected(path) => Some(path),
+            Self::Automatic { folder, .. } => folder.get()?.as_deref().ok(),
+        }
+    }
+}
+
 // Keep the CLI's files outside the application data directory. Removing a card
 // or uninstalling OpenQuota must never remove a user's Claude Code sessions.
-pub(crate) fn create_profile(home: &Path, settings: &str) -> Result<PathBuf, &'static str> {
+fn create_profile(home: &Path, settings: &str) -> Result<PathBuf, &'static str> {
     const ERROR: &str =
         "Could not create a separate Claude Code profile. Choose an empty folder instead.";
     let root = home.join(".openquota").join("claude-profiles");
@@ -116,8 +159,10 @@ pub(crate) fn create_profile(home: &Path, settings: &str) -> Result<PathBuf, &'s
         .rand_bytes(12)
         .tempdir_in(root)
         .map_err(|_| ERROR)?;
-    initialize(folder.path(), settings)?;
-    Ok(folder.keep())
+    let path = folder.path().canonicalize().map_err(|_| ERROR)?;
+    initialize(&path, settings)?;
+    let _ = folder.keep();
+    Ok(path)
 }
 
 pub(crate) fn initialize(root: &Path, settings: &str) -> Result<String, &'static str> {
@@ -146,22 +191,24 @@ pub(crate) fn initialize(root: &Path, settings: &str) -> Result<String, &'static
 // Only the CLI status line can complete setup. A credentials file alone never
 // authorizes network access or links a partially initialized profile.
 pub(crate) async fn wait_for_report(
-    root: &Path,
+    setup: &ProfileSetup,
     cancel: &mut tokio::sync::oneshot::Receiver<()>,
 ) -> Result<bool, String> {
     let wait = async {
         loop {
-            let dir = root.to_owned();
-            let ready = tauri::async_runtime::spawn_blocking(move || {
-                if !dir.is_dir() {
-                    return Err("The Claude Code folder is no longer available.");
+            if let Some(root) = setup.prepared_path() {
+                let dir = root.to_owned();
+                let ready = tauri::async_runtime::spawn_blocking(move || {
+                    if !dir.is_dir() {
+                        return Err("The Claude Code folder is no longer available.");
+                    }
+                    Ok(enabled(&dir))
+                })
+                .await
+                .map_err(|_| "Cannot check the Claude Code folder.")??;
+                if ready {
+                    return Ok(true);
                 }
-                Ok(enabled(&dir))
-            })
-            .await
-            .map_err(|_| "Cannot check the Claude Code folder.")??;
-            if ready {
-                return Ok(true);
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
@@ -171,7 +218,11 @@ pub(crate) async fn wait_for_report(
         _ = cancel => Ok(false),
         result = wait => result,
         _ = tokio::time::sleep(std::time::Duration::from_secs(600)) =>
-            Err("Still waiting for Claude Code. Once the status line runs, choose the existing folder.".into()),
+            Err(if setup.prepared_path().is_some() {
+                "Still waiting for Claude Code. Once the status line runs, choose the existing folder."
+            } else {
+                "Claude Code setup timed out. Start setup again."
+            }.into()),
     }
 }
 
@@ -363,6 +414,40 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn cancelling_before_launch_does_not_create_a_profile() {
+        let home = tempdir().unwrap();
+        let setup = ProfileSetup::automatic(home.path().to_owned(), "settings".into());
+        let (cancel, mut stop) = tokio::sync::oneshot::channel();
+        cancel.send(()).unwrap();
+        assert!(!tauri::async_runtime::block_on(wait_for_report(&setup, &mut stop)).unwrap());
+        assert!(setup.prepared_path().is_none());
+        assert!(fs::read_dir(home.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn launch_and_copy_share_one_resolved_folder_and_preserve_its_session() {
+        let home = tempdir().unwrap();
+        let setup = ProfileSetup::automatic(home.path().to_owned(), "settings".into());
+        let first = setup.launch_path().unwrap().to_owned();
+        let identity = login(&first, "work");
+        assert_eq!(setup.launch_path().unwrap(), first);
+        assert_eq!(
+            setup.prepared_path().unwrap(),
+            first.canonicalize().unwrap()
+        );
+        assert_eq!(fs::read_dir(first.parent().unwrap()).unwrap().count(), 1);
+        let (cancel, mut stop) = tokio::sync::oneshot::channel();
+        cancel.send(()).unwrap();
+        assert!(!tauri::async_runtime::block_on(wait_for_report(&setup, &mut stop)).unwrap());
+        drop(setup);
+        assert_eq!(accounts::profile_identity(&first).unwrap(), identity);
+        assert_eq!(
+            fs::read_to_string(first.join("settings.json")).unwrap(),
+            "settings"
+        );
+    }
+
+    #[test]
     fn quick_setup_creates_independent_folders_and_preserves_existing_settings() {
         let home = tempdir().unwrap();
         let default = home.path().join(".claude");
@@ -371,6 +456,8 @@ mod tests {
         let work = create_profile(home.path(), "work").unwrap();
         let personal = create_profile(home.path(), "personal").unwrap();
         assert_ne!(work, personal);
+        // The final account check compares the prepared path to the resolved folder.
+        assert_eq!(work, work.canonicalize().unwrap());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -425,7 +512,8 @@ mod tests {
             capture(other.path(), b"{}".as_slice(), Utc::now()).unwrap();
             fs::write(root.join(".credentials.json"), "unrelated").unwrap();
             let (cancel, mut stop) = tokio::sync::oneshot::channel();
-            let waiting = wait_for_report(root, &mut stop);
+            let setup = ProfileSetup::Selected(root.to_owned());
+            let waiting = wait_for_report(&setup, &mut stop);
             tokio::pin!(waiting);
             assert!(
                 tokio::time::timeout(std::time::Duration::from_millis(75), &mut waiting)
@@ -436,7 +524,7 @@ mod tests {
             assert!(!waiting.await.unwrap());
             capture(root, b"{}".as_slice(), Utc::now()).unwrap();
             let (_cancel, mut stop) = tokio::sync::oneshot::channel();
-            assert!(wait_for_report(root, &mut stop).await.unwrap());
+            assert!(wait_for_report(&setup, &mut stop).await.unwrap());
             assert!(read(root, &identity, Utc::now()).unwrap().1.is_empty());
             assert_eq!(
                 fs::read_to_string(root.join(".credentials.json")).unwrap(),

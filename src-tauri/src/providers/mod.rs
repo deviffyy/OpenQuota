@@ -70,7 +70,7 @@ struct PendingSignIn {
 pub(crate) struct SignInLink {
     pub id: String,
     pub url: OnceLock<zeroize::Zeroizing<String>>,
-    pub claude_profile: OnceLock<std::path::PathBuf>,
+    pub claude_profile: OnceLock<claude::statusline::ProfileSetup>,
 }
 
 impl AccountSignIn {

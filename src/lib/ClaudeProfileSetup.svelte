@@ -47,7 +47,7 @@
 {#if signingIn}
   {#if setupPrompt}
     <p class="account-note" role="status">
-      Profile ready. {setupPrompt.canOpenClaude
+      {setupPrompt.canOpenClaude
         ? 'Open Claude Code'
         : 'Run the command in ' +
           (desktopPlatform() === 'windows' ? 'PowerShell' : 'your terminal')} and sign in there. OpenQuota

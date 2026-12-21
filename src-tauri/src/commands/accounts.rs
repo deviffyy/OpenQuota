@@ -870,7 +870,7 @@ pub fn claude_statusline_settings() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn launch_claude_profile(
+pub async fn launch_claude_profile(
     window: tauri::WebviewWindow,
     pending: State<'_, crate::providers::AccountSignIn>,
     settings: State<'_, Arc<SettingsService>>,
@@ -882,13 +882,21 @@ pub fn launch_claude_profile(
         return Err("Profile unavailable.".into());
     }
     if let Some(link) = pending.link(&id) {
-        let dir = link.claude_profile.get().ok_or("Profile unavailable.")?;
-        #[cfg(windows)]
-        if open {
-            statusline::open_new_profile(dir, &claude_statusline_settings()?)?;
-            return Ok(None);
-        }
-        return Ok(Some(statusline::profile_command(dir)?));
+        return tauri::async_runtime::spawn_blocking(move || {
+            let dir = link
+                .claude_profile
+                .get()
+                .ok_or("Profile unavailable.")?
+                .launch_path()?;
+            #[cfg(windows)]
+            if open {
+                statusline::open_new_profile(dir, &claude_statusline_settings()?)?;
+                return Ok(None);
+            }
+            Ok(Some(statusline::profile_command(dir)?))
+        })
+        .await
+        .map_err(|_| "Could not prepare the Claude Code profile.")?;
     }
     if open || provider_family(&id) != "claude" {
         return Err("This setup has ended.".into());
@@ -962,20 +970,21 @@ pub async fn link_local_profile(
             return Ok(None);
         }
         let app_handle = app.clone();
-        let home = tauri::async_runtime::spawn_blocking(move || {
+        let profile = tauri::async_runtime::spawn_blocking(move || {
+            use claude::statusline::ProfileSetup;
+            let settings = claude_statusline_settings()?;
             let Some(target) = folder else {
                 let root = app_handle
                     .path()
                     .home_dir()
                     .map_err(|_| "Could not locate your home folder.")?;
-                return claude::statusline::create_profile(&root, &claude_statusline_settings()?)
-                    .map_err(String::from);
+                return Ok(ProfileSetup::automatic(root, settings));
             };
             let home = target
                 .canonicalize()
                 .map_err(|_| "Cannot read that folder.")?;
-            claude::statusline::initialize(&home, &claude_statusline_settings()?)?;
-            Ok::<_, String>(home)
+            claude::statusline::initialize(&home, &settings)?;
+            Ok::<_, String>(ProfileSetup::Selected(home))
         })
         .await
         .map_err(|_| "Could not set up a Claude Code profile.")??;
@@ -983,7 +992,7 @@ pub async fn link_local_profile(
             return Ok(None);
         }
         link.claude_profile
-            .set(home.clone())
+            .set(profile)
             .map_err(|_| "Profile already prepared.")?;
         #[cfg(windows)]
         let can_open = claude::statusline::installed_cli().is_some();
@@ -995,10 +1004,14 @@ pub async fn link_local_profile(
             serde_json::json!({"id":link.id, "code":null,"opened":false,"canOpenClaude":can_open}),
         )
         .map_err(|_| "Could not show the Claude Code instructions.")?;
-        if !claude::statusline::wait_for_report(&home, cancel).await? {
+        let profile = link.claude_profile.get().ok_or("Profile unavailable.")?;
+        if !claude::statusline::wait_for_report(profile, cancel).await? {
             return Ok(None);
         }
-        home
+        profile
+            .prepared_path()
+            .ok_or("Profile unavailable.")?
+            .to_owned()
     } else {
         folder.ok_or("Choose a profile folder.")?
     };
@@ -1040,7 +1053,12 @@ pub async fn link_local_profile(
             if cancel.try_recv().is_ok() {
                 return Ok(None);
             }
-            if link.claude_profile.get() != Some(&home) {
+            if link
+                .claude_profile
+                .get()
+                .and_then(|profile| profile.prepared_path())
+                != Some(home.as_path())
+            {
                 return Err("The Claude Code folder changed. Try again.".into());
             }
         }
