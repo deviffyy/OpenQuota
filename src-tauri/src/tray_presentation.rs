@@ -6,7 +6,7 @@ use crate::tray_icon;
 use crate::{
     models::{
         AppSettings, MetricDefinition, MetricSource, MetricValue, MetricValueKind, ProviderLayout,
-        ProviderSnapshot, QuotaFormat, QuotaWindow, UsageDisplay, UsagePeriod,
+        ProviderSnapshot, QuotaFormat, QuotaWindow, UsageDisplay, UsageHistory, UsagePeriod,
         UsagePeriodSelection, ValueMetric,
     },
     providers::{provider_family, ProviderRegistry, RegistrySnapshot},
@@ -274,16 +274,15 @@ fn resolved_groups(
     let layouts: Vec<_> = settings
         .providers
         .iter()
-        .filter(|p| {
-            p.enabled
-                && registry.definition(&p.id).is_some()
-                && !state.providers.get(&p.id).is_some_and(|s| s.covered)
-        })
+        .filter(|p| p.enabled && registry.definition(&p.id).is_some())
         .map(|p| tray_layout(p, settings, state, &registry))
         .collect();
-    let visible = layouts.iter().map(|p| p.as_ref());
+    let active = layouts.iter().map(|p| p.as_ref());
     let mut families = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for provider in visible.clone() {
+    for provider in active.clone() {
+        if state.providers.get(&provider.id).is_some_and(|s| s.covered) {
+            continue;
+        }
         let family = provider_family(&provider.id);
         if settings.combined_accounts.iter().any(|id| id == family) {
             families.entry(family).or_default().push(provider);
@@ -292,7 +291,7 @@ fn resolved_groups(
     families.retain(|_, accounts| accounts.len() > 1);
 
     let mut groups = Vec::new();
-    for provider in visible {
+    for provider in active {
         let family = provider_family(&provider.id);
         let combined = families.get(family);
         if let Some(accounts) = combined {
@@ -307,14 +306,12 @@ fn resolved_groups(
             }
         }
 
-        // Local histories and statuses always keep their account labels.
-        let Some(snapshot) = state
+        let snapshot = state
             .providers
             .get(&provider.id)
-            .and_then(|s| s.snapshot.as_ref())
-        else {
-            continue;
-        };
+            .filter(|s| !s.covered)
+            .and_then(|s| s.snapshot.as_ref());
+        let history = state.shared_usage.get(family);
         let Some(definition) = registry.definition(&provider.id) else {
             continue;
         };
@@ -326,7 +323,17 @@ fn resolved_groups(
             .filter_map(|pin| registry.metric(&pin.id))
             .filter(|metric| combined.is_none() || !combined::supports(&metric.source))
             .filter_map(|metric| {
-                let mut result = tray_metric(metric, snapshot, settings.usage_display)?;
+                // Shared spend is pinned once in the original layout position,
+                // even if a saved account covers the automatic login.
+                if let (Some(history), MetricSource::Usage { period }) = (history, &metric.source) {
+                    if provider.id != family {
+                        return None;
+                    }
+                    let mut reading = usage_metric(&metric.label, usage_period(history, *period))?;
+                    reading.detail = format!("{} {}", definition.display_name, reading.detail);
+                    return Some(reading);
+                }
+                let mut result = tray_metric(metric, snapshot?, settings.usage_display)?;
                 result.detail = format!("{name} {}", result.detail);
                 Some(result)
             })
@@ -364,7 +371,7 @@ fn tray_metric(
         }
         MetricSource::Status { source_id } => status_metric(snapshot, source_id),
         MetricSource::Usage { period } => {
-            usage_metric(&definition.label, usage_period(snapshot, *period))
+            usage_metric(&definition.label, usage_period(&snapshot.usage, *period))
         }
         MetricSource::Trend => None,
     }
@@ -434,11 +441,11 @@ fn quota_metric(quota: &QuotaWindow, display: UsageDisplay, combined: bool) -> T
     }
 }
 
-fn usage_period(snapshot: &ProviderSnapshot, period: UsagePeriodSelection) -> Option<&UsagePeriod> {
+fn usage_period(history: &UsageHistory, period: UsagePeriodSelection) -> Option<&UsagePeriod> {
     match period {
-        UsagePeriodSelection::Today => snapshot.usage.today.as_ref(),
-        UsagePeriodSelection::Yesterday => snapshot.usage.yesterday.as_ref(),
-        UsagePeriodSelection::Last30Days => snapshot.usage.last_30_days.as_ref(),
+        UsagePeriodSelection::Today => history.today.as_ref(),
+        UsagePeriodSelection::Yesterday => history.yesterday.as_ref(),
+        UsagePeriodSelection::Last30Days => history.last_30_days.as_ref(),
     }
 }
 
@@ -830,6 +837,53 @@ mod tests {
             );
         }
         (catalog, settings, state)
+    }
+
+    #[test]
+    fn shared_usage_pin_survives_grouping_without_borrowing_an_account_label() {
+        let (catalog, mut settings, mut state) = combined_fixture();
+        settings
+            .provider_names
+            .insert("codex".into(), "Personal".into());
+        for m in &mut settings.providers[0].metrics {
+            m.pinned = m.id == "codex.today" || m.id == "codex.session";
+        }
+        state.shared_usage.insert(
+            "codex".into(),
+            UsageHistory {
+                today: Some(crate::models::UsagePeriod {
+                    tokens: 123,
+                    estimated_cost_usd: Some(4.25),
+                    cost_estimated: true,
+                    estimate_complete: true,
+                    model_breakdown: None,
+                    unknown_models: vec![],
+                }),
+                ..Default::default()
+            },
+        );
+        for mode in 0..4 {
+            settings.combined_accounts = if mode == 1 {
+                vec!["codex".into()]
+            } else {
+                vec![]
+            };
+            state.providers.get_mut("codex").unwrap().covered = mode == 2;
+            settings.providers[0].enabled = mode != 3;
+            let groups = resolved_groups(&state, &settings, &catalog);
+            let pins = groups
+                .iter()
+                .flat_map(|g| &g.metrics)
+                .filter(|m| m.detail.contains("Today"))
+                .collect::<Vec<_>>();
+            if mode == 3 {
+                assert!(pins.is_empty());
+                continue;
+            }
+            assert_eq!(pins.len(), 1);
+            assert_eq!(pins[0].detail, "Codex Today $4.25");
+            assert!(pins[0].gauge.is_none());
+        }
     }
 
     #[test]

@@ -321,7 +321,7 @@ impl ProviderService {
     }
 
     // Local logs can predate a login. Read each connected family once per batch
-    // and keep this data out of account snapshots, tray pins and notifications.
+    // and keep this data out of account snapshots and notifications.
     pub(crate) async fn refresh_shared_usage(&self) {
         self.refresh_shared_usage_for(None).await;
     }
