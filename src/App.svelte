@@ -104,7 +104,9 @@
       accountPending === 'console',
   );
   let loginPrompt = $state<LoginPrompt | null>(null);
-  let cancellingLogin = false;
+  let cancellation: Promise<void> | null = null;
+  let afterCancel: Screen | undefined;
+  let cancelError = $state<string | null>(null);
   let removeAccountId = $state<string | null>(null);
   type DetailOrigin = 'accounts' | 'customize' | 'dashboard';
   let detailOrigin = $state<DetailOrigin>('customize');
@@ -240,7 +242,11 @@
   }
   function navigate(next: Screen) {
     if (next === screen) return;
-    if (signingIn) cancelSignIn();
+    if (signingIn) {
+      afterCancel = next;
+      cancelSignIn();
+      return;
+    }
     connectionError = null;
     slidePageTransition = shouldSlideBetweenScreens(screen, next);
     slideDirection = screenRank(next) >= screenRank(screen) ? 1 : -1;
@@ -297,9 +303,17 @@
       : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.';
   }
   function cancelSignIn() {
-    cancellingLogin = true;
-    loginPrompt = null;
-    void cancelAccountSignIn().catch(() => (settingsError = 'Could not cancel sign-in.'));
+    if (cancellation) return;
+    const request = cancelAccountSignIn();
+    cancellation = request;
+    cancelError = null;
+    // Keep the form mounted until the sign-in task actually finishes.
+    void request.catch(() => {
+      if (cancellation !== request) return;
+      cancellation = null;
+      afterCancel = undefined;
+      cancelError = 'Could not cancel sign-in.';
+    });
   }
   function codeSignIn(id: string) {
     if (!catalog.isBrowserProfile(id) || catalog.isKeyProfile(id)) return;
@@ -368,19 +382,24 @@
       settingsController.acceptExternalState(state.settings);
       customizationHistory = [];
       if (action === 'remove' && screen === `provider:${id}`) navigate(detailOrigin);
-      if (added && screen === origin && screen.startsWith('add:'))
+      if (added && !afterCancel && screen === origin && screen.startsWith('add:'))
         void openProviderCustomization(added, true);
       if (state.accountWarning) settingsError = state.accountWarning;
       return true;
     } catch (error) {
+      if (afterCancel) return false;
       const message = typeof error === 'string' ? error : 'Could not update the account.';
       if (!origin.startsWith('add:')) settingsError = message;
       else if (screen === origin) connectionError = message;
       return false;
     } finally {
+      const next = afterCancel;
+      afterCancel = undefined;
+      cancellation = null;
+      cancelError = null;
       loginPrompt = null;
-      cancellingLogin = false;
       accountPending = null;
+      if (next) navigate(next);
       if (origin.startsWith('add:') && screen === 'add-account') void focusAccountChoice(origin);
       if (action === 'remove') removeAccountId = null;
     }
@@ -963,7 +982,7 @@
     listeners.add(onUsageState((state) => (viewState = state)));
     listeners.add(
       onAccountLoginPrompt((prompt) => {
-        if (signingIn && !cancellingLogin) loginPrompt = prompt;
+        if (signingIn) loginPrompt = prompt;
       }),
     );
     listeners.add(
@@ -1099,8 +1118,11 @@
           {/key}
         {/if}
       {/snippet}
-      {#if settingsError || connectionError}<div class="notice notice--blocking" role="alert">
-          {settingsError ?? connectionError}
+      {#if cancelError || settingsError || connectionError}<div
+          class="notice notice--blocking"
+          role="alert"
+        >
+          {cancelError ?? settingsError ?? connectionError}
         </div>{/if}
       <div class="screen-stage">
         {#key screen}

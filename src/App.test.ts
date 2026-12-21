@@ -1990,6 +1990,79 @@ describe('OpenQuota dashboard', () => {
     expect(screen.queryByLabelText('Google sign-in code')).not.toBeInTheDocument();
   });
 
+  it.each(['Cancel sign-in', 'Back'])(
+    'keeps the current code prompt when %s fails and lets the user retry',
+    async (action) => {
+      const fallback = mocks.invoke.getMockImplementation()!;
+      let finish!: () => void;
+      let attempts = 0;
+      mockInvoke((command, args) => {
+        if (command === 'sign_in_cli')
+          return new Promise((resolve) => (finish = () => resolve(null)));
+        if (command === 'cancel_account_sign_in') {
+          if (++attempts === 1) return Promise.reject(new Error('IPC unavailable'));
+          finish();
+          return Promise.resolve();
+        }
+        return fallback(command, args);
+      });
+      render(App);
+      await fireEvent.click(await screen.findByLabelText('Open options'));
+      const click = async (name: string) =>
+        fireEvent.click(await screen.findByRole('button', { name }));
+      for (const name of ['Accounts', 'Add account', 'Antigravity', 'Use a sign-in code'])
+        await click(name);
+      const prompt = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')![1];
+      prompt({ payload: { id: 'current', code: null, opened: true } });
+      const input = await screen.findByLabelText('Google sign-in code');
+      await fireEvent.input(input, { target: { value: 'partially-entered' } });
+      await click(action);
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not cancel sign-in.');
+      expect(screen.getByLabelText('Google sign-in code')).toHaveValue('partially-entered');
+      expect(screen.getByRole('button', { name: 'Copy link' })).toBeEnabled();
+      await click(action);
+      expect(
+        await screen.findByRole('button', {
+          name: action === 'Back' ? 'Antigravity' : 'Use a sign-in code',
+        }),
+      ).toBeEnabled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('Google sign-in code')).not.toBeInTheDocument();
+    },
+  );
+
+  it('ignores a late cancellation failure after another sign-in starts', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let finish!: () => void;
+    let rejectCancel!: (reason: Error) => void;
+    mockInvoke((command, args) => {
+      if (command === 'sign_in_codex')
+        return new Promise((resolve) => (finish = () => resolve(null)));
+      if (command === 'cancel_account_sign_in')
+        return new Promise((_, reject) => (rejectCancel = reject));
+      return fallback(command, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    const click = async (name: string) =>
+      fireEvent.click(await screen.findByRole('button', { name }));
+    for (const name of ['Accounts', 'Add account', 'Codex', 'Use device code']) await click(name);
+    await click('Cancel sign-in');
+    await click('Cancel sign-in');
+    expect(
+      mocks.invoke.mock.calls.filter(([cmd]) => cmd === 'cancel_account_sign_in'),
+    ).toHaveLength(1);
+    finish();
+    await click('Use device code');
+    const prompt = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')![1];
+    prompt({ payload: { id: 'current', code: 'NEW-CODE', opened: true } });
+    rejectCancel(new Error('Late failure'));
+    expect(await screen.findByText('NEW-CODE')).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    finish();
+    await waitFor(() => expect(screen.queryByText('NEW-CODE')).not.toBeInTheDocument());
+  });
+
   it('keeps Grok device approval separate from the CLI and clears the code on cancellation', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
     const catalog = structuredClone(providerCatalog);
