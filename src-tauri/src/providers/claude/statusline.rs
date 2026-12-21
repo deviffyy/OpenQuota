@@ -479,6 +479,12 @@ mod tests {
         capture(path, input.to_string().as_bytes(), now).unwrap();
         let saved = fs::read(path.join(FILE)).unwrap();
         capture(path, b"{}".as_slice(), now + Duration::seconds(1)).unwrap();
+        capture(
+            path,
+            input.to_string().as_bytes(),
+            now + Duration::seconds(2),
+        )
+        .unwrap();
         assert_eq!(fs::read(path.join(FILE)).unwrap(), saved);
         let other = login(path, "second");
         assert!(read(path, &key, now).is_err());

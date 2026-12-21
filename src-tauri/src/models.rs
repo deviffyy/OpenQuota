@@ -210,6 +210,7 @@ pub struct ProviderSnapshot {
 pub enum SnapshotSource {
     None,
     Cache,
+    Local,
     Live,
 }
 

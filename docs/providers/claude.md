@@ -91,9 +91,9 @@ discovery still checks hidden home folders and folders under `~/.config` for oth
 The command reads JSON from standard input. It saves only a hash of the account and
 organization, the observation time and the two quota windows in
 `.openquota-statusline.json` inside the chosen profile. It prints a short summary for the
-terminal. The status line only reports usage. Claude Code handles sign-in. OpenQuota treats those
-limits as cached and drops each window at reset. While the file is present, that profile
-uses local readings without requesting subscription limits over the network.
+terminal. Claude Code handles sign-in. OpenQuota marks the limits as outdated ten minutes
+after the last change reported by Claude Code and drops each window at reset. While the
+file is present, OpenQuota reads the limits locally without requesting them over the network.
 
 Keep a directory dedicated to one account and organization. To stop reporting, remove
 the command from that profile's status line. Removing the file and restarting OpenQuota

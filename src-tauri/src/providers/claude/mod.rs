@@ -464,7 +464,7 @@ impl ClaudeProvider {
                 warnings,
                 refreshed_at,
             },
-            SnapshotSource::Cache,
+            SnapshotSource::Local,
         ))
     }
 
@@ -1095,7 +1095,10 @@ mod tests {
         let service =
             ProviderService::new_with_settings(registry.clone(), db.clone(), settings.clone());
         let mut bound = None;
-        for (folder, amount) in [("old", 14), ("new", 25)] {
+        for (folder, amount, age) in [
+            ("old", 14, crate::policy::STALE_AFTER),
+            ("new", 25, Duration::zero()),
+        ] {
             let path = root.join(folder);
             fs::create_dir(&path).unwrap();
             fs::write(path.join(".claude.json"), r#"{"oauthAccount":{"accountUuid":"a","organizationUuid":"team","emailAddress":"test@example.invalid"}}"#).unwrap();
@@ -1104,7 +1107,7 @@ mod tests {
             );
             let now = Utc::now();
             let input = serde_json::json!({"rate_limits":{"five_hour":{"used_percentage":amount,"resets_at":now.timestamp()+900}}});
-            super::statusline::capture(&path, input.to_string().as_bytes(), now).unwrap();
+            super::statusline::capture(&path, input.to_string().as_bytes(), now - age).unwrap();
             let runtime =
                 super::prepare_local_profile(db.clone(), pricing.clone(), path.clone()).unwrap();
             let id = runtime.definition().id;
@@ -1134,15 +1137,18 @@ mod tests {
                 settings.active_account_identity(&id).as_deref(),
                 Some(identity.as_str())
             );
-            assert_eq!(
-                service.state().providers[&id]
-                    .snapshot
-                    .as_ref()
-                    .unwrap()
-                    .quotas[0]
-                    .used_percent,
-                amount as f64
-            );
+            let state = &service.state().providers[&id];
+            let snapshot = state.snapshot.as_ref().unwrap();
+            assert_eq!(snapshot.quotas[0].used_percent, amount as f64);
+            assert_eq!(snapshot.refreshed_at, now - age);
+            assert_eq!(state.stale, age >= crate::policy::STALE_AFTER);
+            assert!(state
+                .live_reading(&id, &identity, snapshot.refreshed_at)
+                .is_none());
+            assert!(db
+                .load_snapshot_for_identity(&id, CacheIdentity::Resolved(&identity))
+                .unwrap()
+                .is_none());
         }
         let (id, identity) = bound.unwrap();
         assert!(service.change_profile(&id, "different", None).is_err());
@@ -1205,7 +1211,7 @@ mod tests {
             .any(|w| w.contains("2.1.80")));
         assert_eq!(loaded.snapshot.quotas[0].used_percent, 12.0);
         assert_eq!(loaded.snapshot.refreshed_at, now);
-        assert_eq!(loaded.source, SnapshotSource::Cache);
+        assert_eq!(loaded.source, SnapshotSource::Local);
         fs::remove_file(root.join(".openquota-statusline.json")).unwrap();
         assert!(matches!(
             runtime.refresh_inner(),

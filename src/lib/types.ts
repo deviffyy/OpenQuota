@@ -137,7 +137,7 @@ export interface ProviderViewState {
   accountLabel?: string | null;
   covered?: boolean;
   snapshot: ProviderSnapshot | null;
-  source: 'none' | 'cache' | 'live';
+  source: 'none' | 'cache' | 'local' | 'live';
   refreshing: boolean;
   stale: boolean;
   error: string | null;
