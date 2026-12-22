@@ -9,6 +9,7 @@
     pending,
     signingIn,
     setupPrompt,
+    onSignIn,
     onSetup,
     onCreate,
     onChoose,
@@ -17,6 +18,7 @@
     pending: boolean;
     signingIn: boolean;
     setupPrompt: LoginPrompt | null;
+    onSignIn: () => void;
     onSetup: () => void;
     onCreate: () => void;
     onChoose: () => void;
@@ -65,6 +67,20 @@
     <div class="account-actions">
       <button
         class="account-action primary"
+        type="button"
+        disabled={!settings || pending}
+        onclick={onSignIn}
+      >
+        Sign in with Claude Code <Icon name="external-link" size={13} />
+      </button>
+    </div>
+    <p class="account-note">
+      Claude Code 2.1.268 or later opens your browser and keeps your usual login separate.
+    </p>
+    <h3 class="account-group-title">Manual setup</h3>
+    <div class="account-actions">
+      <button
+        class="account-action"
         type="button"
         disabled={!settings || pending}
         onclick={onCreate}

@@ -935,6 +935,14 @@ pub async fn launch_claude_profile(
     Ok(Some(statusline::profile_command(dir)?))
 }
 
+#[derive(serde::Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum ClaudeSetup {
+    SignIn,
+    Create,
+    ChooseEmpty,
+}
+
 #[tauri::command]
 pub async fn link_local_profile(
     app: AppHandle,
@@ -942,17 +950,14 @@ pub async fn link_local_profile(
     settings: State<'_, Arc<SettingsService>>,
     family: String,
     provider_id: Option<String>,
-    setup: Option<bool>,
-    create: Option<bool>,
+    setup: Option<ClaudeSetup>,
 ) -> Result<Option<BootstrapState>, String> {
     use crate::providers::claude;
-    let create = create.unwrap_or_default();
-    let setup = setup.unwrap_or_default() || create;
-    if setup && (family != "claude" || provider_id.is_some()) {
+    if setup.is_some() && (family != "claude" || provider_id.is_some()) {
         return Err("Choose a new Claude Code profile.".into());
     }
     let (family, title) = match family.as_str() {
-        "claude" if setup => (
+        "claude" if setup.is_some() => (
             "claude",
             "Choose an empty folder for the new Claude Code settings.json",
         ),
@@ -973,12 +978,12 @@ pub async fn link_local_profile(
                 .ok_or("Unknown local profile.")
         })
         .transpose()?;
-    let mut attempt = if setup {
+    let mut attempt = if setup.is_some() {
         Some(app.state::<crate::providers::AccountSignIn>().begin()?)
     } else {
         None
     };
-    let folder = if create {
+    let folder = if matches!(setup, Some(ClaudeSetup::Create | ClaudeSetup::SignIn)) {
         None
     } else {
         let popup = app.state::<crate::popup::PopupDismissGuard>();
@@ -992,7 +997,23 @@ pub async fn link_local_profile(
         };
         Some(folder.path().to_owned())
     };
-    let folder = if let Some((cancel, link)) = attempt.as_mut() {
+    // Only make a new browser profile permanent after the account transaction
+    // succeeds. Existing and manually launched CLI folders are user-owned.
+    let mut new_profile = None;
+    let folder = if let (Some(ClaudeSetup::SignIn), Some((cancel, _))) = (setup, attempt.as_mut()) {
+        let root = app
+            .path()
+            .home_dir()
+            .map_err(|_| "Could not locate your home folder.")?;
+        let Some(profile) =
+            claude::login::sign_in(&root, &claude_statusline_settings()?, cancel).await?
+        else {
+            return Ok(None);
+        };
+        let path = profile.path.clone();
+        new_profile = Some(profile);
+        path
+    } else if let Some((cancel, link)) = attempt.as_mut() {
         if cancel.try_recv().is_ok() {
             return Ok(None);
         }
@@ -1047,10 +1068,15 @@ pub async fn link_local_profile(
         .state::<Arc<crate::pricing::PricingStore>>()
         .inner()
         .clone();
-    let expected = previous
+    let expected = new_profile
         .as_ref()
-        .and_then(|profile| profile.account_identity())
-        .map(str::to_owned);
+        .map(|p| p.identity.clone())
+        .or_else(|| {
+            previous
+                .as_ref()
+                .and_then(|profile| profile.account_identity())
+                .map(str::to_owned)
+        });
     let (home, runtime, reading) = tauri::async_runtime::spawn_blocking(move || {
         let home = folder
             .canonicalize()
@@ -1080,12 +1106,11 @@ pub async fn link_local_profile(
             if cancel.try_recv().is_ok() {
                 return Ok(None);
             }
-            if link
-                .claude_profile
-                .get()
-                .and_then(|profile| profile.prepared_path())
-                != Some(home.as_path())
-            {
+            let prepared = new_profile
+                .as_ref()
+                .map(|p| p.path.as_path())
+                .or_else(|| link.claude_profile.get()?.prepared_path());
+            if prepared != Some(home.as_path()) {
                 return Err("The Claude Code folder changed. Try again.".into());
             }
         }
@@ -1104,6 +1129,9 @@ pub async fn link_local_profile(
             &identity,
             Some((runtime, ProfileSource::Folder(path), reading)),
         )?;
+        if let Some(profile) = new_profile {
+            let _ = profile.folder.keep();
+        }
     }
     if matches!(family, "cursor" | "grok")
         && settings

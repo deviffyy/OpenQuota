@@ -252,8 +252,12 @@ pub(super) async fn wait_for_login(
     Ok(result?.then_some(home))
 }
 
-fn executable(name: &str) -> Option<PathBuf> {
+pub(super) fn executable(name: &str) -> Option<PathBuf> {
     let mut dirs = Vec::new();
+    #[cfg(windows)]
+    if let Some(home) = env::var_os("USERPROFILE").filter(|_| name == "claude") {
+        dirs.push(PathBuf::from(home).join(".local/bin"));
+    }
     #[cfg(windows)]
     if let Some(data) = env::var_os("LOCALAPPDATA").filter(|_| name == "devin") {
         dirs.push(PathBuf::from(data).join("devin/cli/bin"));
@@ -455,7 +459,7 @@ mod tests {
             test "$HOME" = "$TEST_DESKTOP"
             test "$XDG_CONFIG_HOME" = "$HOME/custom config"
             test "$XDG_DATA_HOME" = "$HOME/.local/share"
-            test -z "${BROWSER-}${GROK_HOME-}${USERPROFILE-}"
+            test -z "${BROWSER-}${GROK_HOME-}${CLAUDE_CONFIG_DIR-}${USERPROFILE-}"
             test "$#" = 1
             printf %s "$1" > "$HOME/received"
         "#,
@@ -472,6 +476,7 @@ mod tests {
             .env_remove("OPENQUOTA_XDG_DATA_HOME")
             .env("TEST_DESKTOP", &user)
             .env("GROK_HOME", private.path())
+            .env("CLAUDE_CONFIG_DIR", private.path())
             .env("XDG_DATA_HOME", private.path())
             .args([
                 "-c",
@@ -480,6 +485,7 @@ mod tests {
                 test "$XDG_DATA_HOME" = "$GROK_HOME"
                 "$BROWSER" "$1"
                 test "$HOME" = "$GROK_HOME"
+                test "$HOME" = "$CLAUDE_CONFIG_DIR"
             "#,
                 "login",
                 url,

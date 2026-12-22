@@ -115,13 +115,14 @@ export function claudeStatuslineSettings() {
 export function linkLocalProfile(
   family: string,
   providerId: string | null,
-  method: 'localProfile' | 'claudeSetup' | 'claudeCreate',
+  method: 'localProfile' | 'claudeSetup' | 'claudeCreate' | 'claudeLogin',
 ) {
   return invoke<BootstrapState | null>('link_local_profile', {
     family,
     providerId,
-    ...(method === 'claudeSetup' ? { setup: true } : {}),
-    ...(method === 'claudeCreate' ? { create: true } : {}),
+    ...(method === 'claudeSetup' ? { setup: 'chooseEmpty' } : {}),
+    ...(method === 'claudeCreate' ? { setup: 'create' } : {}),
+    ...(method === 'claudeLogin' ? { setup: 'signIn' } : {}),
   });
 }
 

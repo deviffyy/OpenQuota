@@ -144,6 +144,15 @@ impl ProfileSetup {
 // Keep the CLI's files outside the application data directory. Removing a card
 // or uninstalling OpenQuota must never remove a user's Claude Code sessions.
 fn create_profile(home: &Path, settings: &str) -> Result<PathBuf, &'static str> {
+    let (folder, path) = private_profile(home, settings)?;
+    let _ = folder.keep();
+    Ok(path)
+}
+
+pub(super) fn private_profile(
+    home: &Path,
+    settings: &str,
+) -> Result<(tempfile::TempDir, PathBuf), &'static str> {
     const ERROR: &str =
         "Could not create a separate Claude Code profile. Choose an empty folder instead.";
     let root = home.join(".openquota").join("claude-profiles");
@@ -161,8 +170,7 @@ fn create_profile(home: &Path, settings: &str) -> Result<PathBuf, &'static str> 
         .map_err(|_| ERROR)?;
     let path = folder.path().canonicalize().map_err(|_| ERROR)?;
     initialize(&path, settings)?;
-    let _ = folder.keep();
-    Ok(path)
+    Ok((folder, path))
 }
 
 pub(crate) fn initialize(root: &Path, settings: &str) -> Result<String, &'static str> {
@@ -387,11 +395,33 @@ pub(super) fn capture(
             return Ok(text);
         }
     }
-    let reading = Reading {
-        identity,
-        captured_at: now,
-        limits,
-    };
+    save(
+        root,
+        Reading {
+            identity,
+            captured_at: now,
+            limits,
+        },
+        exists,
+    )?;
+    Ok(text)
+}
+
+// Bind an authenticated profile to its member and organization before the
+// first status line. No quota window is available until Claude reports one.
+pub(super) fn start_tracking(root: &Path, identity: String) -> Result<(), ClaudeError> {
+    save(
+        root,
+        Reading {
+            identity,
+            captured_at: Utc::now(),
+            limits: Limits::default(),
+        },
+        false,
+    )
+}
+
+fn save(root: &Path, reading: Reading, exists: bool) -> Result<(), ClaudeError> {
     let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(|_| ClaudeError::StatusLine)?;
     serde_json::to_writer(tmp.as_file_mut(), &reading).map_err(|_| ClaudeError::StatusLine)?;
     if accounts::profile_identity(root).as_deref() != Some(&reading.identity) {
@@ -404,7 +434,7 @@ pub(super) fn capture(
         tmp.persist_noclobber(path)
     }
     .map_err(|_| ClaudeError::StatusLine)?;
-    Ok(text)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -483,6 +513,25 @@ mod tests {
             "oauthAccount":{"accountUuid":"user","organizationUuid":org,"emailAddress":"private@example.invalid"}
         }).to_string()).unwrap();
         accounts::profile_identity(path).unwrap()
+    }
+
+    #[test]
+    fn signed_in_profile_waits_for_real_limits_and_rejects_replaced_identity() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let identity = login(root, "work");
+        start_tracking(root, identity.clone()).unwrap();
+        let now = Utc::now();
+        assert!(read(root, &identity, now).unwrap().1.is_empty());
+        let input = json!({
+            "rate_limits": {"five_hour": {"used_percentage": 35, "resets_at": now.timestamp() + 600}}
+        });
+        capture(root, input.to_string().as_bytes(), now).unwrap();
+        assert!(start_tracking(root, identity.clone()).is_err());
+        assert_eq!(read(root, &identity, now).unwrap().1[0].used_percent, 35.0);
+        let other = login(root, "personal");
+        assert!(read(root, &identity, now).is_err());
+        assert!(read(root, &other, now).is_err());
     }
 
     #[test]

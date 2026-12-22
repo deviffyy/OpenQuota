@@ -96,6 +96,7 @@
   const signingIn = $derived(
     accountPending === 'cliLogin' ||
       accountPending === 'claudeSetup' ||
+      accountPending === 'claudeLogin' ||
       accountPending === 'githubDevice' ||
       accountPending === 'grokDevice' ||
       accountPending === 'googleCode' ||
@@ -374,7 +375,12 @@
         });
         state = await Promise.race([signInOpenCode(id), cancelled]);
       } else if (action === 'folder') state = await addCodexProfile();
-      else if (action === 'localProfile' || action === 'claudeSetup' || action === 'claudeCreate') {
+      else if (
+        action === 'localProfile' ||
+        action === 'claudeSetup' ||
+        action === 'claudeCreate' ||
+        action === 'claudeLogin'
+      ) {
         if (!id) return false;
         const family = catalog.groupId(id);
         state = await linkLocalProfile(family, family === id ? null : id, action);
@@ -1208,7 +1214,7 @@
                 onEdit={() => (connectionError = null)}
                 pending={accountPending !== null}
                 {signingIn}
-                setupPrompt={accountPending === 'claudeSetup' ? loginPrompt : null}
+                claudeSetup={accountPending === 'claudeSetup' ? { prompt: loginPrompt } : null}
                 onCancel={cancelSignIn}
               />
             {:else if screen === 'customize' || screen === 'accounts'}

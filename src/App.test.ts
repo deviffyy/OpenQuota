@@ -2781,8 +2781,8 @@ describe('OpenQuota dashboard', () => {
     ).toHaveLength(savesAfterRename);
   });
 
-  it.each([false, true])(
-    'links, relinks and removes a Claude profile after setup or folder selection (setup %s)',
+  it.each([undefined, 'chooseEmpty', 'signIn'])(
+    'links, relinks and removes a Claude profile (setup %s)',
     async (setup) => {
       const fallback = mocks.invoke.getMockImplementation()!;
       const id = 'claude@1234abcd';
@@ -2806,6 +2806,17 @@ describe('OpenQuota dashboard', () => {
       settings.accountRevision++;
       const state = structuredClone(claudeState);
       state.snapshot!.providerId = id;
+      if (setup === 'signIn') {
+        state.snapshot!.quotas = [];
+        state.snapshot!.notices = [
+          {
+            id: 'waitingForLimits',
+            title: 'Waiting for limits',
+            message: 'Use Claude Code.',
+            tone: 'info',
+          },
+        ];
+      }
       state.source = 'cache';
       const writeText = vi.fn().mockResolvedValue(undefined);
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -2846,19 +2857,27 @@ describe('OpenQuota dashboard', () => {
       expect(await screen.findByText('Settings copied')).toBeVisible();
       expect(writeText).toHaveBeenCalledWith(snippet);
       expect(screen.queryByText(/\/Apps\/quota/)).not.toBeInTheDocument();
-      const folder = screen.getByRole('button', { name: /Choose Claude Code folder/ });
-      const start = setup ? screen.getByRole('button', { name: 'Choose empty folder…' }) : folder;
-      await fireEvent.click(start);
+      const start = () =>
+        screen.getByRole('button', {
+          name:
+            setup === 'signIn'
+              ? 'Sign in with Claude Code'
+              : setup
+                ? 'Choose empty folder…'
+                : /Choose Claude Code folder/,
+        });
+      await fireEvent.click(start());
       expect(link).toHaveBeenCalledWith({
         family: 'claude',
         providerId: null,
-        ...(setup ? { setup: true } : {}),
+        ...(setup ? { setup } : {}),
       });
-      await waitFor(() => expect(start).toBeEnabled());
-      await fireEvent.click(
-        setup ? screen.getByRole('button', { name: 'Choose empty folder…' }) : folder,
-      );
+      await waitFor(() => expect(start()).toBeEnabled());
+      await fireEvent.click(start());
       expect(await screen.findByRole('heading', { name: 'Claude — Work' })).toBeVisible();
+      if (setup === 'signIn') {
+        expect(screen.getByText(/Run the launch command in your terminal/)).toBeVisible();
+      }
       expect(link).toHaveBeenCalledTimes(2);
       expect(mocks.invoke).not.toHaveBeenCalledWith('cancel_account_sign_in');
       await fireEvent.click(screen.getByRole('button', { name: 'Copy launch command' }));
@@ -2876,6 +2895,41 @@ describe('OpenQuota dashboard', () => {
       expect(mocks.invoke).not.toHaveBeenCalledWith('remove_codex_profile', expect.anything());
     },
   );
+
+  it('keeps Claude sign-in active while hidden and allows cancellation and manual setup', async () => {
+    const fallback = mocks.invoke.getMockImplementation()!;
+    let cancel!: () => void;
+    const login = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (cancel = () => resolve(null))))
+      .mockRejectedValueOnce('This account is already connected.');
+    mockInvoke((cmd, args) => {
+      if (cmd === 'claude_statusline_settings') return Promise.resolve('settings');
+      if (cmd === 'link_local_profile') return login(args);
+      if (cmd === 'cancel_account_sign_in') {
+        cancel();
+        return Promise.resolve(true);
+      }
+      return fallback(cmd, args);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByLabelText('Open options'));
+    const click = async (name: string) =>
+      fireEvent.click(await screen.findByRole('button', { name }));
+    for (const name of ['Accounts', 'Add account', 'Claude Code', 'Sign in with Claude Code'])
+      await click(name);
+    expect(login).toHaveBeenCalledWith({ family: 'claude', providerId: null, setup: 'signIn' });
+    const hidden = mocks.listen.mock.calls.find(([name]) => name === 'main-window-hidden')![1];
+    hidden({ payload: undefined });
+    expect(await screen.findByText(/Finish signing in to Claude Code/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Copy launch command' })).not.toBeInTheDocument();
+    await click('Cancel sign-in');
+    await click('Sign in with Claude Code');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This account is already connected.',
+    );
+    expect(screen.getByRole('button', { name: 'Choose Claude Code folder…' })).toBeEnabled();
+  });
 
   it('prepares a separate Claude folder only on request and keeps the launch command private', async () => {
     const fallback = mocks.invoke.getMockImplementation()!;
@@ -2908,7 +2962,7 @@ describe('OpenQuota dashboard', () => {
     await click('Choose empty folder…');
     expect(await screen.findByRole('alert')).toHaveTextContent('Choose an empty folder.');
     await click('Create separate profile');
-    expect(setup).toHaveBeenLastCalledWith({ family: 'claude', providerId: null, create: true });
+    expect(setup).toHaveBeenLastCalledWith({ family: 'claude', providerId: null, setup: 'create' });
     const prompt = mocks.listen.mock.calls.find(([name]) => name === 'account-login-prompt')![1];
     const ready = { payload: { id: 'attempt', code: null, opened: false, canOpenClaude: true } };
     prompt(ready);

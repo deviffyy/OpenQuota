@@ -254,6 +254,9 @@
               Choose a credentials file for the same account and team.
             {:else if catalog.usesProfileFolder(provider.id)}
               To renew access, sign in again with this profile. Relink only the same account.
+            {:else if accountState?.snapshot?.notices.some((notice) => notice.id === 'waitingForLimits')}
+              Run the launch command in your terminal to use this profile. Limits appear after
+              Claude Code responds on a supported plan.
             {:else}
               Run this command to reopen the profile in Claude Code. Relink a folder only for the
               same account and organization.

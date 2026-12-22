@@ -59,16 +59,26 @@ After the first response in a session, [Claude Code can report](https://code.cla
 the five-hour and seven-day percentages and reset times. Either window can be absent.
 The status line does not report model-specific limits or plan details.
 
-For a new login, open **Accounts → Add account → Claude Code → Create separate profile**.
-This creates a private folder under `~/.openquota/claude-profiles` in your home directory.
-Use **Choose empty folder…** if you prefer a specific location. OpenQuota creates
+For a new login, open **Accounts → Add account → Claude Code → Sign in with Claude Code**.
+OpenQuota creates a private profile under `~/.openquota/claude-profiles` and checks that
+[Claude Code 2.1.268 or later](https://code.claude.com/docs/en/cli-reference) is using it.
+Finish signing in through Claude Code in your browser. OpenQuota links the account and
+organization even if the panel is hidden. Your usual Claude Code login stays separate.
+
+In the new account, choose **Copy launch command** and run it in your terminal to use
+that profile. **Waiting for limits** stays visible until Claude Code reports usage.
+Cancelling browser sign-in or selecting an already connected account discards the
+new, unlinked profile.
+
+For manual setup, choose **Create separate profile** or **Choose empty folder…**
+if you prefer a specific location. OpenQuota creates
 `settings.json` with the status line in that folder. On Windows, choose **Open Claude Code**
 if the native CLI is installed in its default location. Otherwise copy the launch command
 and run it in PowerShell on Windows or a POSIX shell on macOS or Linux. Sign in through
 Claude Code using the separate [configuration directory](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts).
 
-OpenQuota waits up to ten minutes for the first status line report and links the profile
-automatically, even with the panel hidden. A profile can appear before Claude Code reports
+During manual setup, OpenQuota waits up to ten minutes for the first status line report
+and links the profile even with the panel hidden. A profile can appear before Claude Code reports
 its limits. To resume after cancelling or timing out, use **Choose Claude Code folder…**
 once the status line runs. Cancelling stops the wait and leaves your local files in place.
 

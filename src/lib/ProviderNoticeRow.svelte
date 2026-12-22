@@ -13,7 +13,9 @@
   class="provider-notice-row provider-notice-row--{notice.tone}"
   role={notice.tone === 'warning' ? 'status' : undefined}
 >
-  <span class="provider-notice-icon"><Icon name="warning" size={12} strokeWidth={2} /></span>
+  <span class="provider-notice-icon"
+    ><Icon name={notice.tone === 'info' ? 'about' : 'warning'} size={12} strokeWidth={2} /></span
+  >
   <span class="provider-notice-copy"
     ><strong>{notice.title}</strong><small>{notice.message}</small></span
   >
@@ -22,15 +24,22 @@
 <style>
   :global {
     .provider-notice-row {
+      --notice-color: var(--warning);
+      --notice-background: var(--warning-bg);
       display: flex;
       align-items: center;
       gap: 9px;
       margin: 6px 8px;
       padding: 8px 9px;
-      border: 1px solid color-mix(in srgb, var(--warning) 18%, transparent);
+      border: 1px solid color-mix(in srgb, var(--notice-color) 18%, transparent);
       border-radius: 9px;
-      color: var(--warning);
-      background: color-mix(in srgb, var(--warning-bg) 72%, transparent);
+      color: var(--notice-color);
+      background: color-mix(in srgb, var(--notice-background) 72%, transparent);
+    }
+
+    .provider-notice-row--info {
+      --notice-color: var(--secondary);
+      --notice-background: var(--card);
     }
 
     .provider-notice-icon {
@@ -39,7 +48,7 @@
       height: 24px;
       flex: 0 0 24px;
       border-radius: 7px;
-      background: color-mix(in srgb, var(--warning) 12%, transparent);
+      background: color-mix(in srgb, var(--notice-color) 12%, transparent);
       place-items: center;
     }
 

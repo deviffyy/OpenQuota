@@ -8,6 +8,7 @@
     | 'device'
     | 'folder'
     | 'localProfile'
+    | 'claudeLogin'
     | 'claudeSetup'
     | 'claudeCreate'
     | 'credentialFile'
@@ -35,7 +36,7 @@
     onEdit,
     pending,
     signingIn,
-    setupPrompt,
+    claudeSetup,
     loginInstructions,
     onCancel,
   }: {
@@ -46,7 +47,7 @@
     onEdit: () => void;
     pending: boolean;
     signingIn: boolean;
-    setupPrompt: LoginPrompt | null;
+    claudeSetup: { prompt: LoginPrompt | null } | null;
     loginInstructions: Snippet;
     onCancel: () => void;
   } = $props();
@@ -54,7 +55,7 @@
   let organization = $state(false);
   const choices = $derived([
     { id: 'codex', name: 'Codex', hint: 'ChatGPT, device code or folder' },
-    { id: 'claude', name: 'Claude Code', hint: 'New or existing local profile' },
+    { id: 'claude', name: 'Claude Code', hint: 'Browser sign-in or local profile' },
     { id: 'opencode', name: 'OpenCode Go', hint: 'Console or workspace API key' },
     ...catalog.googleSignInFamilies.map((id) => ({
       id,
@@ -129,12 +130,13 @@
     <h2 class="provider-heading">
       <ProviderIcon providerId={selected.id} size={20} />{selected.name}
     </h2>
-    {#if selected.id === 'claude'}
+    {#if selected.id === 'claude' && (!signingIn || claudeSetup)}
       <ClaudeProfileSetup
         {pending}
         {signingIn}
-        {setupPrompt}
+        setupPrompt={claudeSetup?.prompt ?? null}
         {onCancel}
+        onSignIn={() => onConnect('claudeLogin', 'claude')}
         onSetup={() => onConnect('claudeSetup', 'claude')}
         onCreate={() => onConnect('claudeCreate', 'claude')}
         onChoose={() => onConnect('localProfile', 'claude')}
@@ -143,7 +145,9 @@
       <p class="account-note" role="status" aria-live="polite">
         {selected.id === 'opencode'
           ? 'Choose a workspace in OpenCode Console.'
-          : 'Waiting for sign-in…'}
+          : selected.id === 'claude'
+            ? 'Finish signing in to Claude Code in your browser.'
+            : 'Waiting for sign-in…'}
       </p>
       {@render loginInstructions()}
       <div class="account-actions">

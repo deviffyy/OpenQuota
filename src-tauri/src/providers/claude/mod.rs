@@ -2,6 +2,7 @@ mod accounts;
 pub mod auth;
 mod client;
 mod local_usage;
+pub(crate) mod login;
 mod mapper;
 pub(crate) mod statusline;
 
@@ -444,13 +445,16 @@ impl ClaudeProvider {
         self.ensure_account_identity_current()?;
         let (refreshed_at, quotas) = statusline::read(&root, identity, now)?;
         let pricing = self.pricing.current();
-        let (usage, mut warnings) = self.local_history(now, &pricing);
+        let (usage, warnings) = self.local_history(now, &pricing);
         self.ensure_account_identity_current()?;
+        let mut notices = Vec::new();
         if quotas.is_empty() {
-            warnings.push(
-                "No limits reported yet. Use Claude Code 2.1.80 or later with a supported plan."
-                    .into(),
-            );
+            notices.push(ProviderNotice {
+                id: "waitingForLimits".into(),
+                title: "Waiting for limits".into(),
+                message: "Use this profile in Claude Code. Limits appear after a response on a supported plan.".into(),
+                tone: ProviderNoticeTone::Info,
+            });
         }
         Ok(self.provider_refresh(
             ProviderSnapshot {
@@ -459,7 +463,7 @@ impl ClaudeProvider {
                 quotas,
                 value_metrics: Vec::new(),
                 status_metrics: Vec::new(),
-                notices: Vec::new(),
+                notices,
                 usage,
                 warnings,
                 refreshed_at,
@@ -1199,16 +1203,13 @@ mod tests {
         assert_eq!(runtime.cache_identity(), CacheIdentity::Unavailable);
         let waiting = runtime.refresh_for_service().unwrap().snapshot;
         assert!(waiting.quotas.is_empty());
-        assert!(waiting.warnings.iter().any(|w| w.contains("2.1.80")));
+        assert_eq!(waiting.notices[0].tone, ProviderNoticeTone::Info);
+        assert_eq!(waiting.notices[0].id, "waitingForLimits");
 
         let input = serde_json::json!({"rate_limits":{"seven_day":{"used_percentage":12,"resets_at":now.timestamp()+500}}});
         super::statusline::capture(root, input.to_string().as_bytes(), now).unwrap();
         let loaded = runtime.refresh_for_service().unwrap();
-        assert!(!loaded
-            .snapshot
-            .warnings
-            .iter()
-            .any(|w| w.contains("2.1.80")));
+        assert!(loaded.snapshot.notices.is_empty());
         assert_eq!(loaded.snapshot.quotas[0].used_percent, 12.0);
         assert_eq!(loaded.snapshot.refreshed_at, now);
         assert_eq!(loaded.source, SnapshotSource::Local);
