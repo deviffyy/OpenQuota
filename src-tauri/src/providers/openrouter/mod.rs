@@ -25,6 +25,14 @@ use super::{ProviderError, UsageProvider};
 const ENVIRONMENT_NAMES: &[&str] = &["OPENROUTER_API_KEY", "OPENROUTER_KEY"];
 const CONFIG_PATHS: &[&str] = &["~/.config/openrouter/key.json"];
 
+pub(super) fn current_identity() -> Option<String> {
+    ApiKeyStore::new_with_sources("openrouter", ENVIRONMENT_NAMES, CONFIG_PATHS)
+        .load()
+        .ok()
+        .flatten()
+        .map(|key| super::api_key::fingerprint("openrouter", key.as_str()))
+}
+
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
         id: "openrouter".into(),
@@ -66,7 +74,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "T",
                 None,
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::value(
                 "openrouter.week",
                 "This Week",
@@ -76,7 +85,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "W",
                 None,
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::value(
                 "openrouter.month",
                 "This Month",
@@ -86,7 +96,8 @@ pub(crate) fn definition() -> ProviderDefinition {
                 false,
                 "M",
                 None,
-            ),
+            )
+            .hide_when_missing(),
             MetricDefinition::quota(
                 "openrouter.keyLimit",
                 "Key Limit",
@@ -96,7 +107,52 @@ pub(crate) fn definition() -> ProviderDefinition {
                 MetricSection::OnDemand,
                 false,
                 "K",
-            ),
+            )
+            .hide_when_missing(),
+            MetricDefinition::quota(
+                "openrouter.budget",
+                "Effective Budget",
+                "budget",
+                false,
+                true,
+                MetricSection::OnDemand,
+                false,
+                "BG",
+            )
+            .hide_when_missing(),
+            MetricDefinition::quota(
+                "openrouter.freeRequests",
+                "Free Requests",
+                "freeRequests",
+                false,
+                true,
+                MetricSection::OnDemand,
+                false,
+                "F",
+            )
+            .hide_when_missing(),
+            MetricDefinition::value(
+                "openrouter.yesterday",
+                "Yesterday",
+                "yesterday",
+                true,
+                MetricSection::OnDemand,
+                false,
+                "Y",
+                None,
+            )
+            .hide_when_missing(),
+            MetricDefinition::value(
+                "openrouter.prior30",
+                "Prior 30 Days",
+                "prior30",
+                true,
+                MetricSection::OnDemand,
+                false,
+                "30D",
+                None,
+            )
+            .hide_when_missing(),
         ],
     }
 }
@@ -107,12 +163,16 @@ enum OpenRouterError {
     MissingKey,
     #[error("The OpenRouter API key is invalid. Check it at openrouter.ai/keys.")]
     InvalidKey,
+    #[error("This management key cannot list workspace keys. Check its read access.")]
+    WorkspaceDenied,
     #[error("Could not reach OpenRouter. Check your internet connection.")]
     ConnectionFailed,
     #[error("OpenRouter usage data is temporarily unavailable.")]
     InvalidResponse,
     #[error("OpenRouter request failed (HTTP {0}).")]
     RequestFailed(u16),
+    #[error(transparent)]
+    RateLimited(#[from] super::rate_limit::RateLimited),
     #[error("The OpenRouter API key could not be read or updated.")]
     CredentialStorage,
 }
@@ -124,7 +184,10 @@ impl From<OpenRouterError> for ProviderError {
                 ProviderErrorKind::Authentication
             }
             OpenRouterError::ConnectionFailed => ProviderErrorKind::Network,
-            OpenRouterError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            OpenRouterError::WorkspaceDenied => ProviderErrorKind::Permission,
+            OpenRouterError::RequestFailed(429) | OpenRouterError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             OpenRouterError::RequestFailed(401 | 403) => ProviderErrorKind::Authentication,
             OpenRouterError::RequestFailed(_) | OpenRouterError::InvalidResponse => {
                 ProviderErrorKind::InvalidResponse
@@ -155,8 +218,16 @@ impl OpenRouterProvider {
             client: Arc::new(client),
         }
     }
+}
+impl super::api_key::KeySource for OpenRouterProvider {
+    fn load_key(&self) -> Result<super::api_key::SecretString, ProviderError> {
+        self.auth
+            .load()
+            .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage))?
+            .ok_or_else(|| OpenRouterError::MissingKey.into())
+    }
 
-    fn refresh_snapshot(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
+    fn fetch_usage(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
         let (credits, key) = std::thread::scope(|scope| {
             let credits = scope.spawn(|| self.client.fetch_credits(api_key));
             let key = scope.spawn(|| self.client.fetch_key(api_key));
@@ -171,6 +242,7 @@ impl OpenRouterProvider {
         let key = classify(key);
         let mut quotas = Vec::new();
         let mut values = Vec::new();
+        let mut warnings = Vec::new();
         let mut plan = None;
 
         if let EndpointOutcome::Success(data) = &credits {
@@ -179,10 +251,29 @@ impl OpenRouterProvider {
             values.extend(mapped.balance);
         }
         if let EndpointOutcome::Success(data) = &key {
-            let mapped = map_key(data);
-            plan = mapped.plan;
-            quotas.extend(mapped.quota);
-            values.extend(mapped.values);
+            if data
+                .get("is_management_key")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                plan = Some("Workspace".into());
+                match mapper::workspace_spend(|offset| self.client.workspace_page(api_key, offset))
+                {
+                    Ok((spend, workspace)) => {
+                        values.extend(spend);
+                        if let Some(id) = workspace {
+                            values.extend(self.client.history(api_key, id, Utc::now()));
+                        }
+                    }
+                    Err(error) if values.is_empty() => return Err(error.into()),
+                    Err(error) => warnings.push(format!("Workspace spend unavailable. {error}")),
+                }
+            } else {
+                let mapped = map_key(data, Utc::now().date_naive());
+                plan = mapped.plan;
+                quotas.extend(mapped.quotas);
+                values.extend(mapped.values);
+            }
         }
         if !quotas.is_empty() || !values.is_empty() {
             return Ok(ProviderSnapshot {
@@ -193,18 +284,18 @@ impl OpenRouterProvider {
                 status_metrics: Vec::new(),
                 notices: Vec::new(),
                 usage: UsageHistory::default(),
-                warnings: Vec::new(),
+                warnings,
                 refreshed_at: Utc::now(),
             });
         }
         if credits.is_auth_failure() && key.is_auth_failure() {
             return Err(OpenRouterError::InvalidKey.into());
         }
-        Err(credits
-            .error()
-            .or_else(|| key.error())
-            .unwrap_or(OpenRouterError::InvalidResponse)
-            .into())
+        let error = match (credits.error(), key.error()) {
+            (_, Some(wait @ OpenRouterError::RateLimited(_))) => wait,
+            (first, second) => first.or(second).unwrap_or(OpenRouterError::InvalidResponse),
+        };
+        Err(error.into())
     }
 }
 
@@ -218,12 +309,15 @@ impl UsageProvider for OpenRouterProvider {
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        let api_key = self
-            .auth
-            .load()
-            .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage))?
-            .ok_or_else(|| ProviderError::from(OpenRouterError::MissingKey))?;
-        self.refresh_snapshot(api_key.as_str())
+        self.refresh_for_service().map(|reading| reading.snapshot)
+    }
+
+    fn cache_identity(&self) -> super::CacheIdentity<'_> {
+        super::CacheIdentity::Unavailable
+    }
+
+    fn key_source(&self) -> Option<&dyn super::api_key::KeySource> {
+        Some(self)
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {
@@ -232,10 +326,6 @@ impl UsageProvider for OpenRouterProvider {
                 .status()
                 .map_err(|_| ProviderError::from(OpenRouterError::CredentialStorage)),
         )
-    }
-
-    fn supports_api_key_configuration(&self) -> bool {
-        true
     }
 
     fn save_api_key(&self, value: &str) -> Result<(), ProviderError> {
@@ -263,18 +353,10 @@ impl EndpointOutcome {
         matches!(self, Self::AuthFailure)
     }
 
-    fn error(&self) -> Option<OpenRouterError> {
+    fn error(self) -> Option<OpenRouterError> {
         match self {
-            Self::Failed(OpenRouterError::ConnectionFailed) => {
-                Some(OpenRouterError::ConnectionFailed)
-            }
-            Self::Failed(OpenRouterError::InvalidResponse) => {
-                Some(OpenRouterError::InvalidResponse)
-            }
-            Self::Failed(OpenRouterError::RequestFailed(status)) => {
-                Some(OpenRouterError::RequestFailed(*status))
-            }
-            Self::Success(_) | Self::AuthFailure | Self::Failed(_) => None,
+            Self::Failed(error) => Some(error),
+            Self::Success(_) | Self::AuthFailure => None,
         }
     }
 }
@@ -407,6 +489,104 @@ mod tests {
     }
 
     #[test]
+    fn management_keys_report_workspace_spend_without_account_credit_access() {
+        let credits = test_http::serve_once(403, &[], "{}");
+        let key = test_http::serve_once(
+            200,
+            &[],
+            r#"{"data":{"is_management_key":true,"usage_daily":0,"usage_weekly":0,"usage_monthly":0}}"#,
+        );
+        let keys = test_http::serve_once(
+            200,
+            &[],
+            r#"{"data":[
+            {"hash":"private-a","name":"private-label","usage_daily":1.5,"usage_weekly":2,"usage_monthly":5},
+            {"hash":"private-b","disabled":true,"usage_daily":0,"usage_weekly":3,"usage_monthly":4}
+        ]}"#,
+        );
+        let snapshot = OpenRouterProvider::with_dependencies(
+            auth(Some("management")),
+            OpenRouterClient::for_workspace_test(&credits, &key, &keys),
+        )
+        .refresh()
+        .unwrap();
+        assert_eq!(
+            snapshot
+                .value_metrics
+                .iter()
+                .map(|m| (m.id.as_str(), m.values[0].number))
+                .collect::<Vec<_>>(),
+            [("today", 1.5), ("week", 5.0), ("month", 9.0)]
+        );
+        assert_eq!(snapshot.plan.as_deref(), Some("Workspace"));
+        assert!(!serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains("private-"));
+    }
+
+    #[test]
+    fn restricted_workspace_retains_only_authorized_balance_and_never_reports_zero_spend() {
+        for allowed in [true, false] {
+            let credits = test_http::serve_once(
+                if allowed { 200 } else { 403 },
+                &[],
+                include_str!("fixtures/credits.json"),
+            );
+            let key = test_http::serve_once(
+                200,
+                &[],
+                r#"{"data":{"is_management_key":true,"usage_daily":0}}"#,
+            );
+            let keys = test_http::serve_once(403, &[], "{}");
+            let result = OpenRouterProvider::with_dependencies(
+                auth(Some("management")),
+                OpenRouterClient::for_workspace_test(&credits, &key, &keys),
+            )
+            .refresh();
+            if allowed {
+                let snapshot = result.unwrap();
+                assert_eq!(snapshot.value_metrics.len(), 1);
+                assert_eq!(snapshot.value_metrics[0].id, "balance");
+                assert!(snapshot.warnings[0].contains("read access"));
+            } else {
+                assert_eq!(result.unwrap_err().kind(), ProviderErrorKind::Permission);
+            }
+        }
+    }
+
+    #[test]
+    fn throttled_credits_do_not_block_key_metrics_or_retry_immediately() {
+        let credits = test_http::serve_once(429, &[("Retry-After", "90")], "{}");
+        let keys = test_http::serve_once(200, &[], include_str!("fixtures/key.json"));
+        let client = OpenRouterClient::for_test(&credits, &keys, Duration::from_secs(1));
+        let first = client.fetch_credits("test").unwrap_err();
+        assert!(client.fetch_key("test").unwrap().status.is_success());
+        assert_eq!(
+            client.fetch_credits("test").unwrap_err().to_string(),
+            first.to_string()
+        );
+
+        let partial = provider(
+            Some("test"),
+            429,
+            "{}",
+            200,
+            include_str!("fixtures/key.json"),
+        );
+        assert!(partial
+            .refresh()
+            .unwrap()
+            .value_metrics
+            .iter()
+            .any(|m| m.id == "today"));
+        let failed = provider(Some("test"), 500, "{}", 429, "{}");
+        assert_eq!(
+            failed.refresh().unwrap_err().kind(),
+            ProviderErrorKind::RateLimited
+        );
+    }
+
+    #[test]
     fn one_gated_endpoint_does_not_blank_the_other() {
         let snapshot = provider(
             Some("secret"),
@@ -494,7 +674,12 @@ mod tests {
             "openrouter.week",
             "openrouter.month",
             "openrouter.keyLimit",
+            "openrouter.budget",
+            "openrouter.freeRequests",
+            "openrouter.yesterday",
+            "openrouter.prior30",
         ] {
+            assert!(metric(id).hide_when_missing);
             assert_eq!(
                 metric(id).default_section,
                 crate::models::MetricSection::OnDemand

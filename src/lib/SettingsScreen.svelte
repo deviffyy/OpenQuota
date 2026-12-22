@@ -139,6 +139,17 @@
   <div class="settings-section">
     <h2>General</h2>
     <label class="setting-row"
+      ><span
+        ><b>Hide Account Names</b><small
+          >Use anonymous labels in the panel, tray, alerts and shared images.</small
+        ></span
+      ><input
+        type="checkbox"
+        checked={settings.hideAccountNames}
+        onchange={(event) => patch({ hideAccountNames: event.currentTarget.checked })}
+      /></label
+    >
+    <label class="setting-row"
       ><span><b>Show Total Spend</b></span><input
         type="checkbox"
         checked={settings.showTotalSpend}

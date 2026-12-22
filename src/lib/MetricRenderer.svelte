@@ -3,19 +3,33 @@
   import QuotaMetric from './QuotaMetric.svelte';
   import StatusMetric from './StatusMetric.svelte';
   import UsageMetric from './UsageMetric.svelte';
+  import AccountUsage from './AccountUsage.svelte';
   import UsageTrend from './UsageTrend.svelte';
   import ValueMetric from './ValueMetric.svelte';
-  import type { AppSettings, MetricLayout, ProviderSnapshot } from './types';
+  import type { AppSettings, MetricLayout, ProviderSnapshot, ResetTarget } from './types';
 
   interface Props {
     layout: MetricLayout;
     snapshot: ProviderSnapshot;
+    resetTarget?: ResetTarget;
+    reportKey?: string;
+    refreshing?: boolean;
     settings: AppSettings;
     now: number;
     catalog: ProviderCatalogIndex;
     onSettingsChange: (settings: AppSettings) => void;
   }
-  let { layout, snapshot, settings, now, catalog, onSettingsChange }: Props = $props();
+  let {
+    layout,
+    snapshot,
+    resetTarget,
+    reportKey,
+    refreshing,
+    settings,
+    now,
+    catalog,
+    onSettingsChange,
+  }: Props = $props();
   const definition = $derived(catalog.metric(layout.id));
   const quota = $derived.by(() => {
     const source = definition?.source;
@@ -67,7 +81,8 @@
   />
 {:else if definition?.source.kind === 'quotaOrValue' && valueMetric}
   <ValueMetric
-    label={definition.label}
+    {resetTarget}
+    label={valueMetric.label || definition.label}
     metric={valueMetric}
     {now}
     resetDisplay={settings.resetDisplay}
@@ -93,9 +108,22 @@
 {:else if definition?.source.kind === 'status'}
   <StatusMetric label={definition.label} metric={statusMetric} />
 {:else if definition?.source.kind === 'usage'}
-  <UsageMetric label={definition.label} {period} />
+  {#if reportKey}
+    {#key reportKey}
+      <AccountUsage
+        {now}
+        {refreshing}
+        providerId={snapshot.providerId}
+        refreshedAt={snapshot.refreshedAt}
+        local={{ label: definition.label, period, window: definition.source.period }}
+      />
+    {/key}
+  {:else}
+    <UsageMetric label={definition.label} {period} />
+  {/if}
 {:else if definition?.source.kind === 'value'}
   <ValueMetric
+    {resetTarget}
     label={definition.label}
     metric={valueMetric}
     {now}

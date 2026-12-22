@@ -121,36 +121,49 @@ pub(super) fn org_logins(body: &Value) -> Vec<String> {
 }
 
 pub(super) fn map_org_usage(body: &Value) -> Option<Vec<ValueMetric>> {
-    let items = body.get("usageItems")?.as_array()?;
-    let credit_items = items.iter().filter(|item| {
-        item.get("product")
-            .and_then(Value::as_str)
-            .is_some_and(|product| product.trim().eq_ignore_ascii_case("copilot"))
-            && item
-                .get("unitType")
-                .and_then(Value::as_str)
-                .is_some_and(|unit| {
-                    matches!(
-                        unit.trim().to_ascii_lowercase().as_str(),
-                        "ai-units" | "ai-credits"
-                    )
-                })
-    });
+    org_metrics(body, false)
+}
 
+// The dedicated report can be empty for the current month. A general
+// billing summary with no Copilot items tells us nothing about the seat.
+pub(super) fn credit_report(body: &Value, login: &str) -> Option<Vec<ValueMetric>> {
+    if !body["organization"].as_str()?.eq_ignore_ascii_case(login) {
+        return None;
+    }
+    org_metrics(body, true)
+}
+
+fn org_metrics(body: &Value, report: bool) -> Option<Vec<ValueMetric>> {
+    let items = body.get("usageItems")?.as_array()?;
     let mut matched = false;
     let mut credits = 0.0;
     let mut spend = 0.0;
-    for item in credit_items {
+    for item in items {
+        if !item["product"]
+            .as_str()?
+            .trim()
+            .eq_ignore_ascii_case("copilot")
+        {
+            continue;
+        }
+        let unit = item["unitType"].as_str()?.trim().to_ascii_lowercase();
+        if !matches!(unit.as_str(), "ai-units" | "ai-credits" | "credits") {
+            if report {
+                return None;
+            }
+            continue;
+        }
         matched = true;
-        credits += number(item.get("grossQuantity")).unwrap_or(0.0).max(0.0);
-        spend += number(item.get("netAmount")).unwrap_or(0.0).max(0.0);
+        credits += number(item.get("grossQuantity"))?.max(0.0);
+        spend += number(item.get("netAmount"))?.max(0.0);
     }
-    matched.then(|| {
+    ((matched || report) && credits.is_finite() && spend.is_finite()).then(|| {
         vec![
             ValueMetric {
                 id: "orgCredits".into(),
                 label: "Org Credits".into(),
                 values: vec![MetricValue {
+                    currency: None,
                     number: credits,
                     kind: MetricValueKind::Count,
                     label: Some("credits".into()),
@@ -162,6 +175,7 @@ pub(super) fn map_org_usage(body: &Value) -> Option<Vec<ValueMetric>> {
                 id: "orgSpend".into(),
                 label: "Org Spend".into(),
                 values: vec![MetricValue {
+                    currency: None,
                     number: spend,
                     kind: MetricValueKind::Dollars,
                     label: None,
@@ -244,6 +258,7 @@ fn overage_metric(value: &Value) -> Option<ValueMetric> {
         id: "extra".into(),
         label: "Extra Usage".into(),
         values: vec![MetricValue {
+            currency: None,
             number: count,
             kind: MetricValueKind::Count,
             label: Some("credits".into()),
@@ -683,6 +698,20 @@ mod tests {
         assert!(metrics
             .iter()
             .all(|metric| { metric.values.iter().all(|value| !value.estimated) }));
+    }
+
+    #[test]
+    fn copilot_credit_units_and_incomplete_billing_rows_are_not_confused_with_zero() {
+        let mut report = json!({"usageItems":[
+            {"product":"Copilot","unitType":"credits","grossQuantity":120,"netAmount":0.25},
+            {"product":"Copilot","unitType":"ai-units","grossQuantity":30,"netAmount":0}
+        ]});
+        assert_eq!(map_org_usage(&report).unwrap()[0].values[0].number, 150.0);
+        report["usageItems"][1]["netAmount"] = Value::Null;
+        assert!(map_org_usage(&report).is_none());
+        report["usageItems"][1]["netAmount"] = json!(0);
+        report["usageItems"][1]["grossQuantity"] = json!("unknown");
+        assert!(map_org_usage(&report).is_none());
     }
 
     #[test]

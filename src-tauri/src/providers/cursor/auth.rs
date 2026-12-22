@@ -16,6 +16,16 @@ pub struct CursorAuthState {
 }
 
 impl CursorAuthState {
+    pub(super) fn from_folder(home: &Path) -> Option<Self> {
+        load_sqlite_auth(&home.join("User/globalStorage/state.vscdb")).map(|(auth, _)| auth)
+    }
+
+    pub(super) fn email(&self) -> Option<String> {
+        let claims = jwt_payload(&self.access_token)?;
+        non_empty(claims["email"].as_str()?)
+            .filter(|value| value.contains('@') && !value.chars().any(char::is_control))
+    }
+
     pub fn load() -> Option<Self> {
         let sqlite = state_database_paths()
             .into_iter()
@@ -106,7 +116,7 @@ pub fn token_subject(token: Option<&str>) -> Option<String> {
         .and_then(non_empty)
 }
 
-fn token_expiration(token: &str) -> Option<DateTime<Utc>> {
+pub(super) fn token_expiration(token: &str) -> Option<DateTime<Utc>> {
     let seconds = jwt_payload(token)?.get("exp").and_then(number)?;
     DateTime::from_timestamp(seconds as i64, 0)
 }
@@ -129,7 +139,7 @@ fn non_empty(value: impl AsRef<str>) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn state_database_paths() -> Vec<PathBuf> {
+pub(super) fn state_database_paths() -> Vec<PathBuf> {
     if let Some(path) = std::env::var_os("OPENQUOTA_CURSOR_STATE_DB").map(PathBuf::from) {
         return vec![path];
     }

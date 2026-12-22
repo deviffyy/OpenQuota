@@ -21,6 +21,14 @@ use self::{
 
 use super::{ProviderError, UsageProvider};
 
+pub(super) fn current_identity() -> Option<String> {
+    MiniMaxAuthStore::new()
+        .load()
+        .ok()
+        .flatten()
+        .map(|key| super::api_key::fingerprint("minimax", key.as_str()))
+}
+
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
         id: "minimax".into(),
@@ -69,6 +77,8 @@ pub(super) enum MiniMaxError {
     InvalidResponse,
     #[error("MiniMax request failed (HTTP {0}).")]
     RequestFailed(u16),
+    #[error(transparent)]
+    RateLimited(#[from] super::rate_limit::RateLimited),
     #[error("No active MiniMax token plan. Subscribe at minimax.io to view usage.")]
     NoTokenPlan,
     #[error("The MiniMax API key could not be read or updated.")]
@@ -82,7 +92,9 @@ impl From<MiniMaxError> for ProviderError {
                 ProviderErrorKind::Authentication
             }
             MiniMaxError::ConnectionFailed => ProviderErrorKind::Network,
-            MiniMaxError::RequestFailed(429) => ProviderErrorKind::RateLimited,
+            MiniMaxError::RequestFailed(429) | MiniMaxError::RateLimited(_) => {
+                ProviderErrorKind::RateLimited
+            }
             MiniMaxError::RequestFailed(401 | 403) => ProviderErrorKind::Authentication,
             MiniMaxError::NoTokenPlan => ProviderErrorKind::Permission,
             MiniMaxError::RequestFailed(_) | MiniMaxError::InvalidResponse => {
@@ -114,8 +126,16 @@ impl MiniMaxProvider {
             client: Arc::new(client),
         }
     }
+}
+impl super::api_key::KeySource for MiniMaxProvider {
+    fn load_key(&self) -> Result<super::api_key::SecretString, ProviderError> {
+        self.auth
+            .load()
+            .map_err(ProviderError::from)?
+            .ok_or_else(|| MiniMaxError::MissingKey.into())
+    }
 
-    fn refresh_snapshot(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
+    fn fetch_usage(&self, api_key: &str) -> Result<ProviderSnapshot, ProviderError> {
         let response = required_response(self.client.fetch(api_key))?;
         let mapped = map_usage(&response.body)?;
         Ok(ProviderSnapshot {
@@ -142,20 +162,19 @@ impl UsageProvider for MiniMaxProvider {
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        let api_key = self
-            .auth
-            .load()
-            .map_err(ProviderError::from)?
-            .ok_or_else(|| ProviderError::from(MiniMaxError::MissingKey))?;
-        self.refresh_snapshot(api_key.as_str())
+        self.refresh_for_service().map(|reading| reading.snapshot)
+    }
+
+    fn cache_identity(&self) -> super::CacheIdentity<'_> {
+        super::CacheIdentity::Unavailable
+    }
+
+    fn key_source(&self) -> Option<&dyn super::api_key::KeySource> {
+        Some(self)
     }
 
     fn api_key_status(&self) -> Option<Result<ApiKeyStatus, ProviderError>> {
         Some(self.auth.status().map_err(ProviderError::from))
-    }
-
-    fn supports_api_key_configuration(&self) -> bool {
-        true
     }
 
     fn save_api_key(&self, value: &str) -> Result<(), ProviderError> {

@@ -1,6 +1,7 @@
 import type { ProviderCatalogIndex } from './metrics';
 import {
   formatMetricNumber,
+  formatMoney,
   formatMetricValue,
   formatSpendValue,
   totalSpendRingCenter,
@@ -99,16 +100,10 @@ export function buildProviderShareRows(
   layout: ProviderLayout,
   settings: AppSettings,
   now: number,
+  grouped = false,
 ) {
-  const alwaysVisible = layout.metrics.filter(
-    (metric) => metric.enabled && metric.section === 'alwaysVisible',
-  );
-  const visible = layout.expanded
-    ? [
-        ...alwaysVisible,
-        ...layout.metrics.filter((metric) => metric.enabled && metric.section === 'onDemand'),
-      ]
-    : alwaysVisible;
+  const { alwaysMetrics, demandMetrics } = catalog.accountMetrics(layout, snapshot, grouped);
+  const visible = layout.expanded ? [...alwaysMetrics, ...demandMetrics] : alwaysMetrics;
   const rows: ShareRow[] = [];
   let previousTextSection: ProviderLayout['metrics'][number]['section'] | null = null;
 
@@ -128,11 +123,17 @@ export function buildProviderShareRows(
         const valueMetric = snapshot.valueMetrics.find((item) => item.id === source.sourceId);
         rows.push({
           kind: 'text',
-          label: definition.label,
+          label: valueMetric?.label || definition.label,
           value: valueMetric
             ? valueMetric.values
                 .map((value) =>
-                  formatMetricValue(value.number, value.kind, 'row', value.label ?? undefined),
+                  formatMetricValue(
+                    value.number,
+                    value.kind,
+                    'row',
+                    value.label ?? undefined,
+                    value.currency,
+                  ),
                 )
                 .join(' · ')
             : 'No data',
@@ -180,7 +181,13 @@ export function buildProviderShareRows(
         value: valueMetric
           ? valueMetric.values
               .map((value) =>
-                formatMetricValue(value.number, value.kind, 'row', value.label ?? undefined),
+                formatMetricValue(
+                  value.number,
+                  value.kind,
+                  'row',
+                  value.label ?? undefined,
+                  value.currency,
+                ),
               )
               .join(' · ')
           : 'No data',
@@ -327,7 +334,7 @@ function quotaShareRow(quota: QuotaWindow, settings: AppSettings, now: number): 
       settings.usageDisplay === 'left' && quota.limitValue !== null
         ? Math.max(0, quota.limitValue - quota.usedValue)
         : quota.usedValue;
-    reading = `$${displayed.toFixed(2)} ${settings.usageDisplay === 'left' ? 'left' : 'spent'}`;
+    reading = `${formatMoney(displayed, quota.unit)} ${settings.usageDisplay === 'left' ? 'left' : 'spent'}`;
     if (quota.limitValue !== null && quota.limitValue > 0) {
       fillPercent = (displayed / quota.limitValue) * 100;
     }

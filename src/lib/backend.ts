@@ -6,6 +6,9 @@ import type {
   BootstrapState,
   ProviderApiKeyState,
   ResetClaimOutcome,
+  ResetTarget,
+  ProfileActivity,
+  ActivityBreakdown,
   SettingsViewState,
   UpdateProgress,
   UpdateStatus,
@@ -25,16 +28,172 @@ export function getBootstrapState() {
   return invoke<BootstrapState>('get_bootstrap_state');
 }
 
-export function refreshUsage() {
-  return invoke<UsageViewState>('refresh_usage');
+export function signInCli(
+  family: string,
+  providerId: string | undefined,
+  options: { host?: string; useCode?: boolean },
+) {
+  return invoke<BootstrapState | null>('sign_in_cli', {
+    family,
+    providerId: providerId ?? null,
+    ...options,
+  });
+}
+
+export function signInCodex(providerId?: string) {
+  return invoke<BootstrapState | null>('sign_in_codex', { providerId: providerId ?? null });
+}
+
+export type LoginPrompt = {
+  id: string;
+  code: string | null;
+  opened: boolean;
+  canOpenClaude?: boolean;
+};
+
+export function accountSignInLink(id: string, open: boolean) {
+  return invoke<string | null>('account_sign_in_link', { id, open });
+}
+
+export function submitSignInCode(id: string, code: string) {
+  return invoke<void>('submit_sign_in_code', { id, code });
+}
+
+export function onAccountLoginPrompt(handler: PayloadHandler<LoginPrompt>) {
+  return listen<LoginPrompt>('account-login-prompt', (event) => handler(event.payload), {
+    target: 'main',
+  });
+}
+
+export function signInCodexWithDevice(providerId?: string) {
+  return invoke<BootstrapState | null>('sign_in_codex', {
+    providerId: providerId ?? null,
+    deviceCode: true,
+  });
+}
+
+export function cancelAccountSignIn() {
+  return invoke<boolean>('cancel_account_sign_in');
+}
+
+export function addCodexProfile() {
+  return invoke<BootstrapState | null>('add_codex_profile');
+}
+
+export function saveCopilotOrganization(token: string, organization?: string, providerId?: string) {
+  return invoke<BootstrapState>('save_copilot_organization', {
+    token,
+    organization: organization ?? null,
+    providerId: providerId ?? null,
+  });
+}
+
+export function listCopilotLogins() {
+  return invoke<string[]>('list_copilot_logins').catch(() => []);
+}
+
+export function addCopilotAccount(login: string) {
+  return invoke<BootstrapState>('add_copilot_account', { login });
+}
+
+export function linkDevinProfile(providerId?: string) {
+  return invoke<BootstrapState | null>('link_devin_profile', { providerId: providerId ?? null });
+}
+
+export function removeLinkedAccount(providerId: string) {
+  return invoke<BootstrapState>('remove_linked_account', { providerId });
+}
+
+export function launchClaudeProfile(id: string, open: boolean) {
+  return invoke<string | null>('launch_claude_profile', { id, open });
+}
+
+export function claudeStatuslineSettings() {
+  return invoke<string>('claude_statusline_settings');
+}
+
+export function linkLocalProfile(
+  family: string,
+  providerId: string | null,
+  method: 'localProfile' | 'claudeSetup' | 'claudeCreate' | 'claudeLogin',
+) {
+  return invoke<BootstrapState | null>('link_local_profile', {
+    family,
+    providerId,
+    ...(method === 'claudeSetup' ? { setup: 'chooseEmpty' } : {}),
+    ...(method === 'claudeCreate' ? { setup: 'create' } : {}),
+    ...(method === 'claudeLogin' ? { setup: 'signIn' } : {}),
+  });
+}
+
+export function removeLocalProfile(providerId: string) {
+  return invoke<BootstrapState>('remove_local_profile', { providerId });
+}
+
+export function saveOpenCodeWorkspace(key: string, providerId?: string, name?: string) {
+  return invoke<BootstrapState>('add_opencode_workspace', { key, providerId, name });
+}
+
+export function signInOpenCode(providerId?: string) {
+  return invoke<BootstrapState | null>('add_opencode_workspace', {
+    key: null,
+    providerId: providerId ?? null,
+  });
+}
+
+export function saveKeyProfile(
+  family: string,
+  key: string,
+  providerId: string | null,
+  name?: string,
+) {
+  return invoke<BootstrapState>('save_key_profile', { family, providerId, key, name });
+}
+
+export function removeKeyProfile(providerId: string) {
+  return invoke<BootstrapState>('remove_key_profile', { providerId });
+}
+
+export function removeCodexProfile(providerId: string) {
+  return invoke<BootstrapState>('remove_codex_profile', { providerId });
+}
+
+export function refreshUsage(family?: string) {
+  return family
+    ? invoke<UsageViewState>('refresh_usage', { family })
+    : invoke<UsageViewState>('refresh_usage');
 }
 
 export function refreshProviderUsage(providerId: string) {
   return invoke<UsageViewState>('refresh_provider_usage', { providerId });
 }
 
-export function claimCodexResetCredit(expiresAt: string, redeemRequestId: string) {
-  return invoke<ResetClaimOutcome>('claim_codex_reset_credit', { expiresAt, redeemRequestId });
+export function profileActivity(providerId: string, refreshedAt: string, summary?: boolean) {
+  return invoke<ProfileActivity>('codex_profile_activity', { providerId, refreshedAt, summary });
+}
+
+export function activityBreakdown(
+  providerId: string,
+  refreshedAt: string,
+  kind: 'models' | 'credits',
+  summary?: boolean,
+) {
+  return invoke<ActivityBreakdown>('codex_profile_activity', {
+    providerId,
+    refreshedAt,
+    kind,
+    summary,
+  });
+}
+
+export function claimCodexResetCredit(
+  { providerId, refreshedAt }: ResetTarget,
+  expiresAt: string,
+  redeemRequestId: string,
+) {
+  return invoke<ResetClaimOutcome>('claim_codex_reset_credit', {
+    request: { providerId, refreshedAt, expiresAt, redeemRequestId },
+  });
 }
 
 export function openProviderLink(providerId: string, linkIndex: number) {

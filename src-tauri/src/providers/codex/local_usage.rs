@@ -42,6 +42,16 @@ pub fn scan_local_usage(
     now: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Result<UsageHistory, CodexError> {
+    scan_history(storage, now, pricing, true, &[])
+}
+
+pub(super) fn scan_history(
+    storage: &Storage,
+    now: DateTime<Utc>,
+    pricing: &ModelPricing,
+    include_default: bool,
+    profiles: &[(String, PathBuf)],
+) -> Result<UsageHistory, CodexError> {
     let home = home_directory();
     let configured_home = crate::provider_environment::value("CODEX_HOME");
     let homes = codex_homes(configured_home.as_deref().map(OsStr::new), &home);
@@ -50,20 +60,35 @@ pub fn scan_local_usage(
         .date_naive()
         .checked_sub_days(Days::new(30))
         .unwrap_or(NaiveDate::MIN);
-    let events = scan_codex_events(storage, &homes, since_date)?;
+    let mut events = if include_default {
+        scan_codex_events(storage, &homes, since_date, None)?
+    } else {
+        Vec::new()
+    };
+    for (id, home) in profiles {
+        events.extend(scan_codex_events(
+            storage,
+            std::slice::from_ref(home),
+            since_date,
+            Some(id),
+        )?);
+    }
 
+    // A profile can be a copy of another home. Deduplicate across the entire
+    // selection before pricing and fold in pi at most once.
     let mut accumulator = DailyUsageAccumulator::default();
     aggregate_into(events, now, pricing, &mut accumulator);
-    let includes_pi = match pi_usage::scan_into(storage, now, pricing, "codex", &mut accumulator) {
-        Ok(includes_pi) => includes_pi,
-        Err(_) => {
-            crate::app_warn!(
-                "plugin:pi",
-                "pi usage history could not be folded into Codex"
-            );
-            false
-        }
-    };
+    let includes_pi = include_default
+        && match pi_usage::scan_into(storage, now, pricing, "codex", &mut accumulator) {
+            Ok(includes_pi) => includes_pi,
+            Err(_) => {
+                crate::app_warn!(
+                    "plugin:pi",
+                    "pi usage history could not be folded into Codex"
+                );
+                false
+            }
+        };
     let source_note = if includes_pi {
         "From your Codex logs and pi (estimated)"
     } else {
@@ -76,16 +101,18 @@ fn scan_codex_events(
     storage: &Storage,
     homes: &[PathBuf],
     since_date: NaiveDate,
+    profile: Option<&str>,
 ) -> Result<Vec<TokenEvent>, CodexError> {
+    let provider_id = profile.unwrap_or("codex");
     let mut events = Vec::new();
-    let paths = discover_session_files(homes);
+    let paths = discover_session_files(homes, profile.is_some());
     let mut seen_paths = HashSet::with_capacity(paths.len());
 
     for path in paths {
         seen_paths.insert(path.clone());
         let Some(parsed) = load_or_parse_log(
             storage,
-            "codex",
+            provider_id,
             &path,
             LOG_CACHE_SCHEMA_VERSION,
             parse_jsonl,
@@ -103,7 +130,7 @@ fn scan_codex_events(
                 .filter(|event| event.timestamp.with_timezone(&Local).date_naive() >= since_date),
         );
     }
-    storage.prune_log_events("codex", &seen_paths)?;
+    storage.prune_log_events(provider_id, &seen_paths)?;
     Ok(events)
 }
 
@@ -142,7 +169,7 @@ fn home_directory() -> PathBuf {
         .unwrap_or_default()
 }
 
-fn discover_session_files(homes: &[PathBuf]) -> Vec<PathBuf> {
+fn discover_session_files(homes: &[PathBuf], scoped: bool) -> Vec<PathBuf> {
     let mut output = Vec::new();
     let mut seen_directories = HashSet::new();
     for home in homes {
@@ -150,7 +177,7 @@ fn discover_session_files(homes: &[PathBuf]) -> Vec<PathBuf> {
             .into_iter()
             .filter(|path| path.is_dir())
             .collect::<Vec<_>>();
-        let sources = if sources.is_empty() {
+        let sources = if sources.is_empty() && !scoped {
             vec![home.clone()]
         } else {
             sources
@@ -158,6 +185,9 @@ fn discover_session_files(homes: &[PathBuf]) -> Vec<PathBuf> {
         let mut seen_relative = HashSet::new();
         for source in sources {
             let source = fs::canonicalize(&source).unwrap_or(source);
+            if scoped && source.parent() != fs::canonicalize(home).ok().as_deref() {
+                continue;
+            }
             if !seen_directories.insert(source.clone()) {
                 continue;
             }
@@ -810,7 +840,7 @@ mod tests {
         fs::write(&archived, "archived").unwrap();
 
         assert_eq!(
-            discover_session_files(&[home.to_path_buf()]),
+            discover_session_files(&[home.to_path_buf()], false),
             vec![fs::canonicalize(active).unwrap()]
         );
     }
@@ -829,9 +859,44 @@ mod tests {
         }
 
         assert_eq!(
-            discover_session_files(&[home]),
+            discover_session_files(&[home], false),
             vec![fs::canonicalize(log).unwrap()]
         );
+    }
+
+    #[test]
+    fn shared_history_counts_a_copied_session_once_and_ignores_unrelated_files() {
+        let dir = tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("db")).unwrap();
+        let a = dir.path().join("personal");
+        let b = dir.path().join("work");
+        let c = dir.path().join("no sessions");
+        fs::create_dir_all(a.join("sessions")).unwrap();
+        fs::create_dir_all(b.join("archived_sessions")).unwrap();
+        fs::create_dir_all(&c).unwrap();
+        let event = r#"{"timestamp":"2026-07-10T08:00:00Z","type":"event_msg","payload":{"type":"token_count","model":"gpt-5.5","info":{"last_token_usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}}}}"#;
+        fs::write(a.join("sessions/a.jsonl"), event).unwrap();
+        fs::write(b.join("archived_sessions/copy.jsonl"), event).unwrap();
+        fs::write(
+            b.join("archived_sessions/b.jsonl"),
+            event.replace("08:00", "08:01"),
+        )
+        .unwrap();
+        fs::write(c.join("other.jsonl"), event.replace("08:00", "08:02")).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 7, 10, 9, 0, 0).unwrap();
+        let usage = super::scan_history(
+            &storage,
+            now,
+            &test_bundled_pricing(),
+            false,
+            &[
+                ("codex@aaaaaaaa".into(), a),
+                ("codex@bbbbbbbb".into(), b),
+                ("codex@cccccccc".into(), c),
+            ],
+        )
+        .unwrap();
+        assert_eq!(usage.last_30_days.unwrap().tokens, 220);
     }
 
     #[test]
@@ -851,7 +916,8 @@ mod tests {
         let storage = Storage::open(&directory.path().join("openquota.db")).unwrap();
         let since = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
 
-        let initial = scan_codex_events(&storage, std::slice::from_ref(&home), since).unwrap();
+        let initial =
+            scan_codex_events(&storage, std::slice::from_ref(&home), since, None).unwrap();
         assert_eq!(initial.len(), 1);
         assert!(!initial[0].is_fast);
 
@@ -866,7 +932,7 @@ mod tests {
         )
         .unwrap();
 
-        let refreshed = scan_codex_events(&storage, &[home], since).unwrap();
+        let refreshed = scan_codex_events(&storage, &[home], since, None).unwrap();
         assert_eq!(refreshed.len(), 2);
         assert_eq!(refreshed.iter().map(|event| event.total).sum::<u64>(), 195);
         assert!(refreshed.iter().all(|event| !event.is_fast));
@@ -902,6 +968,7 @@ mod tests {
             &storage,
             &[home],
             NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+            None,
         )
         .unwrap();
 

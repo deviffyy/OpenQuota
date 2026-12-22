@@ -24,6 +24,7 @@ pub struct PlanUsageFacts {
     has_plan_usage: bool,
     limit: Option<f64>,
     total_percent_used: Option<f64>,
+    has_model_pools: bool,
     spend_limit_type: Option<String>,
     pooled_limit: f64,
 }
@@ -35,6 +36,15 @@ impl PlanUsageFacts {
         Self {
             enabled: usage.get("enabled").and_then(Value::as_bool) != Some(false),
             has_plan_usage: plan_usage.is_some(),
+            has_model_pools: plan_usage.is_some_and(|p| {
+                let percent = |name: &str| p.get(name).and_then(number);
+                match (percent("autoPercentUsed"), percent("apiPercentUsed")) {
+                    (Some(auto), Some(api)) => {
+                        auto > 0.0 || api > 0.0 || percent("totalSpend") == Some(0.0)
+                    }
+                    _ => false,
+                }
+            }),
             limit: plan_usage
                 .and_then(|value| value.get("limit"))
                 .and_then(number),
@@ -62,6 +72,7 @@ impl PlanUsageFacts {
 
     pub fn should_try_generic_request_fallback(&self) -> bool {
         self.enabled
+            && !self.has_model_pools
             && self.has_plan_usage
             && self.limit.is_none()
             && self.total_percent_used.is_none()
@@ -74,7 +85,7 @@ pub fn request_fallback(
     plan_unavailable: bool,
 ) -> Option<&'static str> {
     let facts = PlanUsageFacts::new(usage);
-    if !facts.enabled {
+    if !facts.enabled || facts.has_model_pools {
         return None;
     }
     let plan = plan_name.unwrap_or_default().trim().to_ascii_lowercase();
@@ -97,6 +108,62 @@ pub fn request_fallback(
     None
 }
 
+// Merged plans have one included pool. The monthly add-on uses a separate
+// billing period, and legacy grants and model percentages overlap the pool.
+pub fn map_merged_usage(
+    usage: &Value,
+    plan: Option<&str>,
+    balance: Option<&Value>,
+    status: Option<&Value>,
+) -> Result<CursorMappedUsage, CursorError> {
+    if usage["enabled"] == false {
+        return Err(CursorError::NoActiveSubscription);
+    }
+    let used = number(&usage["planUsage"]["totalPercentUsed"])
+        .ok_or(CursorError::TotalUsageLimitMissing)?;
+    let (end, duration) = billing_cycle(usage);
+    let mut quotas = vec![percent_quota("usage", "Total usage", used, end, duration)];
+    let mut value_metrics = Vec::new();
+    if let Some(balance) = balance.filter(|b| b.is_object()) {
+        // A successful empty balance response represents zero prepaid credits.
+        let amount = balance.get("usdRemainingCents").map_or(Some(0.0), number);
+        if let Some(cents) = amount {
+            value_metrics.push(dollar_value("credits", "Credits", cents.max(0.0) / 100.0));
+        }
+    }
+    if let Some(month) = status
+        .filter(|s| s.get("availability").is_none_or(|a| a == "available"))
+        .and_then(|s| s.get("monthlyUsage"))
+        .filter(|m| m.is_object() && m["additionalUsageOff"] != true)
+    {
+        let spent = number(&month["usedCents"]).unwrap_or_default().max(0.0) / 100.0;
+        if month["limitCents"].is_null() {
+            value_metrics.push(dollar_value("onDemand", "Extra Usage", spent));
+        } else if let Some(cap) = number(&month["limitCents"]).filter(|v| *v > 0.0) {
+            let reset = iso_timestamp(&month["resetsAt"]);
+            let length = iso_timestamp(&month["periodStart"])
+                .zip(reset)
+                .filter(|(start, end)| end > start)
+                .map(|(start, end)| (end - start).num_seconds() as u64)
+                .unwrap_or(BILLING_PERIOD_SECONDS);
+            quotas.push(quota(
+                "onDemand",
+                "Extra Usage",
+                spent,
+                cap / 100.0,
+                QuotaFormat::Dollars,
+                reset,
+                length,
+            ));
+        }
+    }
+    Ok(CursorMappedUsage {
+        plan: plan_label(plan),
+        quotas,
+        value_metrics,
+    })
+}
+
 pub fn map_live_usage(
     usage: &Value,
     plan_name: Option<&str>,
@@ -108,7 +175,7 @@ pub fn map_live_usage(
     if !facts.enabled || plan_usage.is_none() {
         return Err(CursorError::NoActiveSubscription);
     }
-    if facts.limit.is_none() && facts.total_percent_used.is_none() {
+    if facts.limit.is_none() && facts.total_percent_used.is_none() && !facts.has_model_pools {
         return Err(CursorError::TotalUsageLimitMissing);
     }
     let plan_usage = plan_usage.expect("checked above");
@@ -133,7 +200,7 @@ pub fn map_live_usage(
     let plan = plan_name.unwrap_or_default().trim().to_ascii_lowercase();
     let team = plan == "team" || facts.team_by_shape();
     let mut quotas = Vec::new();
-    if team {
+    if team && !facts.has_model_pools {
         let limit = facts.limit.ok_or_else(|| {
             CursorError::RequestBasedUnavailable(
                 "Cursor request-based usage data unavailable. Try again later.".into(),
@@ -148,7 +215,7 @@ pub fn map_live_usage(
             resets_at,
             period_seconds,
         ));
-    } else {
+    } else if !team || facts.total_percent_used.is_some() {
         quotas.push(percent_quota(
             "usage",
             "Total usage",
@@ -178,29 +245,58 @@ pub fn map_live_usage(
 
     let mut value_metrics = Vec::new();
     if let Some(spend) = usage.get("spendLimitUsage").and_then(Value::as_object) {
-        let limit = spend
+        let personal = spend
             .get("individualLimit")
             .and_then(number)
-            .or_else(|| spend.get("pooledLimit").and_then(number))
-            .unwrap_or_default();
-        let remaining = spend
-            .get("individualRemaining")
+            .filter(|v| *v > 0.0);
+        let pool = spend
+            .get("pooledLimit")
             .and_then(number)
-            .or_else(|| spend.get("pooledRemaining").and_then(number))
+            .filter(|v| *v > 0.0);
+        // The team total is never a substitute for a personal reading.
+        let has_pool = facts.team_by_shape()
+            || spend
+                .get("pooledUsed")
+                .and_then(number)
+                .is_some_and(|v| v > 0.0);
+        let shared = personal.is_none() && has_pool;
+        let label = if shared { "Team Spend" } else { "Extra Usage" };
+        let limit = personal.or(pool).unwrap_or_default();
+        let (reported, remaining) = if shared {
+            ("pooledUsed", "pooledRemaining")
+        } else {
+            ("individualUsed", "individualRemaining")
+        };
+        let spent = spend
+            .get(reported)
+            .and_then(number)
+            .filter(|v| *v > 0.0)
+            .or_else(|| {
+                spend
+                    .get(remaining)
+                    .and_then(number)
+                    .map(|left| (limit - left).max(0.0))
+            })
+            .or_else(|| {
+                if (has_pool && !shared) || pool.is_some() {
+                    None
+                } else {
+                    spend.get("totalSpend").and_then(number)
+                }
+            })
             .unwrap_or_default();
-        let spent = on_demand_spent(spend, limit, remaining);
         if limit > 0.0 {
             quotas.push(quota(
                 "onDemand",
-                "On-demand",
+                label,
                 spent / 100.0,
                 limit / 100.0,
                 QuotaFormat::Dollars,
-                None,
-                BILLING_PERIOD_SECONDS,
+                resets_at,
+                period_seconds,
             ));
         } else if spent > 0.0 {
-            value_metrics.push(dollar_value("onDemand", "On-demand", spent / 100.0));
+            value_metrics.push(dollar_value("onDemand", label, spent / 100.0));
         }
     }
     if let Some(remaining) = credits_remaining(credit_grants, stripe_balance_cents) {
@@ -307,6 +403,7 @@ pub fn map_summary_usage(
     let team = summary.and_then(|value| value.get("teamUsage"));
     if !append_on_demand_bucket(
         individual.and_then(|value| value.get("onDemand")),
+        "Extra Usage",
         resets_at,
         period_seconds,
         &mut quotas,
@@ -314,6 +411,7 @@ pub fn map_summary_usage(
     ) {
         append_on_demand_bucket(
             team.and_then(|value| value.get("onDemand")),
+            "Team Spend",
             resets_at,
             period_seconds,
             &mut quotas,
@@ -399,6 +497,7 @@ fn append_summary_total(
 
 fn append_on_demand_bucket(
     bucket: Option<&Value>,
+    label: &str,
     resets_at: Option<DateTime<Utc>>,
     period_seconds: u64,
     quotas: &mut Vec<QuotaWindow>,
@@ -414,7 +513,7 @@ fn append_on_demand_bucket(
     if let Some((used, limit)) = bucket.and_then(dollar_meter) {
         quotas.push(quota(
             "onDemand",
-            "On-demand",
+            label,
             used / 100.0,
             limit / 100.0,
             QuotaFormat::Dollars,
@@ -428,7 +527,7 @@ fn append_on_demand_bucket(
         .and_then(number)
         .filter(|value| *value > 0.0)
     {
-        value_metrics.push(dollar_value("onDemand", "On-demand", used / 100.0));
+        value_metrics.push(dollar_value("onDemand", label, used / 100.0));
         return true;
     }
     false
@@ -571,28 +670,13 @@ fn dollar_value(id: &str, label: &str, amount: f64) -> ValueMetric {
         id: id.into(),
         label: label.into(),
         values: vec![MetricValue {
+            currency: None,
             number: amount,
             kind: MetricValueKind::Dollars,
             label: None,
             estimated: false,
         }],
         expiries_at: Vec::new(),
-    }
-}
-
-fn on_demand_spent(spend: &serde_json::Map<String, Value>, limit: f64, remaining: f64) -> f64 {
-    let reported = ["individualUsed", "pooledUsed", "totalSpend"]
-        .iter()
-        .filter_map(|key| spend.get(*key).and_then(number))
-        .collect::<Vec<_>>();
-    if let Some(positive) = reported.iter().copied().find(|value| *value > 0.0) {
-        return positive;
-    }
-    let inferred = (limit - remaining).max(0.0);
-    if inferred > 0.0 {
-        inferred
-    } else {
-        reported.first().copied().unwrap_or_default()
     }
 }
 
@@ -676,7 +760,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_mapper_preserves_positive_spend_and_combines_credits() {
+    fn individual_limit_excludes_pooled_spend_and_combines_credits() {
         let usage = json!({
             "enabled": true,
             "billingCycleStart": 1_700_000_000_000_f64,
@@ -684,7 +768,7 @@ mod tests {
             "planUsage": {"limit": 40000, "remaining": 32000, "totalPercentUsed": 20,
                           "autoPercentUsed": 12, "apiPercentUsed": 4},
             "spendLimitUsage": {"individualLimit": 10000, "individualRemaining": 10000,
-                                "individualUsed": 0, "pooledUsed": 2500}
+                                "individualUsed": 0, "pooledUsed": 2500,"totalSpend":2500}
         });
         let mapped = map_live_usage(
             &usage,
@@ -702,8 +786,49 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["usage", "auto", "api", "onDemand"]
         );
-        assert_eq!(mapped.quotas.last().unwrap().used_value, Some(25.0));
+        assert_eq!(mapped.quotas.last().unwrap().used_value, Some(0.0));
         assert_eq!(mapped.value_metrics[0].values[0].number, 25.0);
+    }
+
+    #[test]
+    fn merged_plans_keep_only_one_weekly_pool_and_a_separate_monthly_budget() {
+        let usage = json!({"planUsage":{"totalPercentUsed":14,"autoPercentUsed":14},"billingCycleStart":"1700000000000","billingCycleEnd":"1700604800000"});
+        let status = json!({"monthlyUsage":{"periodStart":"2026-02-01T00:00:00Z","resetsAt":"2026-03-01T00:00:00Z","usedCents":"540","limitCents":"750"}});
+        let data = map_merged_usage(
+            &usage,
+            None,
+            Some(&json!({"usdRemainingCents":"1800"})),
+            Some(&status),
+        )
+        .unwrap();
+        assert_eq!(data.quotas.len(), 2);
+        assert_eq!(data.quotas[0].period_seconds, 604800);
+        assert_eq!(data.quotas[1].period_seconds, 28 * 86400);
+        assert_eq!(data.quotas[1].used_value, Some(5.4));
+        assert_eq!(data.value_metrics[0].values[0].number, 18.0);
+        let off = map_merged_usage(
+            &usage,
+            None,
+            None,
+            Some(&json!({"monthlyUsage":{"additionalUsageOff":true}})),
+        )
+        .unwrap();
+        assert_eq!(off.quotas.len(), 1);
+        assert!(off.value_metrics.is_empty());
+    }
+
+    #[test]
+    fn team_model_pools_do_not_inherit_the_legacy_dollar_allowance() {
+        let usage = json!({"planUsage":{"limit":2000,"autoPercentUsed":22,"apiPercentUsed":34}});
+        let mapped = map_live_usage(&usage, Some("team"), None, 0.0).unwrap();
+        assert_eq!(
+            mapped
+                .quotas
+                .iter()
+                .map(|q| q.id.as_str())
+                .collect::<Vec<_>>(),
+            ["auto", "api"]
+        );
     }
 
     #[test]
@@ -718,6 +843,7 @@ mod tests {
         assert_eq!(mapped.quotas[0].used_value, Some(125.0));
         assert_eq!(mapped.value_metrics[0].id, "onDemand");
         assert_eq!(mapped.value_metrics[0].values[0].number, 42.0);
+        assert_eq!(mapped.value_metrics[0].label, "Team Spend");
     }
 
     #[test]

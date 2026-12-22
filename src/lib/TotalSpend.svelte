@@ -23,6 +23,16 @@
     projectSpend(providers, settings.totalSpendPeriod, settings.totalSpendMetric),
   );
   const providerNames = $derived(providers.map((provider) => providerDisplayName(provider.id)));
+  const sourceInfo = $derived.by(() => {
+    const shared = providers.filter(({ id }) => id.endsWith('@shared'));
+    const summary = `Only includes ${providerNames.join(' and ')}`;
+    if (!shared.length) return summary;
+    const notes = shared.map(
+      ({ id }) =>
+        `${providerDisplayName(id)} totals use local logs that may cover multiple accounts.`,
+    );
+    return providers.length === 1 ? notes[0] : `${summary}. ${notes.join(' ')}`;
+  });
   const ringSegments = $derived(spendRingArcs(projection.slices));
   const periodIndex = $derived(
     settings.totalSpendPeriod === 'today' ? 0 : settings.totalSpendPeriod === 'yesterday' ? 1 : 2,
@@ -87,8 +97,8 @@
       />
       <span
         class="icon-button icon-button--plain total-card__info"
-        data-tooltip={`Only includes ${providerNames.join(' and ')}.`}
-        aria-label={`Only includes ${providerNames.join(' and ')}`}
+        data-tooltip={sourceInfo}
+        aria-label={sourceInfo}
         role="img"><Icon name="about" size={13} strokeWidth={1.9} /></span
       >
     </div>

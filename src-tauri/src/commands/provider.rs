@@ -9,38 +9,50 @@ use crate::{
     models::{ApiKeyMutationOutcome, ApiKeyStatus, ProviderApiKeyState, ProviderLink},
     notifications::finish_refresh,
     pacing::NotificationEvaluator,
-    providers::{ProviderRegistry, UsageProvider},
+    providers::{api_key, ProviderRegistry, UsageProvider},
     service::ProviderService,
     settings::SettingsService,
     tray_presentation,
 };
 
-fn resolve_provider_link<'a>(
-    registry: &'a ProviderRegistry,
+fn resolve_provider_link(
+    registry: &ProviderRegistry,
     provider_id: &str,
     link_index: usize,
-) -> Result<&'a ProviderLink, String> {
+) -> Result<ProviderLink, String> {
     registry
         .definition(provider_id)
-        .and_then(|provider| provider.links.get(link_index))
+        .and_then(|provider| provider.links.get(link_index).cloned())
         .ok_or_else(|| "That provider link is unavailable.".to_owned())
 }
 
 #[tauri::command]
-pub fn open_provider_link(
+pub async fn open_provider_link(
     app: AppHandle,
     registry: State<'_, Arc<ProviderRegistry>>,
     provider_id: String,
     link_index: usize,
 ) -> Result<(), String> {
+    let runtime = registry.runtime(&provider_id).ok_or("Unknown provider.")?;
     let link = resolve_provider_link(&registry, &provider_id, link_index)?;
+    // Log the public catalog URL only. The resolved path may identify a workspace.
     crate::app_debug!(
         "http",
         "opening {provider_id} provider link {}",
         crate::logging::redact_url(&link.url)
     );
+    let provider = runtime.clone();
+    let url = tauri::async_runtime::spawn_blocking(move || provider.link_url(&link))
+        .await
+        .map_err(|_| "That provider link is unavailable.")??;
+    if !registry
+        .runtime(&provider_id)
+        .is_some_and(|current| Arc::ptr_eq(&runtime, &current))
+    {
+        return Err("Account changed. Open its dashboard again.".into());
+    }
     app.opener()
-        .open_url(&link.url, None::<&str>)
+        .open_url(&url, None::<&str>)
         .map_err(|_| "That provider link could not be opened.".to_owned())
 }
 
@@ -164,6 +176,12 @@ pub async fn save_provider_api_key(
         .runtime(&provider_id)
         .ok_or_else(|| "Unknown provider.".to_owned())?;
     let credential_guard = settings.lock_credential_mutation().await;
+    if registry.snapshot().has_profile(
+        &provider_id,
+        &api_key::fingerprint(&provider_id, api_key.trim()),
+    ) {
+        return Err("This API key is already linked in Accounts.".into());
+    }
     settings.record_provider_credential_mutation();
     let provider_for_save = provider_id.clone();
     let applied = tauri::async_runtime::spawn_blocking(move || {

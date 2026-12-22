@@ -71,15 +71,15 @@ impl TextFileAccess for LocalTextFiles {
 }
 
 trait GhTokenCommand: Send + Sync {
-    fn token(&self) -> Option<CopilotToken>;
+    fn token(&self, login: Option<&str>) -> Option<CopilotToken>;
 }
 
 #[derive(Default)]
 struct LocalGhTokenCommand;
 
 impl GhTokenCommand for LocalGhTokenCommand {
-    fn token(&self) -> Option<CopilotToken> {
-        run_gh_token_command(GH_COMMAND_TIMEOUT)
+    fn token(&self, login: Option<&str>) -> Option<CopilotToken> {
+        run_gh_token_command(GH_COMMAND_TIMEOUT, login)
     }
 }
 
@@ -218,7 +218,7 @@ impl CopilotAuthStore {
             }
         }
 
-        if let Some(result) = visit_candidate(self.gh_command.token(), &mut seen, &mut visit) {
+        if let Some(result) = visit_candidate(self.gh_command.token(None), &mut seen, &mut visit) {
             return Some(result);
         }
 
@@ -242,6 +242,11 @@ impl CopilotAuthStore {
         visit_candidate(service_candidate, &mut seen, &mut visit)
     }
 
+    pub(super) fn for_login(&self, login: &str) -> Option<CopilotToken> {
+        // Never fall back to a different editor or CLI login for a named account.
+        self.gh_command.token(Some(login))
+    }
+
     pub(super) fn load(&self) -> Option<CopilotToken> {
         self.visit_candidates(ControlFlow::Break)
     }
@@ -250,11 +255,32 @@ impl CopilotAuthStore {
         self.load().is_some()
     }
 
+    pub(super) fn saved_logins(&self) -> Vec<String> {
+        self.gh_config_texts()
+            .next()
+            .map(|text| super::accounts::login_choices(&text))
+            .unwrap_or_default()
+    }
+
     fn gh_config_texts(&self) -> impl Iterator<Item = String> + '_ {
         self.paths
             .gh_configs
             .iter()
             .filter_map(|path| self.files.read_text(path))
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test_login(login: &'static str) -> Self {
+        struct NamedLogin(&'static str);
+        impl GhTokenCommand for NamedLogin {
+            fn token(&self, login: Option<&str>) -> Option<CopilotToken> {
+                assert_eq!(login, Some(self.0));
+                CopilotToken::new("simulated-named-login")
+            }
+        }
+        let mut store = Self::for_test_token(Some("unused-editor-session"));
+        store.gh_command = Arc::new(NamedLogin(login));
+        store
     }
 
     #[cfg(test)]
@@ -374,16 +400,31 @@ fn token_from_keyring(raw: &[u8]) -> Option<CopilotToken> {
     }
 }
 
-fn run_gh_token_command(timeout: Duration) -> Option<CopilotToken> {
+fn gh_token_command(login: Option<&str>) -> Option<std::process::Command> {
     let mut child = background_command("gh");
+    child.args(["auth", "token", "--hostname"]);
+    if let Some(login) = login {
+        let (name, host) = super::accounts::split_login(login)?;
+        child
+            .args([host, "--user", name])
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_ENTERPRISE_TOKEN")
+            .env_remove("GITHUB_ENTERPRISE_TOKEN");
+    } else {
+        child.arg(super::client::GITHUB);
+    }
     child
-        .args(["auth", "token", "--hostname", "github.com"])
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = child.spawn().ok()?;
+    Some(child)
+}
+
+fn run_gh_token_command(timeout: Duration, login: Option<&str>) -> Option<CopilotToken> {
+    let mut child = gh_token_command(login)?.spawn().ok()?;
     let stdout = child.stdout.take()?;
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -466,7 +507,7 @@ struct NoGhCommand;
 
 #[cfg(test)]
 impl GhTokenCommand for NoGhCommand {
-    fn token(&self) -> Option<CopilotToken> {
+    fn token(&self, _login: Option<&str>) -> Option<CopilotToken> {
         None
     }
 }
@@ -512,7 +553,7 @@ mod tests {
     }
 
     impl GhTokenCommand for FakeGh {
-        fn token(&self) -> Option<CopilotToken> {
+        fn token(&self, _login: Option<&str>) -> Option<CopilotToken> {
             *self.calls.lock().unwrap() += 1;
             match &self.result {
                 FakeGhResult::Token(token) => CopilotToken::new(token.clone()),
@@ -638,6 +679,37 @@ github.com:
 "#;
         assert_eq!(yaml_value(text, "oauth_token").as_deref(), Some("dotcom"));
         assert_eq!(yaml_value(text, "user").as_deref(), Some("octocat"));
+    }
+
+    #[test]
+    fn named_cli_token_uses_its_host_and_never_inherits_an_environment_token() {
+        let command = super::gh_token_command(Some("work@tenant.ghe.com")).unwrap();
+        let arguments = command
+            .get_args()
+            .map(|a| a.to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            arguments,
+            [
+                "auth",
+                "token",
+                "--hostname",
+                "tenant.ghe.com",
+                "--user",
+                "work"
+            ]
+        );
+        for name in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        ] {
+            assert!(command
+                .get_envs()
+                .any(|(key, value)| key == name && value.is_none()));
+        }
+        assert!(super::gh_token_command(Some("work@own.example")).is_none());
     }
 
     #[test]

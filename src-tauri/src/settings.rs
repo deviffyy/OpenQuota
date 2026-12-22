@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
     },
 };
 
@@ -11,10 +11,10 @@ use serde_json::{Map, Value};
 use crate::{
     hashing::sha256_hex,
     models::{
-        AppSettings, MetricDefinition, MetricLayout, MetricSection, ProviderCatalog,
+        AppSettings, MetricDefinition, MetricLayout, MetricSection, MetricSource, ProviderCatalog,
         ProviderDefinition, ProviderLayout, SettingsViewState,
     },
-    providers::{CredentialProbeResults, CredentialProbeStatus, ProviderRegistry},
+    providers::{provider_family, CredentialProbeResults, CredentialProbeStatus, ProviderRegistry},
     storage::{ProviderAccountUpdate, Storage, StorageError},
 };
 
@@ -23,7 +23,6 @@ pub const MAX_PINS_PER_PROVIDER: usize = 2;
 #[derive(Debug, Clone)]
 pub struct CredentialDetectionPlan {
     provider_ids: Vec<String>,
-    auto_enable_provider_ids: HashSet<String>,
     replace_fallback: bool,
     enablement_revision: u64,
     credential_revision: u64,
@@ -40,12 +39,25 @@ pub struct CredentialDetectionOutcome {
     pub newly_enabled_provider_ids: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ProfileSource<'a> {
+    GitHub(&'a str),
+    GitHubOrganization(&'a str),
+    File(&'a str),
+    Folder(&'a str),
+    Browser(&'a str),
+    CliLogin,
+    SavedKey(Option<&'a str>),
+    ReplaceKey(&'a str),
+}
+
 pub struct SettingsService {
     storage: Arc<Storage>,
     registry: Arc<ProviderRegistry>,
     settings: RwLock<AppSettings>,
     command_mutation: tokio::sync::Mutex<()>,
     credential_mutation: tokio::sync::Mutex<()>,
+    pending_auto_enable: Mutex<HashSet<String>>,
     enablement_revision: AtomicU64,
     credential_revision: AtomicU64,
     settings_revision: AtomicU64,
@@ -72,6 +84,7 @@ impl SettingsService {
             settings: RwLock::new(settings),
             command_mutation: tokio::sync::Mutex::new(()),
             credential_mutation: tokio::sync::Mutex::new(()),
+            pending_auto_enable: Mutex::default(),
             enablement_revision: AtomicU64::new(0),
             credential_revision: AtomicU64::new(0),
             settings_revision: AtomicU64::new(0),
@@ -131,6 +144,7 @@ impl SettingsService {
             settings: RwLock::new(settings),
             command_mutation: tokio::sync::Mutex::new(()),
             credential_mutation: tokio::sync::Mutex::new(()),
+            pending_auto_enable: Mutex::new(auto_enable_provider_ids),
             enablement_revision: AtomicU64::new(0),
             credential_revision: AtomicU64::new(0),
             settings_revision: AtomicU64::new(0),
@@ -140,7 +154,6 @@ impl SettingsService {
         service.activate_launch_accounts()?;
         let plan = CredentialDetectionPlan {
             provider_ids,
-            auto_enable_provider_ids,
             replace_fallback: fresh_install,
             enablement_revision: 0,
             credential_revision: 0,
@@ -183,14 +196,153 @@ impl SettingsService {
     }
 
     fn activate_launch_accounts(&self) -> Result<(), StorageError> {
-        let identity = self
-            .registry
-            .cache_identity("codex")
-            .resolved_value()
-            .map(str::to_owned);
-        if let Some(identity) = identity {
-            self.activate_account("codex", "codex", &identity)?;
+        let catalog = self.registry.snapshot();
+        for provider in &catalog.catalog().providers {
+            let id = &provider.id;
+            let family = crate::providers::provider_family(id);
+            if catalog.catalog().local_profile_ids.contains(id) {
+                if let Some(profile) = catalog.runtime(id) {
+                    if let Some(identity) = profile.account_identity() {
+                        self.activate_account(family, id, identity)?;
+                    }
+                }
+                continue;
+            }
+            if (id != "codex" && !catalog.catalog().profile_provider_ids.contains(id))
+                || catalog.covered_at_launch(id)
+            {
+                continue;
+            }
+            if let Some(identity) = catalog.cache_identity(id).resolved_value() {
+                self.activate_account(family, id, identity)?;
+            }
         }
+        Ok(())
+    }
+
+    pub(crate) fn apply_profile_change(
+        &self,
+        next_registry: ProviderRegistry,
+        id: &str,
+        identity: &str,
+        source: Option<ProfileSource<'_>>,
+    ) -> Result<(), StorageError> {
+        let mut current = self.settings.write().map_err(|_| StorageError::Poisoned)?;
+        let mut active = self
+            .active_account_identities
+            .write()
+            .map_err(|_| StorageError::Poisoned)?;
+        let family = crate::providers::provider_family(id);
+        let records = self.storage.load_provider_account_records(family)?;
+        let previous = match source {
+            Some(ProfileSource::ReplaceKey(previous)) => Some(previous),
+            _ => None,
+        };
+        let (_, mut payload) = account_record(&records, family, previous.unwrap_or(identity));
+        let mut next = current.clone();
+        let mut detected = detected_provider_set(&next);
+        let mut retained = persisted_account_provider_ids(&self.storage)?;
+        if let Some(source) = source {
+            match source {
+                ProfileSource::File(path) => {
+                    payload["profileFile"] = Value::String(path.to_owned())
+                }
+                ProfileSource::GitHubOrganization(login) => {
+                    payload["githubOrganization"] = Value::String(login.to_owned())
+                }
+                ProfileSource::GitHub(login) => {
+                    payload["githubLogin"] = Value::String(login.to_owned());
+                    if next_registry
+                        .runtime(id)
+                        .is_some_and(|p| p.is_browser_profile())
+                    {
+                        payload["cliLogin"] = Value::Bool(true);
+                    }
+                }
+                ProfileSource::SavedKey(_) | ProfileSource::ReplaceKey(_) => {
+                    if let ProfileSource::SavedKey(Some(name)) = source {
+                        if !current.hide_account_names {
+                            set_account_custom_name(&mut payload, Some(name));
+                        }
+                    }
+                    payload["savedKey"] = Value::Bool(true);
+                    if next_registry
+                        .runtime(id)
+                        .is_some_and(|p| p.is_browser_profile())
+                    {
+                        payload["console"] = Value::Bool(true);
+                    }
+                }
+                ProfileSource::CliLogin => {
+                    let key = if family == "antigravity" {
+                        "antigravityLogin"
+                    } else {
+                        "cliLogin"
+                    };
+                    payload[key] = Value::Bool(true);
+                }
+                ProfileSource::Browser(name) => {
+                    payload["codexLogin"] = Value::String(name.to_owned())
+                }
+                ProfileSource::Folder(path) => {
+                    if let Some(data) = payload.as_object_mut() {
+                        data.remove("statusLineHidden");
+                    }
+                    payload["profileHome"] = Value::String(path.to_owned())
+                }
+            }
+            detected.insert(id.to_owned());
+            if let Some(name) = account_custom_name(&payload) {
+                next.provider_names.insert(id.to_owned(), name);
+            }
+        } else {
+            if let Some(data) = payload.as_object_mut() {
+                data.remove("profileHome");
+                data.remove("githubLogin");
+                data.remove("githubOrganization");
+                data.remove("profileFile");
+                data.remove("codexLogin");
+                data.remove("antigravityLogin");
+                data.remove("cliLogin");
+                data.remove("savedKey");
+                data.remove("console");
+                if family == "claude" {
+                    data.insert("statusLineHidden".into(), Value::Bool(true));
+                }
+            }
+            detected.remove(id);
+            retained.insert(id.to_owned());
+        }
+        normalize_with_persisted_accounts(&next_registry, &mut next, &detected, &retained);
+        let update = ProviderAccountUpdate {
+            provider_family: family.to_owned(),
+            identity_key: identity.to_owned(),
+            provider_id: id.to_owned(),
+            payload: serde_json::to_string(&payload)?,
+        };
+        self.storage.save_account_changes(
+            &next,
+            &[update],
+            (source.is_none() || previous.is_some()).then_some(id),
+        )?;
+        if source.is_some() {
+            // The CLI may have switched to a connected profile since its last
+            // successful reading. Only the new card should write this name.
+            if active
+                .get(family)
+                .is_some_and(|previous| previous == identity)
+            {
+                active.remove(family);
+            }
+            active.insert(id.to_owned(), identity.to_owned());
+        } else {
+            active.remove(id);
+        }
+        self.registry.replace(next_registry);
+        *current = next;
+        self.account_revision.fetch_add(1, Ordering::SeqCst);
+        self.settings_revision.fetch_add(1, Ordering::SeqCst);
+        self.record_provider_credential_mutation();
         Ok(())
     }
 
@@ -276,6 +428,10 @@ impl SettingsService {
 
     pub fn account_revision(&self) -> u64 {
         self.account_revision.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn active_account_identity(&self, id: &str) -> Option<String> {
+        self.active_account_identities.read().ok()?.get(id).cloned()
     }
 
     fn active_account_name_updates(
@@ -395,9 +551,14 @@ impl SettingsService {
         self.storage
             .save_settings_with_account_updates(settings, &account_updates)
             .map_err(|_| "OpenQuota settings could not be saved.".to_owned())?;
-        let enablement_changed = enabled_provider_set(settings) != enabled_before;
+        let enabled_after = enabled_provider_set(settings);
         current.clone_from(settings);
-        if enablement_changed {
+        if enabled_after != enabled_before {
+            // An explicit choice wins over a pending probe for this account only.
+            self.pending_auto_enable
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|id| enabled_before.contains(id) == enabled_after.contains(id));
             self.enablement_revision.fetch_add(1, Ordering::SeqCst);
         }
         self.settings_revision.fetch_add(1, Ordering::SeqCst);
@@ -432,7 +593,6 @@ impl SettingsService {
                 .iter()
                 .map(|provider| provider.id.clone())
                 .collect(),
-            auto_enable_provider_ids: HashSet::new(),
             replace_fallback: true,
             enablement_revision: self.enablement_revision.load(Ordering::SeqCst),
             credential_revision: self.credential_revision.load(Ordering::SeqCst),
@@ -497,8 +657,12 @@ impl SettingsService {
                 }
             }
         } else if credential_revision_matches {
+            let pending = self
+                .pending_auto_enable
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             for provider in &mut next.providers {
-                if plan.auto_enable_provider_ids.contains(&provider.id)
+                if pending.contains(&provider.id)
                     && probe_results.get(&provider.id) == Some(&CredentialProbeStatus::Detected)
                 {
                     provider.enabled = true;
@@ -537,6 +701,12 @@ impl SettingsService {
         })
     }
 
+    pub(crate) fn provider_enabled(&self, id: &str) -> bool {
+        self.settings
+            .read()
+            .is_ok_and(|settings| settings.providers.iter().any(|p| p.id == id && p.enabled))
+    }
+
     pub fn enabled_provider_ids(&self) -> Vec<String> {
         self.get()
             .providers
@@ -553,17 +723,44 @@ impl SettingsService {
         expected_account_revision: u64,
     ) -> Result<AppSettings, String> {
         let mut settings = self.get();
-        let definition = self
-            .registry
+        let registry = self.registry.snapshot();
+        let catalog = registry.catalog();
+        let definition = registry
             .definition(provider_id)
             .ok_or_else(|| "Unknown provider.".to_owned())?;
+        let family = provider_family(provider_id);
+        let shared = catalog
+            .profile_provider_ids
+            .iter()
+            .any(|id| provider_family(id) == family);
+        let local = shared
+            && settings.providers.iter().any(|p| {
+                p.enabled
+                    && provider_family(&p.id) == family
+                    && registry.definition(&p.id).is_some()
+                    && !catalog.browser_profile_ids.contains(&p.id)
+                    && !catalog.key_profile_ids.contains(&p.id)
+            });
         let provider = settings
             .providers
             .iter_mut()
             .find(|provider| provider.id == provider_id)
             .ok_or_else(|| "Provider settings are unavailable.".to_owned())?;
         provider.expanded = false;
-        provider.metrics = default_provider(definition, provider.detected).metrics;
+        if !shared || (provider_id == family && local) {
+            provider.metrics = default_provider(definition, provider.detected).metrics;
+        } else {
+            reset_metric_group(provider, definition, false);
+            // A connected profile edits the family's visible history, never its quotas.
+            if local {
+                if let (Some(owner), Some(base)) = (
+                    settings.providers.iter_mut().find(|p| p.id == family),
+                    registry.definition(family),
+                ) {
+                    reset_metric_group(owner, base, true);
+                }
+            }
+        }
         self.update_from_view(
             settings,
             expected_settings_revision,
@@ -615,7 +812,7 @@ impl SettingsService {
         default_settings(&self.registry, detected)
     }
 
-    pub fn catalog(&self) -> &ProviderCatalog {
+    pub fn catalog(&self) -> ProviderCatalog {
         self.registry.catalog()
     }
 
@@ -673,6 +870,7 @@ fn detected_provider_set(settings: &AppSettings) -> HashSet<String> {
 }
 
 pub fn default_settings(registry: &ProviderRegistry, detected: &HashSet<String>) -> AppSettings {
+    let registry = registry.snapshot();
     let catalog = registry.catalog();
     let mut settings = AppSettings {
         known_provider_ids: catalog
@@ -712,9 +910,32 @@ fn normalize_with_persisted_accounts(
     detected: &HashSet<String>,
     persisted_accounts: &HashSet<String>,
 ) {
+    let registry = registry.snapshot();
     let catalog = registry.catalog();
     let migrating_to_multi_provider = settings.schema_version < 3;
     settings.schema_version = 7;
+    settings
+        .combined_accounts
+        .retain(|id| catalog.combinable_families.contains(id));
+    settings.combined_accounts.sort_unstable();
+    settings.combined_accounts.dedup();
+    // Use source IDs, so a saved order outlives a missing reading or a change of login.
+    settings.combined_limit_order.retain(|family, order| {
+        let Some(provider) = registry.definition(family) else {
+            return false;
+        };
+        if !catalog.combinable_families.contains(family) {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        order.retain(|id| {
+            provider.metrics.iter().any(|m| {
+                !matches!(m.source, MetricSource::Status { .. })
+                    && m.source.source_id() == Some(id.as_str())
+            }) && seen.insert(id.clone())
+        });
+        !order.is_empty()
+    });
     settings.dismissed_update_version = settings
         .dismissed_update_version
         .take()
@@ -785,7 +1006,7 @@ fn normalize_with_persisted_accounts(
         let mut provider = default_provider(definition, is_detected);
         provider.enabled = !was_known && is_detected;
         settings.known_provider_ids.push(definition.id.clone());
-        if crate::providers::is_claude_account_provider_id(&provider.id) {
+        if crate::providers::is_account_provider_id(&provider.id) {
             let family = crate::providers::provider_family(&provider.id);
             let index = normalized
                 .iter()
@@ -842,7 +1063,7 @@ fn account_record(
     (provider_id, Value::Object(Map::new()))
 }
 
-fn allocate_account_provider_id(
+pub(crate) fn allocate_account_provider_id(
     records: &[(String, String, String)],
     family: &str,
     identity: &str,
@@ -908,6 +1129,29 @@ fn default_provider(definition: &ProviderDefinition, detected: bool) -> Provider
                 pinned: metric.default_pinned,
             })
             .collect(),
+    }
+}
+
+// Replace only the matching slots so the other group's order, pins and visibility survive.
+fn reset_metric_group(
+    provider: &mut ProviderLayout,
+    definition: &ProviderDefinition,
+    history: bool,
+) {
+    let ids: HashSet<_> = definition
+        .metrics
+        .iter()
+        .filter(|m| matches!(m.source, MetricSource::Usage { .. } | MetricSource::Trend) == history)
+        .map(|m| m.id.as_str())
+        .collect();
+    let defaults = default_provider(definition, provider.detected).metrics;
+    for (slot, default) in provider
+        .metrics
+        .iter_mut()
+        .filter(|m| ids.contains(m.id.as_str()))
+        .zip(defaults.into_iter().filter(|m| ids.contains(m.id.as_str())))
+    {
+        *slot = default;
     }
 }
 
@@ -985,6 +1229,14 @@ mod tests {
     impl UsageProvider for CatalogProvider {
         fn definition(&self) -> ProviderDefinition {
             self.0.clone()
+        }
+
+        fn is_connected_profile(&self) -> bool {
+            self.0.id.starts_with("codex@")
+        }
+
+        fn is_browser_profile(&self) -> bool {
+            self.is_connected_profile()
         }
 
         fn supports_account_names(&self) -> bool {
@@ -1434,6 +1686,46 @@ mod tests {
     }
 
     #[test]
+    fn combined_accounts_round_trip_without_changing_account_layouts() {
+        let directory = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
+        let load =
+            || SettingsService::new_for_test(storage.clone(), catalog(), &HashSet::new()).unwrap();
+        let service = load();
+        let mut settings = service.get();
+        let layouts = settings.providers.clone();
+        assert!(settings.combined_accounts.is_empty());
+        assert!(settings.combined_limit_order.is_empty());
+        settings.combined_limit_order.insert(
+            "codex".into(),
+            ["weekly", "missing", "session", "weekly"]
+                .map(String::from)
+                .to_vec(),
+        );
+        settings
+            .combined_limit_order
+            .insert("cursor".into(), vec!["usage".into()]);
+        settings.combined_accounts = ["codex", "codex@1234abcd", "cursor", "claude", "codex"]
+            .map(String::from)
+            .to_vec();
+        service
+            .update_from_view(
+                settings,
+                service.settings_revision(),
+                service.account_revision(),
+            )
+            .unwrap();
+        let reloaded = load().get();
+        assert_eq!(reloaded.combined_accounts, ["claude", "codex"]);
+        assert_eq!(reloaded.combined_limit_order.len(), 1);
+        assert_eq!(
+            reloaded.combined_limit_order["codex"],
+            ["weekly", "session"]
+        );
+        assert_eq!(reloaded.providers, layouts);
+    }
+
+    #[test]
     fn settings_revision_rejects_a_stale_full_snapshot() {
         let directory = tempdir().unwrap();
         let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
@@ -1615,6 +1907,42 @@ mod tests {
                 .map(String::as_str),
             Some("GPT")
         );
+    }
+
+    #[test]
+    fn a_paused_new_account_stays_paused_when_startup_detection_finishes() {
+        let directory = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
+        let mut saved = default_settings(&catalog(), &HashSet::from(["claude".to_owned()]));
+        saved.known_provider_ids.retain(|id| id != "antigravity");
+        saved.providers.retain(|p| p.id != "antigravity");
+        storage.save_settings(&saved).unwrap();
+        let (service, plan) =
+            SettingsService::new_deferred(storage, catalog_with_claude_account()).unwrap();
+        let id = "claude@1234abcd";
+        for enabled in [true, false] {
+            let mut next = service.get();
+            next.providers
+                .iter_mut()
+                .find(|p| p.id == id)
+                .unwrap()
+                .enabled = enabled;
+            service.update(next).unwrap();
+        }
+        let mut detected = probe_results(&["claude", "antigravity"]);
+        detected.insert(id.into(), CredentialProbeStatus::Detected);
+        let outcome = service
+            .apply_credential_detection(&plan, &detected)
+            .unwrap();
+        let account = outcome
+            .settings
+            .providers
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap();
+        assert!(account.detected);
+        assert!(!account.enabled);
+        assert_eq!(outcome.newly_enabled_provider_ids, ["antigravity"]);
     }
 
     #[test]
@@ -2072,6 +2400,72 @@ mod tests {
             })
             .unwrap();
         assert_eq!(payload, "{not-valid-json");
+    }
+
+    #[test]
+    fn profile_reset_restores_visible_history_without_resetting_the_cli_quotas() {
+        let directory = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
+        let id = "codex@1234abcd";
+        let mut extra = codex::definition();
+        extra.id = id.into();
+        for metric in &mut extra.metrics {
+            metric.id = metric.id.replacen("codex", id, 1);
+        }
+        let runtimes = [codex::definition(), extra]
+            .into_iter()
+            .map(|definition| Arc::new(CatalogProvider(definition)) as Arc<dyn UsageProvider>)
+            .collect();
+        let registry = Arc::new(ProviderRegistry::new(runtimes).unwrap());
+        let detected = HashSet::from(["codex".to_owned(), id.to_owned()]);
+        let service = SettingsService::new_for_test(storage, registry, &detected).unwrap();
+        let defaults = service.get();
+        let mut settings = defaults.clone();
+        let owner = &mut settings.providers[0];
+        owner.expanded = true;
+        let session = owner
+            .metrics
+            .iter_mut()
+            .find(|m| m.id == "codex.session")
+            .unwrap();
+        session.enabled = false;
+        session.pinned = false;
+        let mut expected = owner.clone();
+        let today = owner
+            .metrics
+            .iter_mut()
+            .find(|m| m.id == "codex.today")
+            .unwrap();
+        today.enabled = false;
+        today.section = MetricSection::AlwaysVisible;
+        let trend = owner
+            .metrics
+            .iter()
+            .position(|m| m.id == "codex.trend")
+            .unwrap();
+        let daily = owner
+            .metrics
+            .iter()
+            .position(|m| m.id == "codex.today")
+            .unwrap();
+        owner.metrics.swap(trend, daily);
+        settings.providers[1].expanded = true;
+        service.update(settings).unwrap();
+        let reset = || {
+            service
+                .reset_provider(id, service.settings_revision(), service.account_revision())
+                .unwrap()
+        };
+        let mut next = reset();
+        assert_eq!(next.providers[0], expected);
+        assert_eq!(next.providers[1], defaults.providers[1]);
+
+        // With only a browser connection the saved local layout is not editable.
+        expected.enabled = false;
+        expected.metrics[trend].enabled = false;
+        next.providers[0] = expected.clone();
+        service.update(next).unwrap();
+        assert_eq!(reset().providers[0], expected);
     }
 
     #[test]

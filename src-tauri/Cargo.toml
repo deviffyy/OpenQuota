@@ -18,6 +18,8 @@ chrono = { version = "0.4", features = ["serde"] }
 notify-rust = "4.18.0"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls"] }
 regex = "1"
+rfd = "0.17"
+ring = "0.17"
 roxmltree = "0.21"
 rusqlite = { version = "0.40", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -35,7 +37,8 @@ tauri-plugin-updater = "2.14.1"
 tempfile = "3"
 thiserror = "2"
 tiny-skia = { version = "0.12", default-features = false, features = ["simd", "std"] }
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["sync", "time", "io-util", "process", "macros", "net"] }
+uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
 zeroize = "1.8"
 

@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod bootstrap;
 pub mod provider;
 pub mod settings;

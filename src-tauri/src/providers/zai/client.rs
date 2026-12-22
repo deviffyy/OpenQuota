@@ -4,6 +4,7 @@ use reqwest::{blocking::Client, StatusCode};
 use serde_json::Value;
 
 use super::ZaiError;
+use crate::providers::rate_limit::RateLimits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Region {
@@ -36,6 +37,7 @@ pub struct ZaiResponse {
 
 pub struct ZaiClient {
     client: Client,
+    limits: RateLimits,
     region: Region,
     subscription_url: String,
     quota_url: String,
@@ -67,6 +69,7 @@ impl ZaiClient {
             .map_err(|_| ZaiError::ConnectionFailed)?;
         Ok(Self {
             client,
+            limits: RateLimits::default(),
             region,
             subscription_url: subscription_url.to_owned(),
             quota_url: quota_url.to_owned(),
@@ -88,13 +91,15 @@ impl ZaiClient {
             Region::Global => request.bearer_auth(api_key),
             Region::China => request.header(reqwest::header::AUTHORIZATION, api_key),
         };
-        let response = request
-            .header("Accept", "application/json")
-            .send()
-            .map_err(|_| {
-                crate::app_warn!("http", "zai {endpoint} request failed (transport)");
-                ZaiError::ConnectionFailed
-            })?;
+        let response = self.limits.send_for_key(api_key, endpoint, || {
+            request
+                .header("Accept", "application/json")
+                .send()
+                .map_err(|_| {
+                    crate::app_warn!("http", "zai {endpoint} request failed (transport)");
+                    ZaiError::ConnectionFailed
+                })
+        })?;
         let status = response.status();
         crate::app_debug!(
             "http",

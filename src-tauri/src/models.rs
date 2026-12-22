@@ -64,6 +64,8 @@ pub struct MetricValue {
     pub number: f64,
     pub kind: MetricValueKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default)]
     pub estimated: bool,
@@ -210,6 +212,7 @@ pub struct ProviderSnapshot {
 pub enum SnapshotSource {
     None,
     Cache,
+    Local,
     Live,
 }
 
@@ -230,6 +233,16 @@ pub enum ProviderErrorKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderViewState {
+    // Internal ownership of the current reading, independent of the visible account name.
+    #[serde(skip)]
+    pub(crate) snapshot_identity: Option<String>,
+    // A hidden automatic card may point to a saved account without owning a reading.
+    #[serde(skip)]
+    pub(crate) covered_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    #[serde(default)]
+    pub covered: bool,
     pub snapshot: Option<ProviderSnapshot>,
     pub source: SnapshotSource,
     pub refreshing: bool,
@@ -242,6 +255,10 @@ pub struct ProviderViewState {
 impl Default for ProviderViewState {
     fn default() -> Self {
         Self {
+            snapshot_identity: None,
+            covered_identity: None,
+            account_label: None,
+            covered: false,
             snapshot: None,
             source: SnapshotSource::None,
             refreshing: false,
@@ -254,8 +271,29 @@ impl Default for ProviderViewState {
 }
 
 impl ProviderViewState {
-    pub fn from_cache(snapshot: ProviderSnapshot) -> Self {
+    pub(crate) fn live_reading(
+        &self,
+        provider: &str,
+        identity: &str,
+        as_of: DateTime<Utc>,
+    ) -> Option<&ProviderSnapshot> {
+        if self.source != SnapshotSource::Live
+            || self.covered
+            || self.refreshing
+            || self.stale
+            || self.error.is_some()
+            || self.snapshot_identity.as_deref() != Some(identity)
+        {
+            return None;
+        }
+        self.snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.provider_id == provider && snapshot.refreshed_at == as_of)
+    }
+
+    pub fn from_cache(snapshot: ProviderSnapshot, identity: Option<&str>) -> Self {
         Self {
+            snapshot_identity: identity.map(str::to_owned),
             snapshot: Some(snapshot),
             source: SnapshotSource::Cache,
             ..Self::default()
@@ -338,6 +376,8 @@ pub struct MetricDefinition {
     pub id: String,
     pub label: String,
     pub source: MetricSource,
+    #[serde(default)]
+    pub hide_when_missing: bool,
     pub pinnable: bool,
     pub default_enabled: bool,
     pub default_section: MetricSection,
@@ -346,6 +386,11 @@ pub struct MetricDefinition {
 }
 
 impl MetricDefinition {
+    pub fn hide_when_missing(mut self) -> Self {
+        self.hide_when_missing = true;
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: impl Into<String>,
@@ -362,6 +407,7 @@ impl MetricDefinition {
             id: id.into(),
             label: label.into(),
             source,
+            hide_when_missing: false,
             pinnable,
             default_enabled,
             default_section,
@@ -558,7 +604,32 @@ pub struct ProviderDefinition {
 pub struct ProviderCatalog {
     pub providers: Vec<ProviderDefinition>,
     #[serde(default)]
+    pub combinable_families: Vec<String>,
+    #[serde(default)]
+    pub activity_families: Vec<String>,
+    #[serde(default)]
+    pub github_cli_families: Vec<String>,
+    #[serde(default)]
+    pub credential_file_families: Vec<String>,
+    #[serde(default)]
+    pub profile_folder_families: Vec<String>,
+    #[serde(default)]
+    pub cli_sign_in_families: Vec<String>,
+    #[serde(default)]
+    pub device_code_families: Vec<String>,
+    pub google_sign_in_families: Vec<String>,
+    #[serde(default)]
+    pub account_aliases: BTreeMap<String, String>,
+    #[serde(default)]
     pub api_key_provider_ids: Vec<String>,
+    #[serde(default)]
+    pub profile_provider_ids: Vec<String>,
+    #[serde(default)]
+    pub local_profile_ids: Vec<String>,
+    #[serde(default)]
+    pub browser_profile_ids: Vec<String>,
+    #[serde(default)]
+    pub key_profile_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -697,6 +768,11 @@ pub struct AppSettings {
     pub providers: Vec<ProviderLayout>,
     pub known_provider_ids: Vec<String>,
     pub provider_names: BTreeMap<String, String>,
+    pub hide_account_names: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub combined_accounts: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub combined_limit_order: BTreeMap<String, Vec<String>>,
     pub show_total_spend: bool,
     pub theme: ThemePreference,
     pub density: DensityPreference,
@@ -726,6 +802,9 @@ impl Default for AppSettings {
             providers: Vec::new(),
             known_provider_ids: Vec::new(),
             provider_names: BTreeMap::new(),
+            hide_account_names: false,
+            combined_accounts: Vec::new(),
+            combined_limit_order: BTreeMap::new(),
             show_total_spend: true,
             theme: ThemePreference::System,
             density: DensityPreference::Default,
@@ -751,8 +830,17 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    pub fn provider_display_name<'a>(&'a self, definition: &'a ProviderDefinition) -> &'a str {
-        self.provider_names
+    pub fn provider_display_name<'a>(
+        &'a self,
+        definition: &'a ProviderDefinition,
+        catalog: &'a ProviderCatalog,
+    ) -> &'a str {
+        let names = if self.hide_account_names {
+            &catalog.account_aliases
+        } else {
+            &self.provider_names
+        };
+        names
             .get(&definition.id)
             .map(String::as_str)
             .unwrap_or(&definition.display_name)
@@ -788,12 +876,15 @@ mod tests {
         object.remove("lastUpdateCheckAt");
         object.remove("logLevel");
         object.remove("providerNames");
+        object.remove("hideAccountNames");
         object.remove("windowMode");
         object.remove("reduceAnimations");
 
         let settings: AppSettings = serde_json::from_value(value).unwrap();
         assert_eq!(settings.dismissed_update_version, None);
         assert!(settings.provider_names.is_empty());
+        assert!(!settings.hide_account_names);
+        assert!(settings.combined_accounts.is_empty());
         assert_eq!(settings.last_update_check_at, None);
         assert_eq!(settings.log_level, LogLevel::Info);
         assert_eq!(settings.window_mode, WindowMode::Popup);

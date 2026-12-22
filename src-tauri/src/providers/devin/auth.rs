@@ -13,7 +13,7 @@ pub const DEFAULT_API_SERVER_URL: &str = "https://server.codeium.com";
 const AUTH_STATE_KEY: &str = "windsurfAuthStatus";
 const MAX_CREDENTIAL_FILE_BYTES: u64 = 1024 * 1024;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DevinAuth {
     pub api_key: String,
     pub api_server_url: Option<String>,
@@ -180,7 +180,7 @@ pub(super) fn deduplicate_candidates(
     unique
 }
 
-fn load_credentials_file(path: &Path) -> Option<DevinAuth> {
+pub(super) fn load_credentials_file(path: &Path) -> Option<DevinAuth> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
@@ -213,9 +213,14 @@ fn load_credentials_file(path: &Path) -> Option<DevinAuth> {
         crate::app_warn!("auth:devin", "Devin CLI credential data was malformed");
         return None;
     };
+    // An explicit but unusable server must never redirect a private login to the default host.
+    let api_server_url = match toml_value(&text, "api_server_url") {
+        Some(raw) => Some(clean_api_server_url(parse_toml_string_value(raw))?),
+        None => None,
+    };
     Some(DevinAuth {
         api_key,
-        api_server_url: clean_api_server_url(read_toml_string(&text, "api_server_url")),
+        api_server_url,
     })
 }
 
@@ -298,14 +303,29 @@ fn load_app_auth(path: &Path) -> Option<DevinAuth> {
 
 fn clean_api_server_url(value: Option<String>) -> Option<String> {
     let value = non_empty(value?)?;
-    if !value.starts_with("https://") {
+    let url = reqwest::Url::parse(&value).ok()?;
+    #[cfg(test)]
+    if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") {
+        return Some(value);
+    }
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
         return None;
     }
-    let value = value.trim_end_matches('/');
+    let value = url.as_str().trim_end_matches('/');
     (!value.is_empty()).then(|| value.to_owned())
 }
 
 fn read_toml_string(text: &str, key: &str) -> Option<String> {
+    parse_toml_string_value(toml_value(text, key)?)
+}
+
+fn toml_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     for raw_line in text.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -317,7 +337,7 @@ fn read_toml_string(text: &str, key: &str) -> Option<String> {
         if candidate.trim() != key {
             continue;
         }
-        return parse_toml_string_value(value.trim());
+        return Some(value.trim());
     }
     None
 }

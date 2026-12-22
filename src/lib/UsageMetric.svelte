@@ -2,16 +2,21 @@
   import { onDestroy } from 'svelte';
   import Icon from './Icon.svelte';
   import { formatMetricNumber, formatMetricValue } from './metricFormat';
+  import UsagePopover from './UsagePopover.svelte';
   import ModelUsageDetail from './ModelUsageDetail.svelte';
   import type { UsagePeriod } from './types';
 
   interface Props {
     label: string;
     period: UsagePeriod | null;
+    onReport?: (trigger: HTMLButtonElement) => void;
+    reportOpen?: boolean;
   }
-  let { label, period }: Props = $props();
+  let { label, period, onReport, reportOpen }: Props = $props();
+  let trigger = $state<HTMLButtonElement>();
   let open = $state(false);
-  let detailTop = $state(8);
+  let pinned = $state(false);
+  const hasBreakdown = $derived(!!period?.modelBreakdown?.models.length);
   let showTimer: ReturnType<typeof setTimeout> | undefined;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -43,35 +48,42 @@
     const heading = models.length === 1 ? 'Unknown model found' : 'Unknown models found';
     return [heading, ...models.map((model) => `- ${model}`)].join('\n');
   }
-  function scheduleShow(event: Event) {
-    if (!period?.modelBreakdown?.models.length || open || showTimer) return;
-    if (hideTimer) clearTimeout(hideTimer);
-    const target = event.currentTarget as HTMLElement;
-    const rect = target.getBoundingClientRect();
-    const estimatedHeight = Math.min(86 + period.modelBreakdown.models.length * 52, 360);
-    detailTop = Math.max(8, Math.min(rect.bottom + 7, window.innerHeight - estimatedHeight - 8));
+  function scheduleShow() {
+    if (!hasBreakdown || reportOpen) return;
+    keepOpen();
+    if (open || showTimer) return;
     showTimer = setTimeout(() => {
-      open = true;
       showTimer = undefined;
+      if (!document.querySelector('.model-usage-detail[role="dialog"]')) open = true;
     }, 400);
   }
   function scheduleHide() {
     if (showTimer) clearTimeout(showTimer);
     showTimer = undefined;
-    if (hideTimer) clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => {
-      open = false;
-      hideTimer = undefined;
-    }, 180);
+    if (!pinned && open) {
+      keepOpen();
+      hideTimer = setTimeout(dismiss, 180);
+    }
   }
   function keepOpen() {
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = undefined;
   }
-  onDestroy(() => {
+  function dismiss(restore = false) {
+    if (restore) trigger?.focus({ preventScroll: true });
     if (showTimer) clearTimeout(showTimer);
-    if (hideTimer) clearTimeout(hideTimer);
-  });
+    showTimer = undefined;
+    keepOpen();
+    open = pinned = false;
+  }
+  function showDetails() {
+    if (!trigger) return;
+    if (pinned) return dismiss(true);
+    dismiss();
+    if (onReport) onReport(trigger);
+    else open = pinned = true;
+  }
+  onDestroy(dismiss);
 </script>
 
 <div class="usage-row">
@@ -85,9 +97,13 @@
   >
   <button
     type="button"
-    class:usage-reading-interactive={period?.modelBreakdown?.models.length}
-    data-tooltip={valueTooltip(period)}
-    disabled={!period?.modelBreakdown?.models.length}
+    bind:this={trigger}
+    class:usage-reading-interactive={onReport || hasBreakdown}
+    aria-expanded={reportOpen ?? (hasBreakdown ? pinned : undefined)}
+    aria-label={onReport ? `${label}: ${reading(period)}. View account usage` : undefined}
+    onclick={showDetails}
+    data-tooltip={reportOpen ? undefined : valueTooltip(period)}
+    disabled={!onReport && !hasBreakdown}
     onmouseenter={scheduleShow}
     onmouseleave={scheduleHide}
     onfocus={scheduleShow}
@@ -95,14 +111,17 @@
   >
 </div>
 
-{#if open && period?.modelBreakdown}
-  <ModelUsageDetail
+{#if open && trigger && period?.modelBreakdown}
+  <UsagePopover
     title={label}
-    breakdown={period.modelBreakdown}
-    top={detailTop}
+    {trigger}
+    {pinned}
+    {dismiss}
     onEnter={keepOpen}
     onLeave={scheduleHide}
-  />
+  >
+    <ModelUsageDetail breakdown={period.modelBreakdown} />
+  </UsagePopover>
 {/if}
 
 <style>
@@ -151,9 +170,14 @@
     }
 
     .usage-reading-interactive:hover,
+    .usage-reading-interactive[aria-expanded='true'],
     .usage-reading-interactive:focus-visible {
       background: var(--button-hover);
       box-shadow: 0 0 0 4px var(--button-hover);
+    }
+
+    .usage-reading-interactive[aria-expanded] {
+      cursor: pointer;
     }
 
     .usage-label-warning {

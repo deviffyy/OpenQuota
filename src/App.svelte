@@ -1,10 +1,30 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import AccountLoginPrompt from './lib/AccountLoginPrompt.svelte';
+  import { clearReorderAnnouncement } from './lib/pointerReorder';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import {
     beginPanelResize,
     dismissMainWindow,
     getBootstrapState,
+    addCodexProfile,
+    addCopilotAccount,
+    saveCopilotOrganization,
+    linkDevinProfile,
+    removeLinkedAccount,
+    linkLocalProfile,
+    removeLocalProfile,
+    saveOpenCodeWorkspace,
+    saveKeyProfile,
+    signInOpenCode,
+    signInCli,
+    removeKeyProfile,
+    cancelAccountSignIn,
+    signInCodex,
+    onAccountLoginPrompt,
+    type LoginPrompt,
+    signInCodexWithDevice,
+    removeCodexProfile,
     getLogPath,
     getPanelHeightMode,
     getPanelResizeEdge,
@@ -31,12 +51,13 @@
   } from './lib/backend';
   import CustomizeProviderDetail from './lib/CustomizeProviderDetail.svelte';
   import CustomizeProviderList from './lib/CustomizeProviderList.svelte';
+  import AddAccount, { type AccountMethod } from './lib/AddAccount.svelte';
   import ConfirmationSheet from './lib/ConfirmationSheet.svelte';
   import { restoreCustomization } from './lib/customizationHistory';
   import Dashboard from './lib/Dashboard.svelte';
   import Icon from './lib/Icon.svelte';
   import { createListenerRegistry } from './lib/listenerRegistry';
-  import { emptyProviderCatalog, ProviderCatalogIndex } from './lib/metrics';
+  import { ProviderCatalogIndex } from './lib/metrics';
   import { springMotion } from './lib/motion';
   import OpenQuotaMark from './lib/OpenQuotaMark.svelte';
   import { horizontalPageTransition, shouldSlideBetweenScreens } from './lib/pageTransition';
@@ -51,7 +72,7 @@
   import SettingsScreen from './lib/SettingsScreen.svelte';
   import { SettingsController } from './lib/settingsController.svelte';
   import type { SpendProjection } from './lib/totalSpend';
-  import type { AppSettings, UsageViewState } from './lib/types';
+  import type { AppSettings, ProviderCatalog, UsageViewState } from './lib/types';
   import { nextUpdateLabel, UpdateController } from './lib/updateController.svelte';
   import { automaticUpdateDelay, UPDATE_CHECK_INTERVAL_MS } from './lib/updateSchedule';
   import { createWindowController, type AppScreen } from './lib/windowController';
@@ -61,8 +82,36 @@
   const emptyView: UsageViewState = { providers: {} };
 
   let viewState = $state<UsageViewState>(emptyView);
-  let catalog = $state<ProviderCatalogIndex>(emptyProviderCatalog);
+  let providerCatalog = $state.raw<ProviderCatalog>({ providers: [] });
   let screen = $state<Screen>('dashboard');
+  type AccountAction = AccountMethod | 'remove';
+  let accountPending = $state<AccountAction | null>(null);
+  const promptProviders: Partial<Record<AccountAction, string>> = {
+    console: 'OpenCode',
+    githubDevice: 'GitHub',
+    grokDevice: 'xAI',
+    googleCode: 'Google',
+  };
+  let connectionError = $state<string | null>(null);
+  const signingIn = $derived(
+    accountPending === 'cliLogin' ||
+      accountPending === 'claudeSetup' ||
+      accountPending === 'claudeLogin' ||
+      accountPending === 'githubDevice' ||
+      accountPending === 'grokDevice' ||
+      accountPending === 'googleCode' ||
+      accountPending === 'browser' ||
+      accountPending === 'device' ||
+      accountPending === 'console',
+  );
+  let loginPrompt = $state<LoginPrompt | null>(null);
+  let cancellation: Promise<boolean> | null = null;
+  let finishCancelledWorkspace: (() => void) | null = null;
+  let afterCancel: Screen | undefined;
+  let cancelError = $state<string | null>(null);
+  let removeAccountId = $state<string | null>(null);
+  type DetailOrigin = 'accounts' | 'customize' | 'dashboard';
+  let detailOrigin = $state<DetailOrigin>('customize');
   let now = $state(Date.now());
   let settingsError = $state<string | null>(null);
   let automaticUpdatesReady = $state(false);
@@ -70,6 +119,7 @@
   let slideDirection = $state(1);
   let slidePageTransition = $state(true);
   let customizationHistory = $state<AppSettings[]>([]);
+  let expandedDetails = $state<Record<string, boolean>>({});
   let customizationGestureStart: AppSettings | null = null;
   let reordering = $state(false);
   let confirmationMessage = $state<string | null>(null);
@@ -92,6 +142,17 @@
   const shortcuts = shortcutLabels(platform);
   const settingsController = new SettingsController((message) => (settingsError = message));
   const settingsState = $derived(settingsController.state);
+  const hideNames = $derived(settingsState?.settings.hideAccountNames ?? false);
+  const catalog = $derived(new ProviderCatalogIndex(providerCatalog, hideNames));
+  const shareableProviders = $derived(
+    settingsState?.settings.providers.filter(
+      ({ id, enabled }) =>
+        enabled &&
+        catalog.provider(id) &&
+        !viewState.providers[id]?.covered &&
+        viewState.providers[id]?.snapshot,
+    ) ?? [],
+  );
   const reducedMotion = $derived(
     systemReducedMotion || Boolean(settingsState?.settings.reduceAnimations),
   );
@@ -100,7 +161,7 @@
       (!settingsState.trayAvailable || settingsState.settings.windowMode === 'floating'),
   );
   const providerDisplayName = (id: string) =>
-    catalog.displayName(id, settingsState?.settings.providerNames);
+    catalog.accountTitle(id, viewState, settingsState?.settings.providerNames).name;
   const updates = new UpdateController();
   let resizeEdge = $state<PanelResizeEdge>(platform === 'windows' ? 'top' : 'bottom');
   const renderedResizeEdge = $derived(floatingWindow ? 'bottom' : resizeEdge);
@@ -117,6 +178,10 @@
     automatic: () => panelHeightMode === 'automatic',
     reducedMotion: () => reducedMotion,
     onError: (message) => (settingsError = message),
+  });
+
+  $effect(() => {
+    if (hideNames) clearReorderAnnouncement();
   });
 
   $effect(() => {
@@ -151,8 +216,7 @@
   }
 
   function closeMainWindow() {
-    resetTransientUi();
-    navigate('dashboard');
+    if (signingIn && !settingsState?.trayAvailable) cancelSignIn();
     void dismissMainWindow();
   }
   function resetTransientUi() {
@@ -161,6 +225,7 @@
     resetConfirmationOpen = false;
     settingsResetConfirmationOpen = false;
     renameCard = null;
+    removeAccountId = null;
     resettingCustomization = false;
     resettingAllSettings = false;
     resettingProviderId = null;
@@ -173,25 +238,188 @@
     void quitApplication();
   }
   function screenRank(value: Screen) {
-    if (value.startsWith('provider:')) return 2;
+    if (value.startsWith('add:')) return 3;
+    if (value.startsWith('provider:') || value === 'add-account') return 2;
     return value === 'dashboard' ? 0 : 1;
   }
   function navigate(next: Screen) {
     if (next === screen) return;
+    if (signingIn) {
+      afterCancel = next;
+      cancelSignIn();
+      return;
+    }
+    connectionError = null;
     slidePageTransition = shouldSlideBetweenScreens(screen, next);
     slideDirection = screenRank(next) >= screenRank(screen) ? 1 : -1;
     screen = next;
   }
-  async function openProviderCustomization(providerId: string, focusBack = false) {
+  async function openProviderCustomization(
+    providerId: string,
+    focusBack = false,
+    origin?: DetailOrigin,
+  ) {
+    detailOrigin =
+      origin ?? (screen === 'accounts' || screen.startsWith('add:') ? 'accounts' : 'customize');
     navigate(`provider:${providerId}`);
     if (!focusBack) return;
     await tick();
     document.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Back"]')?.focus();
   }
+  async function focusAccountChoice(from: Screen) {
+    await tick();
+    if (screen !== 'add-account' || accountPending) return;
+    document.querySelector<HTMLButtonElement>(`[data-account-choice="${from.slice(4)}"]`)?.focus();
+  }
   function back() {
-    if (screen.startsWith('provider:')) navigate('customize');
+    if (screen.startsWith('add:')) {
+      const from = screen;
+      navigate('add-account');
+      void focusAccountChoice(from);
+    } else if (screen === 'add-account') navigate('accounts');
+    else if (screen.startsWith('provider:')) navigate(detailOrigin);
     else if (screen !== 'dashboard') navigate('dashboard');
     else closeMainWindow();
+  }
+  function accountRemovalMessage(id: string) {
+    if (catalog.isBrowserProfile(id) && catalog.usesCliSignIn(id))
+      return `OpenQuota will remove this saved ${catalog.displayName(catalog.groupId(id))} session from this device. Your usual CLI login will stay signed in.`;
+    if (catalog.isOrganizationProfile(id))
+      return 'OpenQuota will remove this organization’s saved token from this device. Your personal GitHub login will stay signed in.';
+    if (catalog.usesGitHubCli(id))
+      return 'OpenQuota will stop tracking this account separately. GitHub CLI and your editor will stay signed in.';
+    if (catalog.usesCredentialFile(id))
+      return 'OpenQuota will stop tracking this account. Your credentials file and CLI login will stay in place.';
+    if (catalog.usesProfileFolder(id))
+      return 'OpenQuota will stop tracking this folder. Your login and files will stay in place.';
+    if (catalog.isLocalProfile(id))
+      return 'OpenQuota will stop tracking this profile. Claude Code will stay signed in and your files will stay in place.';
+    if (catalog.isApiKeyProfile(id))
+      return 'OpenQuota will delete this saved API key from this device. Your default key will stay in place.';
+    if (catalog.isKeyProfile(id))
+      return catalog.isBrowserProfile(id)
+        ? 'OpenQuota will remove the saved OpenCode session from this device. Your usual CLI login will stay signed in.'
+        : 'OpenQuota will remove this workspace and delete its saved Go key from this device.';
+    return catalog.isBrowserProfile(id)
+      ? 'OpenQuota will remove this connection. Your usual Codex CLI login will stay signed in.'
+      : 'OpenQuota will stop tracking this profile. Your Codex files and CLI login will stay on this device.';
+  }
+  function cancelSignIn() {
+    if (cancellation) return;
+    const request = cancelAccountSignIn();
+    cancellation = request;
+    cancelError = null;
+    void request.then(
+      (accepted) => {
+        if (accepted && cancellation === request) finishCancelledWorkspace?.();
+      },
+      () => {
+        if (cancellation !== request) return;
+        cancellation = null;
+        afterCancel = undefined;
+        cancelError = 'Could not cancel sign-in.';
+      },
+    );
+  }
+  function codeSignIn(id: string) {
+    if (!catalog.isBrowserProfile(id) || catalog.isKeyProfile(id)) return;
+    if (catalog.usesGoogleSignIn(id)) return () => void changeAccount('googleCode', id);
+    if (!catalog.supportsDeviceCode(id)) return;
+    const method = catalog.usesCliSignIn(id) ? 'grokDevice' : 'device';
+    return () => void changeAccount(method, id);
+  }
+  async function changeAccount(action: AccountAction, id?: string, key = '', name?: string) {
+    if (accountPending) return false;
+    const origin = screen;
+    accountPending = action === 'claudeCreate' ? 'claudeSetup' : action;
+    connectionError = null;
+    settingsError = null;
+    try {
+      let state;
+      if (action === 'remove' && id) {
+        if (catalog.isKeyProfile(id)) state = await removeKeyProfile(id);
+        else if (catalog.isLocalProfile(id) && !catalog.isBrowserProfile(id))
+          state = await removeLocalProfile(id);
+        else if (
+          catalog.usesCliSignIn(id) ||
+          catalog.usesGitHubCli(id) ||
+          catalog.usesCredentialFile(id)
+        )
+          state = await removeLinkedAccount(id);
+        else state = await removeCodexProfile(id);
+      } else if (action === 'organization') {
+        state = await saveCopilotOrganization(key, name, id);
+      } else if (action === 'github') {
+        if (!id) return false;
+        state = await addCopilotAccount(id);
+      } else if (action === 'apiKey') {
+        if (!id) return false;
+        const family = catalog.groupId(id);
+        state = await saveKeyProfile(family, key, family === id ? null : id, name);
+      } else if (action === 'workspace') state = await saveOpenCodeWorkspace(key, id, name);
+      else if (
+        action === 'cliLogin' ||
+        action === 'githubDevice' ||
+        action === 'grokDevice' ||
+        action === 'googleCode'
+      ) {
+        if (!id) return false;
+        const family = catalog.groupId(id);
+        const useCode = action === 'grokDevice' || action === 'googleCode';
+        const options = useCode ? { useCode } : key ? { host: key } : {};
+        state = await signInCli(family, family === id ? undefined : id, options);
+      } else if (action === 'console') {
+        // Stop waiting only if the backend accepted cancellation before saving.
+        const cancelled = new Promise<null>((resolve) => {
+          finishCancelledWorkspace = () => resolve(null);
+        });
+        state = await Promise.race([signInOpenCode(id), cancelled]);
+      } else if (action === 'folder') state = await addCodexProfile();
+      else if (
+        action === 'localProfile' ||
+        action === 'claudeSetup' ||
+        action === 'claudeCreate' ||
+        action === 'claudeLogin'
+      ) {
+        if (!id) return false;
+        const family = catalog.groupId(id);
+        state = await linkLocalProfile(family, family === id ? null : id, action);
+      } else if (action === 'credentialFile') state = await linkDevinProfile(id);
+      else if (action === 'device') state = await signInCodexWithDevice(id);
+      else state = await signInCodex(id);
+      accountPending = null;
+      if (!state) return false;
+      const added = [
+        ...(state.catalog.profileProviderIds ?? []),
+        ...(state.catalog.localProfileIds ?? []),
+      ].find((id) => !catalog.provider(id));
+      providerCatalog = state.catalog;
+      viewState = state.usage;
+      settingsController.acceptExternalState(state.settings);
+      customizationHistory = [];
+      if (action === 'remove' && screen === `provider:${id}`) navigate(detailOrigin);
+      if (added && !afterCancel && screen === origin && screen.startsWith('add:'))
+        void openProviderCustomization(added, true);
+      if (state.accountWarning) settingsError = state.accountWarning;
+      return true;
+    } catch (error) {
+      if (afterCancel) return false;
+      const message = typeof error === 'string' ? error : 'Could not update the account.';
+      if (!origin.startsWith('add:')) settingsError = message;
+      else if (screen === origin) connectionError = message;
+      return false;
+    } finally {
+      const next = afterCancel;
+      finishCancelledWorkspace = null;
+      afterCancel = undefined;
+      cancellation = null;
+      cancelError = null;
+      loginPrompt = null;
+      accountPending = null;
+      if (next) navigate(next);
+      if (origin.startsWith('add:') && screen === 'add-account') void focusAccountChoice(origin);
+      if (action === 'remove') removeAccountId = null;
+    }
   }
   function saveSettings(next: AppSettings) {
     settingsError = null;
@@ -288,26 +516,33 @@
     customizationHistory = customizationHistory.slice(0, -1);
     saveSettings(restoreCustomization(current.settings, previous));
   }
-  async function refresh() {
+  async function refresh(family?: string) {
     if (anyRefreshing) return;
+    const selected = family
+      ? new Set(
+          settingsState?.settings.providers
+            .filter((p) => p.enabled && catalog.groupId(p.id) === family)
+            .map((p) => p.id),
+        )
+      : null;
     viewState = {
       ...viewState,
       providers: Object.fromEntries(
         Object.entries(viewState.providers).map(([id, state]) => [
           id,
-          { ...state, refreshing: true },
+          !selected || selected.has(id) ? { ...state, refreshing: true } : state,
         ]),
       ),
     };
     try {
-      viewState = await refreshUsage();
+      viewState = await refreshUsage(family);
     } catch {
       viewState = {
         ...viewState,
         providers: Object.fromEntries(
           Object.entries(viewState.providers).map(([id, state]) => [
             id,
-            { ...state, refreshing: false },
+            !selected || selected.has(id) ? { ...state, refreshing: false } : state,
           ]),
         ),
       };
@@ -341,7 +576,9 @@
     }
   }
   function openProviderLink(providerId: string, linkIndex: number) {
-    void openProviderLinkCommand(providerId, linkIndex).catch(() => {});
+    void openProviderLinkCommand(providerId, linkIndex).catch((error: unknown) => {
+      settingsError = typeof error === 'string' ? error : 'Could not open the provider link.';
+    });
   }
   function requestCustomizationReset() {
     resetConfirmationOpen = true;
@@ -425,14 +662,44 @@
   async function shareProvider(providerId: string) {
     const current = settingsState;
     if (!current) return;
-    const card = document.querySelector<HTMLElement>(`[data-provider-id="${providerId}"]`);
-    if (!card) return;
     const provider = viewState.providers[providerId]?.snapshot;
-    const layout = current.settings.providers.find((item) => item.id === providerId);
+    const layout = shareableProviders.find((item) => item.id === providerId);
     if (!provider || !layout) return;
-    const snapshot = [providerDisplayName(providerId), card.innerText.trim()].join('\n');
+    const card = document.querySelector<HTMLElement>(
+      `[data-provider-id="${providerId}"] .provider-card`,
+    );
     try {
-      const rows = buildProviderShareRows(catalog, provider, layout, current.settings, now);
+      const grouped = current.settings.providers.some(
+        (other) =>
+          other.id !== providerId &&
+          other.enabled &&
+          !viewState.providers[other.id]?.covered &&
+          catalog.provider(other.id) &&
+          catalog.groupId(other.id) === catalog.groupId(providerId),
+      );
+      const rows = buildProviderShareRows(
+        catalog,
+        provider,
+        layout,
+        current.settings,
+        now,
+        grouped,
+      );
+      // Collapsed groups have no individual card in the DOM. Never export the group total.
+      const text =
+        card?.innerText?.trim() ??
+        rows
+          .map((row) => {
+            if (row.kind === 'text') return `${row.label} ${row.value}`;
+            if (row.kind === 'quota')
+              return [row.label, row.reading, row.trailing, row.paceLabel]
+                .filter(Boolean)
+                .join(' ');
+            return row.label;
+          })
+          .join('\n');
+      const shareName = catalog.displayName(providerId, current.settings.providerNames);
+      const snapshot = [shareName, provider.plan, text].filter(Boolean).join('\n');
       const canvas = renderProviderShareCard(catalog, {
         providerId,
         providerNames: current.settings.providerNames,
@@ -473,6 +740,8 @@
   }
   function topBarTitle() {
     if (screen.startsWith('provider:')) return providerDisplayName(screen.slice(9));
+    if (screen === 'add-account' || screen.startsWith('add:')) return 'Add account';
+    if (screen === 'accounts') return 'Accounts';
     return screen === 'settings' ? 'Settings' : 'Customize';
   }
   async function openAbout() {
@@ -729,6 +998,11 @@
     });
     listeners.add(onUsageState((state) => (viewState = state)));
     listeners.add(
+      onAccountLoginPrompt((prompt) => {
+        if (signingIn) loginPrompt = prompt;
+      }),
+    );
+    listeners.add(
       onSettingsState((state) => {
         settingsController.acceptExternalState(state);
       }),
@@ -739,7 +1013,8 @@
     listeners.add(
       onMainWindowHidden(() => {
         resetTransientUi();
-        navigate('dashboard');
+        // Leaving the account screen cancels login. Hiding the panel should keep it pending.
+        if (!signingIn) navigate('dashboard');
       }),
     );
     listeners.add(
@@ -749,13 +1024,15 @@
     );
     void getBootstrapState()
       .then((state) => {
-        catalog = new ProviderCatalogIndex(state.catalog);
+        providerCatalog = state.catalog;
         viewState = state.usage;
         settingsController.setState(state.settings);
         automaticUpdatesReady = true;
       })
       .catch(() => (settingsError = 'OpenQuota backend is unavailable.'));
     return () => {
+      if (signingIn) cancelSignIn();
+      clearReorderAnnouncement();
       document.removeEventListener('keydown', handleKeydown);
       window.clearInterval(clock);
       windowController.dispose();
@@ -813,8 +1090,17 @@
         <button type="button" onclick={back} aria-label="Back" data-tooltip="Back">
           <Icon name="back" size={16} strokeWidth={2.2} />
         </button>
-        <h1>{topBarTitle()}</h1>
-        {#if screen === 'customize'}
+        <h1 title={topBarTitle()}>{topBarTitle()}</h1>
+        {#if screen === 'accounts'}
+          <button
+            class="text-button"
+            type="button"
+            aria-label="Add account"
+            data-tooltip="Add account"
+            onclick={() => navigate('add-account')}
+            ><Icon name="add" size={17} strokeWidth={2.2} /></button
+          >
+        {:else if screen === 'customize'}
           <button
             class="text-button"
             type="button"
@@ -839,8 +1125,21 @@
       </header>
     {/if}
     <div class="content" class:content--chrome={screen !== 'dashboard'}>
-      {#if settingsError}<div class="notice notice--blocking" role="alert">
-          {settingsError}
+      {#snippet loginInstructions()}
+        {#if loginPrompt && signingIn && accountPending !== 'claudeSetup'}
+          {#key loginPrompt.id}
+            <AccountLoginPrompt
+              prompt={loginPrompt}
+              provider={promptProviders[accountPending ?? 'browser'] ?? 'OpenAI'}
+            />
+          {/key}
+        {/if}
+      {/snippet}
+      {#if cancelError || settingsError || connectionError}<div
+          class="notice notice--blocking"
+          role="alert"
+        >
+          {cancelError ?? settingsError ?? connectionError}
         </div>{/if}
       <div class="screen-stage">
         {#key screen}
@@ -860,7 +1159,8 @@
               <Dashboard
                 {viewState}
                 {catalog}
-                renamableProviderIds={settingsState.renamableProviderIds}
+                bind:expandedDetails
+                renamableProviderIds={hideNames ? [] : settingsState.renamableProviderIds}
                 settings={settingsState.settings}
                 {now}
                 onSettingsChange={saveSettings}
@@ -868,6 +1168,10 @@
                 onReorderStart={beginCustomizationGesture}
                 onReorderEnd={endCustomizationGesture}
                 onCustomize={() => navigate('customize')}
+                onAccounts={(id) =>
+                  id ? void openProviderCustomization(id, true, 'dashboard') : navigate('accounts')}
+                onRefreshGroup={refresh}
+                {anyRefreshing}
                 onOpenProviderCustomize={(id) => void openProviderCustomization(id, true)}
                 onRenameProvider={openRenameProvider}
                 onShare={shareProvider}
@@ -900,8 +1204,23 @@
                 onOpenLogFolder={openLogFolder}
                 onResetAllSettings={() => (settingsResetConfirmationOpen = true)}
               />
-            {:else if screen === 'customize'}
+            {:else if screen === 'add-account' || screen.startsWith('add:')}
+              <AddAccount
+                {catalog}
+                {loginInstructions}
+                providerId={screen === 'add-account' ? null : screen.slice(4)}
+                onSelect={(id) => navigate(`add:${id}`)}
+                onConnect={changeAccount}
+                onEdit={() => (connectionError = null)}
+                pending={accountPending !== null}
+                {signingIn}
+                claudeSetup={accountPending === 'claudeSetup' ? { prompt: loginPrompt } : null}
+                onCancel={cancelSignIn}
+              />
+            {:else if screen === 'customize' || screen === 'accounts'}
               <CustomizeProviderList
+                {viewState}
+                accounts={screen === 'accounts' ? settingsState.renamableProviderIds : undefined}
                 settings={settingsState.settings}
                 {catalog}
                 onOpen={(id) => void openProviderCustomization(id)}
@@ -912,11 +1231,55 @@
                 {reducedMotion}
               />
             {:else if screen.startsWith('provider:')}
+              {@const apiKey = catalog.isApiKeyProfile(screen.slice(9))}
+              {@const organization = catalog.isOrganizationProfile(screen.slice(9))}
               <CustomizeProviderDetail
+                {loginInstructions}
+                accountView={detailOrigin !== 'customize'}
+                accountState={viewState.providers[screen.slice(9)]}
+                suggestedName={catalog.accountTitle(screen.slice(9), viewState).name}
+                onReplaceKey={catalog.isKeyProfile(screen.slice(9)) &&
+                !catalog.isBrowserProfile(screen.slice(9))
+                  ? (key) =>
+                      changeAccount(
+                        organization ? 'organization' : apiKey ? 'apiKey' : 'workspace',
+                        screen.slice(9),
+                        key,
+                      )
+                  : undefined}
+                onConsole={!organization && !apiKey && catalog.isKeyProfile(screen.slice(9))
+                  ? () => void changeAccount('console', screen.slice(9))
+                  : undefined}
+                pending={accountPending !== null}
+                onRelink={catalog.isLocalProfile(screen.slice(9)) &&
+                !catalog.isBrowserProfile(screen.slice(9))
+                  ? () => void changeAccount('localProfile', screen.slice(9))
+                  : catalog.usesCredentialFile(screen.slice(9)) &&
+                      !catalog.isBrowserProfile(screen.slice(9)) &&
+                      catalog.isConnectedProfile(screen.slice(9))
+                    ? () => void changeAccount('credentialFile', screen.slice(9))
+                    : undefined}
+                onReconnect={catalog.isBrowserProfile(screen.slice(9)) &&
+                !catalog.isKeyProfile(screen.slice(9))
+                  ? () =>
+                      void changeAccount(
+                        catalog.usesGitHubCli(screen.slice(9))
+                          ? 'githubDevice'
+                          : catalog.usesCliSignIn(screen.slice(9))
+                            ? 'cliLogin'
+                            : 'browser',
+                        screen.slice(9),
+                      )
+                  : undefined}
+                onCode={codeSignIn(screen.slice(9))}
+                cancelSignIn={signingIn ? cancelSignIn : undefined}
+                onRemove={catalog.isConnectedProfile(screen.slice(9))
+                  ? () => (removeAccountId = screen.slice(9))
+                  : undefined}
                 settings={settingsState.settings}
                 providerId={screen.slice(9)}
                 {catalog}
-                renamableProviderIds={settingsState.renamableProviderIds}
+                renamableProviderIds={hideNames ? [] : settingsState.renamableProviderIds}
                 onChange={saveCustomization}
                 onNameChange={saveSettings}
                 onReorderStart={beginCustomizationGesture}
@@ -934,7 +1297,7 @@
         <button
           class="identity"
           type="button"
-          onclick={refresh}
+          onclick={() => void refresh()}
           disabled={anyRefreshing}
           aria-label="Refresh all provider usage"
         >
@@ -987,31 +1350,43 @@
                 <button
                   class="menu-item"
                   type="button"
+                  aria-label="Accounts"
+                  onclick={() => navigate('accounts')}
+                  ><Icon name="accounts" /><span>Accounts</span></button
+                >
+                <button
+                  class="menu-item"
+                  type="button"
                   aria-label="Settings"
                   onclick={() => navigate('settings')}
                   ><Icon name="gear" /><span>Settings</span><kbd>{shortcuts.settings}</kbd></button
                 >
                 <hr />
-                <details
-                  bind:this={shareMenuElement}
-                  class="share-menu"
-                  ontoggle={(event) => (shareMenuOpen = event.currentTarget.open)}
-                >
-                  <summary
-                    ><span class="share-menu__direction"
-                      ><Icon name="chevron-left" size={12} /></span
-                    ><span>Share Screenshot</span></summary
+                {#if shareableProviders.length}
+                  <details
+                    bind:this={shareMenuElement}
+                    class="share-menu"
+                    ontoggle={(event) => (shareMenuOpen = event.currentTarget.open)}
                   >
-                  <div>
-                    {#if shareMenuOpen}
-                      {#each settingsState.settings.providers.filter((provider) => provider.enabled && catalog.provider(provider.id)) as provider (provider.id)}
-                        <button type="button" onclick={() => shareProvider(provider.id)}
-                          >{providerDisplayName(provider.id)}</button
-                        >
-                      {/each}
-                    {/if}
-                  </div>
-                </details>
+                    <summary
+                      ><span class="share-menu__direction"
+                        ><Icon name="chevron-left" size={12} /></span
+                      ><span>Share Screenshot</span></summary
+                    >
+                    <div>
+                      {#if shareMenuOpen}
+                        {#each shareableProviders as provider (provider.id)}
+                          <button
+                            type="button"
+                            title={providerDisplayName(provider.id)}
+                            onclick={() => shareProvider(provider.id)}
+                            >{providerDisplayName(provider.id)}</button
+                          >
+                        {/each}
+                      {/if}
+                    </div>
+                  </details>
+                {/if}
                 <button class="menu-item" type="button" onclick={() => void checkForUpdates(true)}
                   ><Icon name="refresh" /><span>Check for Updates…</span></button
                 >
@@ -1040,6 +1415,16 @@
       </div>
     {/if}
 
+    {#if removeAccountId}
+      <ConfirmationSheet
+        title={`Remove ${providerDisplayName(removeAccountId)}?`}
+        message={accountRemovalMessage(removeAccountId)}
+        confirmLabel="Remove"
+        pending={accountPending !== null}
+        onConfirm={() => removeAccountId && void changeAccount('remove', removeAccountId)}
+        onCancel={() => (removeAccountId = null)}
+      />
+    {/if}
     {#if resetConfirmationOpen}
       <ConfirmationSheet
         title="Reset All Customization?"
@@ -1349,6 +1734,10 @@
 
     .screen-header h1 {
       margin: 0;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       font-size: 14px;
       text-align: center;
     }
@@ -1671,6 +2060,9 @@
 
     .share-menu button {
       width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       min-height: 30px;
       padding: 7px 9px;
       border: 0;

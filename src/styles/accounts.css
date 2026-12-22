@@ -1,0 +1,110 @@
+@layer shared {
+  .account-group-title {
+    margin: 0 8px 4px;
+    color: var(--secondary);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 15px;
+  }
+
+  .account-note {
+    margin: 6px 8px 0;
+    color: var(--secondary);
+    font-size: 11px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .account-note code {
+    color: var(--text);
+    user-select: text;
+  }
+
+  .account-note[role='alert'] {
+    color: var(--error);
+  }
+
+  .account-actions {
+    overflow: hidden;
+    border-radius: 12px;
+    background: var(--card);
+  }
+
+  .account-action,
+  .account-actions input {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    min-height: 40px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    line-height: 18px;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .account-actions input::placeholder {
+    color: var(--secondary);
+  }
+
+  .account-action {
+    cursor: pointer;
+    transition: background-color var(--motion-switch);
+  }
+
+  .account-actions > * + *,
+  .account-actions details[open] > form {
+    border-top: 1px solid var(--separator);
+  }
+
+  .account-action[type='submit']:not(:has(svg)) {
+    justify-content: center;
+  }
+
+  .account-action > .symbol-icon {
+    color: var(--tertiary);
+  }
+
+  .account-action.primary {
+    color: color-mix(in srgb, var(--meter-fill) 70%, var(--text));
+    font-weight: 600;
+  }
+
+  .account-action.primary > .symbol-icon {
+    color: inherit;
+  }
+
+  .account-action.destructive {
+    color: var(--error);
+  }
+
+  .account-action:not(:disabled):hover {
+    background: var(--button-hover);
+  }
+
+  .account-action:focus-visible,
+  .account-actions input:focus {
+    outline: 2px solid var(--meter-fill);
+    outline-offset: -2px;
+    border-radius: 8px;
+  }
+
+  .account-action:disabled,
+  .account-actions input:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  :root[data-density='compact'] .account-action,
+  :root[data-density='compact'] .account-actions input {
+    min-height: 32px;
+    padding-block: 6px;
+    font-size: 12px;
+  }
+}

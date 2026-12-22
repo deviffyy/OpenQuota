@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 use crate::models::{MetricSection, MetricSource, ProviderCatalog, ProviderDefinition};
@@ -17,7 +17,9 @@ pub enum ProviderRegistryError {
     Invalid(String),
 }
 
-pub struct ProviderRegistry {
+pub struct ProviderRegistry(RwLock<Arc<RegistrySnapshot>>);
+
+pub struct RegistrySnapshot {
     runtimes: HashMap<String, Arc<dyn UsageProvider>>,
     catalog: ProviderCatalog,
     definition_indices: HashMap<String, usize>,
@@ -36,6 +38,10 @@ impl ProviderRegistry {
         let mut metric_indices = HashMap::new();
         let mut metric_owners = BTreeMap::<String, String>::new();
         let mut api_key_provider_ids = Vec::new();
+        let mut profile_provider_ids = Vec::new();
+        let mut local_profile_ids = Vec::new();
+        let mut browser_profile_ids = Vec::new();
+        let mut key_profile_ids = Vec::new();
 
         for provider in providers {
             let mut definition = provider.definition();
@@ -60,8 +66,59 @@ impl ProviderRegistry {
             if provider.supports_api_key_configuration() {
                 api_key_provider_ids.push(definition.id.clone());
             }
+            if provider.is_connected_profile() {
+                profile_provider_ids.push(definition.id.clone());
+            }
+            if provider.is_local_profile() {
+                local_profile_ids.push(definition.id.clone());
+            }
+            if provider.is_browser_profile() {
+                browser_profile_ids.push(definition.id.clone());
+            }
+            if provider.is_key_profile() {
+                key_profile_ids.push(definition.id.clone());
+            }
             runtimes.insert(definition.id.clone(), provider);
             definitions.push(definition);
+        }
+        // Keep the tray, notifications and exports distinct without using login emails.
+        let mut families = BTreeMap::<_, Vec<_>>::new();
+        for id in definitions
+            .iter()
+            .map(|d| &d.id)
+            .filter(|id| super::is_account_provider_id(id))
+        {
+            families
+                .entry(super::provider_family(id).to_owned())
+                .or_default()
+                .push(definition_indices[id]);
+        }
+        let mut account_aliases = BTreeMap::new();
+        for (family, mut indices) in families {
+            // A newly linked account is inserted next to the default, but
+            // persistent records load by ID. Number the same set consistently
+            // without changing the dashboard or registry order.
+            indices.sort_unstable_by_key(|&index| definitions[index].id.as_str());
+            let kind = if api_key_provider_ids.contains(&family) {
+                "Key"
+            } else {
+                "Account"
+            };
+            let prefix = definition_indices
+                .get(&family)
+                .map(|&slot| format!("{} ", definitions[slot].display_name))
+                .unwrap_or_default();
+            for (index, &slot) in indices.iter().enumerate() {
+                let definition = &mut definitions[slot];
+                let alias = format!("{prefix}{kind} {}", index + 1);
+                if indices.len() > 1
+                    && (profile_provider_ids.contains(&definition.id)
+                        || matches!(family.as_str(), "cursor" | "grok"))
+                {
+                    definition.display_name.clone_from(&alias);
+                }
+                account_aliases.insert(definition.id.clone(), alias);
+            }
         }
         if !definitions
             .iter()
@@ -70,15 +127,120 @@ impl ProviderRegistry {
             return Err(invalid("registry has no fallback-enabled provider"));
         }
 
-        Ok(Self {
+        Ok(Self(RwLock::new(Arc::new(RegistrySnapshot {
             runtimes,
             catalog: ProviderCatalog {
+                cli_sign_in_families: definitions
+                    .iter()
+                    .filter(|d| {
+                        matches!(d.id.as_str(), "antigravity" | "devin" | "grok" | "cursor")
+                            || (d.id == "copilot" && super::copilot::login::client_id().is_some())
+                    })
+                    .map(|d| d.id.clone())
+                    .collect(),
+                device_code_families: definitions
+                    .iter()
+                    .filter(|d| matches!(d.id.as_str(), "codex" | "grok"))
+                    .map(|d| d.id.clone())
+                    .collect(),
+                google_sign_in_families: definitions
+                    .iter()
+                    .filter(|d| d.id == "antigravity")
+                    .map(|d| d.id.clone())
+                    .collect(),
+                profile_folder_families: definitions
+                    .iter()
+                    .filter(|d| matches!(d.id.as_str(), "cursor" | "grok"))
+                    .map(|d| d.id.clone())
+                    .collect(),
+                credential_file_families: definitions
+                    .iter()
+                    .filter(|d| d.id == "devin")
+                    .map(|d| d.id.clone())
+                    .collect(),
+                github_cli_families: definitions
+                    .iter()
+                    .filter(|d| d.id == "copilot")
+                    .map(|d| d.id.clone())
+                    .collect(),
+                activity_families: definitions
+                    .iter()
+                    .filter(|d| d.id == "codex")
+                    .map(|d| d.id.clone())
+                    .collect(),
+                combinable_families: definitions
+                    .iter()
+                    .filter(|d| matches!(d.id.as_str(), "claude" | "codex"))
+                    .map(|d| d.id.clone())
+                    .collect(),
                 providers: definitions,
+                account_aliases,
                 api_key_provider_ids,
+                profile_provider_ids,
+                local_profile_ids,
+                browser_profile_ids,
+                key_profile_ids,
             },
             definition_indices,
             metric_indices,
-        })
+        }))))
+    }
+
+    pub fn snapshot(&self) -> Arc<RegistrySnapshot> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn replace(&self, next: Self) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = next.snapshot();
+    }
+
+    pub fn runtime(&self, id: &str) -> Option<Arc<dyn UsageProvider>> {
+        self.snapshot().runtime(id)
+    }
+
+    pub fn catalog(&self) -> ProviderCatalog {
+        self.snapshot().catalog.clone()
+    }
+
+    pub fn definition(&self, id: &str) -> Option<ProviderDefinition> {
+        self.snapshot().definition(id).cloned()
+    }
+
+    pub fn supports_account_names(&self, id: &str) -> bool {
+        self.snapshot().supports_account_names(id)
+    }
+
+    pub fn observed_account_provider_ids(&self) -> Vec<String> {
+        self.snapshot().observed_account_provider_ids()
+    }
+}
+
+impl RegistrySnapshot {
+    pub(crate) fn covered_at_launch(&self, id: &str) -> bool {
+        self.cache_identity(id)
+            .resolved_value()
+            .is_some_and(|identity| self.has_profile(id, identity))
+    }
+
+    pub(crate) fn has_profile(&self, id: &str, identity: &str) -> bool {
+        self.catalog
+            .profile_provider_ids
+            .iter()
+            .chain(&self.catalog.local_profile_ids)
+            .any(|profile| {
+                super::provider_family(profile) == id
+                    && self
+                        .runtime(profile)
+                        .is_some_and(|runtime| runtime.account_identity() == Some(identity))
+            })
+    }
+
+    pub fn runtimes(&self) -> Vec<Arc<dyn UsageProvider>> {
+        self.catalog
+            .providers
+            .iter()
+            .filter_map(|def| self.runtime(&def.id))
+            .collect()
     }
 
     pub fn catalog(&self) -> &ProviderCatalog {
@@ -95,7 +257,39 @@ impl ProviderRegistry {
             .and_then(|index| self.catalog.providers.get(*index))
     }
 
+    pub(crate) fn identifies_login_remotely(&self, family: &str) -> bool {
+        self.catalog
+            .github_cli_families
+            .iter()
+            .chain(&self.catalog.credential_file_families)
+            .chain(&self.catalog.profile_folder_families)
+            .chain(&self.catalog.google_sign_in_families)
+            .any(|id| id == family)
+    }
+
+    pub(crate) fn has_login_profiles(&self, family: &str) -> bool {
+        self.catalog
+            .profile_provider_ids
+            .iter()
+            .chain(&self.catalog.local_profile_ids)
+            .any(|id| {
+                super::provider_family(id) == family && !self.catalog.key_profile_ids.contains(id)
+            })
+    }
+
+    pub(crate) fn has_profiles(&self, family: &str) -> bool {
+        self.catalog
+            .profile_provider_ids
+            .iter()
+            .chain(&self.catalog.local_profile_ids)
+            .any(|id| super::provider_family(id) == family)
+    }
+
     pub fn cache_identity(&self, id: &str) -> CacheIdentity<'_> {
+        if self.identifies_login_remotely(id) && self.has_login_profiles(id) {
+            // The current automatic login cannot be confirmed before the first response.
+            return CacheIdentity::Unavailable;
+        }
         self.runtimes
             .get(id)
             .map(|runtime| runtime.cache_identity())
@@ -121,6 +315,37 @@ impl ProviderRegistry {
             .collect()
     }
 
+    // A merged Cursor pool replaces the two default meters. Resolve it by
+    // source so saved accounts use their own metric ids.
+    pub fn single_pool_pin(
+        &self,
+        layout: &crate::models::ProviderLayout,
+        snapshot: &crate::models::ProviderSnapshot,
+    ) -> Option<&str> {
+        if super::provider_family(&layout.id) != "cursor" || snapshot.provider_id != layout.id {
+            return None;
+        }
+        let reports = |id: &str| snapshot.quotas.iter().any(|q| q.id == id);
+        if !reports("usage") || reports("auto") || reports("api") {
+            return None;
+        }
+        let metrics = &self.definition(&layout.id)?.metrics;
+        let quota = |id: &str| {
+            metrics.iter().find(
+                |m| matches!(&m.source, MetricSource::Quota { source_id, .. } if source_id == id),
+            )
+        };
+        let auto = quota("auto")?;
+        let api = quota("api")?;
+        let pool = quota("usage")?;
+        let pinned = |id: &str| layout.metrics.iter().any(|m| m.id == id && m.pinned);
+        (layout.metrics.iter().filter(|m| m.pinned).count() == 2
+            && pinned(&auto.id)
+            && pinned(&api.id)
+            && layout.metrics.iter().any(|m| m.id == pool.id))
+        .then_some(&pool.id)
+    }
+
     pub fn metric(&self, id: &str) -> Option<&crate::models::MetricDefinition> {
         let (provider_index, metric_index) = *self.metric_indices.get(id)?;
         self.catalog
@@ -129,7 +354,9 @@ impl ProviderRegistry {
             .metrics
             .get(metric_index)
     }
+}
 
+impl ProviderRegistry {
     #[cfg(test)]
     pub fn from_definitions(
         definitions: Vec<ProviderDefinition>,
@@ -354,6 +581,58 @@ mod tests {
     }
 
     #[test]
+    fn account_numbers_survive_a_restart_without_reordering_cards() {
+        use crate::menu_bar::{label_accounts, TextGroup};
+        let (first, second) = ("codex@10000000", "codex@20000000");
+        for order in [[second, first], [first, second]] {
+            let registry = ProviderRegistry::new(
+                ["codex", order[0], order[1]]
+                    .into_iter()
+                    .map(|id| runtime(definition(id)))
+                    .collect(),
+            )
+            .unwrap();
+            let catalog = registry.catalog();
+            assert_eq!(catalog.providers[1].id, order[0]);
+            assert_eq!(catalog.providers[2].id, order[1]);
+            assert_eq!(catalog.account_aliases[first], "Provider Account 1");
+            assert_eq!(catalog.account_aliases[second], "Provider Account 2");
+            let mut groups = [second, "codex", first].map(|id| TextGroup {
+                provider_id: id.into(),
+                account_badge: None,
+                values: vec![],
+            });
+            label_accounts(
+                &mut groups,
+                &crate::models::AppSettings::default(),
+                &catalog,
+            );
+            assert_eq!(groups.map(|g| g.account_badge.unwrap()), ["2", "D", "1"]);
+        }
+    }
+
+    #[test]
+    fn private_labels_ignore_custom_names_and_discovered_account_names() {
+        let mut extra = definition("claude@12345678");
+        extra.display_name = "Private organization".into();
+        let registry =
+            ProviderRegistry::new(vec![runtime(definition("claude")), runtime(extra)]).unwrap();
+        let catalog = registry.catalog();
+        let account = &catalog.providers[1];
+        let mut settings = crate::models::AppSettings::default();
+        settings
+            .provider_names
+            .insert(account.id.clone(), "Client".into());
+        assert_eq!(settings.provider_display_name(account, &catalog), "Client");
+        settings.hide_account_names = true;
+        assert_eq!(
+            settings.provider_display_name(account, &catalog),
+            "Provider Account 1"
+        );
+        assert_eq!(settings.provider_names[&account.id], "Client");
+    }
+
+    #[test]
     fn registry_preserves_definition_order_and_indexes_runtimes() {
         let registry = ProviderRegistry::new(vec![
             runtime(definition("first")),
@@ -372,7 +651,7 @@ mod tests {
         );
         assert!(registry.runtime("second").is_some());
         assert!(registry.definition("first").is_some());
-        assert!(registry.metric("first.session").is_some());
+        assert!(registry.snapshot().metric("first.session").is_some());
     }
 
     #[test]
@@ -568,6 +847,21 @@ mod tests {
         assert!(registry.definition("codex").unwrap().fallback_enabled);
         assert!(registry.definition("claude").unwrap().fallback_enabled);
         assert!(registry.definition("cursor").unwrap().fallback_enabled);
+        assert_eq!(
+            catalog
+                .cli_sign_in_families
+                .iter()
+                .any(|id| id == "copilot"),
+            copilot::login::client_id().is_some()
+        );
+        assert!(catalog.github_cli_families.iter().any(|id| id == "copilot"));
+        assert_eq!(catalog.device_code_families.len(), 2);
+        for id in ["codex", "grok"] {
+            assert!(catalog
+                .device_code_families
+                .iter()
+                .any(|family| family == id));
+        }
         for provider_id in [
             "antigravity",
             "copilot",
@@ -580,6 +874,7 @@ mod tests {
             assert!(!registry.definition(provider_id).unwrap().fallback_enabled);
         }
         assert!(registry
+            .snapshot()
             .metric("claude.session")
             .unwrap()
             .source

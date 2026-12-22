@@ -4,6 +4,7 @@ use reqwest::{blocking::Client, StatusCode};
 use serde_json::Value;
 
 use super::MiniMaxError;
+use crate::providers::rate_limit::RateLimits;
 
 const REMAINS_URL: &str = "https://www.minimax.io/v1/token_plan/remains";
 
@@ -15,6 +16,7 @@ pub struct EndpointResponse {
 
 pub struct MiniMaxClient {
     client: Client,
+    limits: RateLimits,
     url: String,
 }
 
@@ -32,23 +34,25 @@ impl MiniMaxClient {
             .map_err(|_| MiniMaxError::ConnectionFailed)?;
         Ok(Self {
             client,
+            limits: RateLimits::default(),
             url: url.to_owned(),
         })
     }
 
     pub fn fetch(&self, api_key: &str) -> Result<EndpointResponse, MiniMaxError> {
         let started = std::time::Instant::now();
-        let response = self
-            .client
-            .get(&self.url)
-            .bearer_auth(api_key)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            .send()
-            .map_err(|_| {
-                crate::app_warn!("http", "minimax token_plan request failed (transport)");
-                MiniMaxError::ConnectionFailed
-            })?;
+        let response = self.limits.send_for_key(api_key, "token_plan", || {
+            self.client
+                .get(&self.url)
+                .bearer_auth(api_key)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .send()
+                .map_err(|_| {
+                    crate::app_warn!("http", "minimax token_plan request failed (transport)");
+                    MiniMaxError::ConnectionFailed
+                })
+        })?;
         let status = response.status();
         crate::app_debug!(
             "http",

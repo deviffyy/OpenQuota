@@ -28,6 +28,7 @@ function settingsView(
       providers: [],
       knownProviderIds: [],
       showTotalSpend: true,
+      hideAccountNames: false,
       theme,
       density: 'default',
       reduceAnimations: false,

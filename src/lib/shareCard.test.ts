@@ -35,6 +35,21 @@ function renderTotalSpendShareCard(
 afterEach(() => vi.restoreAllMocks());
 
 describe('share card layout', () => {
+  it('includes the same fallback readings as a collapsed account without the usual limits', () => {
+    const layout = structuredClone(settingsState.settings.providers[0]);
+    layout.metrics = layout.metrics.filter((m) => m.id !== 'codex.trend');
+    const snapshot = { ...codexState.snapshot!, quotas: [] };
+    const rows = buildProviderShareRowsWithCatalog(
+      providerCatalogIndex,
+      snapshot,
+      layout,
+      settingsState.settings,
+      Date.now(),
+      true,
+    );
+    expect(rows.map((row) => row.label)).toEqual(['Extra Usage', 'Rate Limit Resets']);
+  });
+
   it('uses the authored width and 4x export scale', () => {
     expect(SHARE_CARD_WIDTH).toBe(360);
     expect(SHARE_CARD_SCALE).toBe(4);

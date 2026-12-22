@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { formatLimit, formatReset, paceTooltip, projectPace } from './pacing';
+import { formatExpiry, formatLimit, formatReset, paceTooltip, projectPace } from './pacing';
 import type { QuotaWindow } from './types';
 
 const now = new Date('2026-07-10T12:00:00Z').getTime();
+
+it('formats credit expiries without treating expired credits as upcoming resets', () => {
+  const future = '2026-07-10T13:30:00Z';
+  expect(formatExpiry(future, now, 'countdown', 'system')).toBe('Expires in 1h 30m');
+  expect(formatExpiry(future, now, 'exact', 'system')).toMatch(/^Expires /);
+  expect(formatExpiry('2026-07-10T12:00:00Z', now, 'countdown', 'system')).toBe('Expired');
+  expect(formatExpiry('unknown', now, 'exact', 'system')).toBe('Expiry time unavailable');
+});
+
 function quota(
   usedPercent: number,
   elapsedFraction: number,
@@ -106,6 +115,19 @@ describe('quota pacing', () => {
     expect(formatReset(new Date(now + 72 * 60 * 60_000).toISOString(), now, 'exact')).toMatch(
       /^Resets .+ at /,
     );
+  });
+
+  it('keeps a compact reset unambiguous across midnight', () => {
+    const start = new Date(2026, 6, 10, 22, 0).getTime();
+    const compact = (time: string | null, mode: 'countdown' | 'exact') =>
+      formatReset(time, start, mode, 'twentyFourHour', 'compact');
+    const later = new Date(start + 90 * 60_000).toISOString();
+    const tomorrow = new Date(start + 14 * 60 * 60_000).toISOString();
+    expect(compact(later, 'countdown')).toBe('1h 30m');
+    expect(compact(later, 'exact')).toBe('23:30');
+    expect(compact(tomorrow, 'exact')).toMatch(/^.+\n12:00$/);
+    expect(compact(null, 'countdown')).toBe('—');
+    expect(compact(new Date(start).toISOString(), 'exact')).toBe('Soon');
   });
 
   it('honors explicit 12-hour and 24-hour clock preferences', () => {

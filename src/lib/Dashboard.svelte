@@ -1,14 +1,18 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, type Snippet } from 'svelte';
   import { flip } from 'svelte/animate';
   import { scale, slide } from 'svelte/transition';
   import { reorderFlip, springMotion } from './motion';
   import { pointerReorder } from './pointerReorder';
   import ProviderIcon from './ProviderIcon.svelte';
+  import AccountUsage from './AccountUsage.svelte';
   import ProviderLinks from './ProviderLinks.svelte';
   import ProviderNoticeRow from './ProviderNoticeRow.svelte';
   import Icon from './Icon.svelte';
   import MetricRenderer from './MetricRenderer.svelte';
+  import CombinedLimits from './CombinedLimits.svelte';
+  import { withCombinedAccounts } from './combinedAccounts';
+  import ProviderDetails from './ProviderDetails.svelte';
   import TotalSpend from './TotalSpend.svelte';
   import type { SpendProjection } from './totalSpend';
   import type { ProviderCatalogIndex } from './metrics';
@@ -26,6 +30,7 @@
   } from './types';
 
   interface Props {
+    expandedDetails: Record<string, boolean>;
     viewState: UsageViewState;
     settings: AppSettings;
     now: number;
@@ -36,6 +41,9 @@
     onReorderStart: () => void;
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     onCustomize: () => void;
+    onAccounts: (id?: string) => void;
+    onRefreshGroup: (id: string) => void;
+    anyRefreshing: boolean;
     onOpenProviderCustomize: (providerId: string) => void;
     onRenameProvider: (providerId: string) => void;
     onShare: (providerId: string) => void;
@@ -52,6 +60,7 @@
     onOpenUpdatePage: () => void;
   }
   let {
+    expandedDetails = $bindable(),
     viewState,
     settings,
     now,
@@ -62,6 +71,9 @@
     onReorderStart,
     onReorderEnd,
     onCustomize,
+    onAccounts,
+    onRefreshGroup,
+    anyRefreshing,
     onOpenProviderCustomize,
     onRenameProvider,
     onShare,
@@ -78,7 +90,8 @@
     onOpenUpdatePage,
   }: Props = $props();
   const metricDefinition = (id: string) => catalog.metric(id);
-  const providerDisplayName = (id: string) => catalog.displayName(id, settings.providerNames);
+  const providerDisplayName = (id: string) =>
+    catalog.accountTitle(id, viewState, settings.providerNames).name;
   const providerSupportsSpend = (id: string) => catalog.supportsSpend(id);
   const emptyUsage: UsageHistory = {
     today: null,
@@ -103,45 +116,89 @@
   async function retryProvider(event: MouseEvent, providerId: string, refreshing: boolean) {
     if (refreshing) return;
     const button = event.currentTarget as HTMLButtonElement;
-    const providerSection = button.closest<HTMLElement>('.provider-section');
+    const providerSection = button.closest<HTMLElement>('.provider-section, .combined-limits');
     await onRefresh(providerId);
     await tick();
     if (!button.isConnected) providerSection?.focus({ preventScroll: true });
   }
-  let providerMenu = $state<{ id: string; x: number; y: number } | null>(null);
-  let metricMenu = $state<{ providerId: string; metricId: string; x: number; y: number } | null>(
-    null,
-  );
+  let providerMenu = $state<{
+    id: string;
+    x: number;
+    y: number;
+    width?: number;
+    groupTrigger?: HTMLButtonElement;
+  } | null>(null);
+  type MetricTarget =
+    { providerId: string; metricId: string } | { family: string; sourceId: string };
+  let metricMenu = $state<{
+    target: MetricTarget;
+    x: number;
+    y: number;
+    trigger?: HTMLButtonElement;
+  } | null>(null);
   let demandMorphing = $state(false);
   let demandMorphTimer: ReturnType<typeof setTimeout> | undefined;
   const enabledProviders = $derived(
-    settings.providers.filter((provider) => provider.enabled && catalog.provider(provider.id)),
+    settings.providers.filter(
+      (provider) =>
+        provider.enabled &&
+        catalog.provider(provider.id) &&
+        !viewState.providers[provider.id]?.covered,
+    ),
   );
-  const dashboardProviders = $derived(
-    enabledProviders.map((provider) => {
-      const state = viewState.providers[provider.id];
-      return {
-        provider,
-        state,
-        snapshot: state?.snapshot ?? emptyProviderSnapshot(provider.id),
-        alwaysMetrics: provider.metrics.filter(
-          (metric) => metric.enabled && metric.section === 'alwaysVisible',
-        ),
-        demandMetrics: provider.metrics.filter(
-          (metric) => metric.enabled && metric.section === 'onDemand',
-        ),
-        links: catalog.provider(provider.id)?.links ?? [],
-      };
-    }),
+  function dashboardAccount(provider: ProviderLayout, grouped: boolean) {
+    const state = viewState.providers[provider.id];
+    const snapshot = state?.snapshot ?? emptyProviderSnapshot(provider.id);
+    return {
+      provider,
+      state,
+      snapshot,
+      ...catalog.accountMetrics(provider, snapshot, grouped),
+      links: catalog.provider(provider.id)?.links ?? [],
+    };
+  }
+  type Account = ReturnType<typeof dashboardAccount>;
+  function currentReading(providerId: string, name: string) {
+    const state = viewState.providers[providerId];
+    if (
+      state?.source !== 'live' ||
+      state.stale ||
+      state.error ||
+      state.covered ||
+      state.snapshot?.providerId !== providerId
+    )
+      return;
+    return { providerId, name, refreshedAt: state.snapshot.refreshedAt };
+  }
+  function liveReading(providerId: string, name: string) {
+    if (!viewState.providers[providerId]?.refreshing) return currentReading(providerId, name);
+  }
+  function needsAccountAccess({ state }: Account) {
+    return (
+      state?.error &&
+      (state.errorKind === 'authentication' ||
+        state.errorKind === 'permission' ||
+        state.errorKind === 'credentialStorage')
+    );
+  }
+  const groups = $derived(
+    catalog.groupAccounts(enabledProviders).map(([id, providers]) => ({
+      id,
+      accounts: providers.map((provider) => dashboardAccount(provider, providers.length > 1)),
+      hasLocalSource: catalog.hasLocalSource(id, settings),
+    })),
   );
-  const providerUsage = $derived(
-    enabledProviders
+  const providerUsage = $derived([
+    ...enabledProviders
       .filter((provider) => providerSupportsSpend(provider.id))
       .map((provider) => ({
         id: provider.id,
         usage: viewState.providers[provider.id]?.snapshot?.usage ?? emptyUsage,
       })),
-  );
+    ...Object.entries(viewState.sharedUsage ?? {})
+      .filter(([family]) => groups.some((group) => group.id === family && group.hasLocalSource))
+      .map(([family, usage]) => ({ id: `${family}@shared`, usage })),
+  ]);
 
   function updateProvider(next: ProviderLayout, customization = true) {
     const changed = {
@@ -150,7 +207,7 @@
     };
     (customization ? onCustomizationChange : onSettingsChange)(changed);
   }
-  function toggleDemandMetrics(provider: ProviderLayout) {
+  function beginDemandMorph() {
     window.clearTimeout(demandMorphTimer);
     demandMorphing = !reducedMotion;
     if (demandMorphing) {
@@ -160,18 +217,20 @@
       );
     }
     onContentMorph();
+  }
+  function toggleDemandMetrics(provider: ProviderLayout) {
+    beginDemandMorph();
     updateProvider({ ...provider, expanded: !provider.expanded }, false);
   }
   onDestroy(() => window.clearTimeout(demandMorphTimer));
   function reorderProvider(draggedId: string, targetId: string) {
     if (draggedId === targetId) return;
-    const enabled = settings.providers.filter((provider) => provider.enabled);
-    const from = enabled.findIndex((provider) => provider.id === draggedId);
-    const to = enabled.findIndex((provider) => provider.id === targetId);
-    if (from < 0 || to < 0) return;
-    const [moved] = enabled.splice(from, 1);
-    enabled.splice(to, 0, moved);
-    const providers = [...enabled, ...settings.providers.filter((provider) => !provider.enabled)];
+    const providers = catalog.orderProviders(
+      settings.providers,
+      enabledProviders,
+      draggedId,
+      targetId,
+    );
     onCustomizationChange({ ...settings, providers });
   }
   function reorderMetric(
@@ -196,8 +255,12 @@
     providerId: string,
     targetMetricId: string,
   ) {
-    if (targetMetricId === 'section:onDemand') {
-      moveMetricIntoSection(draggedMetricId, providerId, 'onDemand');
+    if (targetMetricId === 'section:onDemand' || targetMetricId === 'section:alwaysVisible') {
+      moveMetricIntoSection(
+        draggedMetricId,
+        providerId,
+        targetMetricId === 'section:onDemand' ? 'onDemand' : 'alwaysVisible',
+      );
       return;
     }
     const target = settings.providers
@@ -238,14 +301,35 @@
     };
     queueMicrotask(() => focusContextMenu(focusFirstItem));
   }
-  function openMetricMenu(event: MouseEvent, providerId: string, metricId: string) {
+  function openGroupMenu(event: MouseEvent, id: string) {
+    event.stopPropagation();
+    event.preventDefault();
+    metricMenu = null;
+    if (providerMenu?.groupTrigger && providerMenu.id === id) {
+      providerMenu = null;
+      return;
+    }
+    const trigger = event.currentTarget as HTMLButtonElement;
+    const rect = trigger.getBoundingClientRect();
+    const width = catalog.combinableFamilies.includes(id) ? 208 : 190;
+    providerMenu = {
+      id,
+      groupTrigger: trigger,
+      width,
+      x: Math.max(6, rect.right - width),
+      y: rect.bottom + 112 > window.innerHeight ? Math.max(6, rect.top - 108) : rect.bottom + 4,
+    };
+    queueMicrotask(() => focusContextMenu(true));
+  }
+  function openMetricMenu(event: MouseEvent, target: MetricTarget) {
     event.preventDefault();
     event.stopPropagation();
     providerMenu = null;
     const focusFirstItem = event.button !== 2;
     metricMenu = {
-      providerId,
-      metricId,
+      target,
+      trigger:
+        event.target instanceof Element ? (event.target.closest('button') ?? undefined) : undefined,
       x: Math.max(6, Math.min(event.clientX, window.innerWidth - 196)),
       y: Math.max(6, Math.min(event.clientY, window.innerHeight - 154)),
     };
@@ -253,6 +337,12 @@
   }
   function focusContextMenu(focusFirstItem: boolean) {
     const menu = document.querySelector<HTMLElement>('.context-menu');
+    if (!menu) return;
+    // Long account names can wrap. Use the laid-out size, before the opening animation.
+    menu.style.top =
+      Math.max(6, Math.min(menu.offsetTop, innerHeight - menu.offsetHeight - 6)) + 'px';
+    menu.style.left =
+      Math.max(6, Math.min(menu.offsetLeft, innerWidth - menu.offsetWidth - 6)) + 'px';
     if (focusFirstItem) menu?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     else menu?.focus({ preventScroll: true });
   }
@@ -262,6 +352,8 @@
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      providerMenu?.groupTrigger?.focus({ preventScroll: true });
+      metricMenu?.trigger?.focus({ preventScroll: true });
       providerMenu = null;
       metricMenu = null;
       return;
@@ -283,15 +375,41 @@
               : (current - 1 + items.length) % items.length;
     items[next].focus();
   }
-  function patchMetric(providerId: string, metricId: string, patch: Partial<MetricLayout>) {
-    const provider = settings.providers.find((item) => item.id === providerId);
-    if (!provider) return;
-    updateProvider({
-      ...provider,
-      metrics: provider.metrics.map((metric) =>
-        metric.id === metricId ? { ...metric, ...patch } : metric,
-      ),
+  function menuMetrics(target: MetricTarget) {
+    // Include configured copies even when an account has not reported this limit yet.
+    const shared = 'metricId' in target && catalog.isSharedMetric(target.metricId);
+    return (shared ? settings.providers : enabledProviders).flatMap((provider) => {
+      const grouped = 'family' in target;
+      if (
+        grouped ? catalog.groupId(provider.id) !== target.family : provider.id !== target.providerId
+      )
+        return [];
+      const metric = provider.metrics.find(({ id }) => {
+        if (!grouped) return id === target.metricId;
+        const source = metricDefinition(id)?.source;
+        return (
+          source &&
+          'sourceId' in source &&
+          source.kind !== 'status' &&
+          source.sourceId === target.sourceId
+        );
+      });
+      return metric ? [{ provider, metric }] : [];
     });
+  }
+  function patchMetrics(items: ReturnType<typeof menuMetrics>, patch: Partial<MetricLayout>) {
+    const targets = new Map(items.map(({ provider, metric }) => [provider.id, metric.id]));
+    const providers = settings.providers.map((provider) => {
+      const id = targets.get(provider.id);
+      if (!id) return provider;
+      return {
+        ...provider,
+        metrics: provider.metrics.map((metric) =>
+          id === metric.id ? { ...metric, ...patch } : metric,
+        ),
+      };
+    });
+    onCustomizationChange({ ...settings, providers });
     metricMenu = null;
   }
   function hideProvider(providerId: string) {
@@ -417,225 +535,397 @@
   />
 {/if}
 
-{#each dashboardProviders as { provider, state, snapshot, alwaysMetrics, demandMetrics, links } (provider.id)}
+{#each groups as { id, accounts, hasLocalSource } (id)}
+  {@const grouped = accounts.length > 1}
+  {@const label = catalog.displayName(id)}
+  {@const combined =
+    grouped && catalog.combinableFamilies.includes(id) && settings.combinedAccounts?.includes(id)}
   <div
     class="provider-reorder-shell"
     class:provider-reorder-shell--content-morph={demandMorphing}
+    data-reorder-group={grouped ? 'dashboard-providers' : undefined}
+    data-reorder-id={grouped ? id : undefined}
+    use:pointerReorder={{
+      id,
+      group: 'dashboard-providers',
+      label,
+      disabled: !grouped,
+      gripOnly: true,
+      touchGripOnly: true,
+      onReorder: (target) => reorderProvider(id, target),
+      onStart: onReorderStart,
+      onEnd: onReorderEnd,
+    }}
     animate:flip={reorderFlip(reducedMotion || demandMorphing)}
   >
-    <section
-      class="provider-section"
-      data-provider-id={provider.id}
-      data-reorder-group="dashboard-providers"
-      data-reorder-id={provider.id}
-      role="group"
-      tabindex="-1"
-      aria-label={`${providerDisplayName(provider.id)} provider`}
-      use:pointerReorder={{
-        id: provider.id,
-        group: 'dashboard-providers',
-        label: providerDisplayName(provider.id),
-        gripOnly: true,
-        touchGripOnly: true,
-        onReorder: (targetId) => reorderProvider(provider.id, targetId),
-        onStart: onReorderStart,
-        onEnd: onReorderEnd,
-      }}
-      oncontextmenu={(event) => openProviderMenu(event, provider.id)}
-    >
-      <header
-        class="provider-header"
-        data-reorder-handle
-        role="group"
-        aria-label={`Drag ${providerDisplayName(provider.id)} to reorder`}
-      >
+    {#if grouped}
+      <header class="provider-header" data-reorder-handle>
         <span
           class="drag-grip"
           data-reorder-handle
           data-reorder-touch-handle
           role="button"
           tabindex="0"
-          aria-label={`Move ${providerDisplayName(provider.id)}`}
+          aria-label={`Move ${label}`}
           aria-describedby="reorder-instructions"
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"><Icon name="grip-dots" size={13} /></span
         >
-        <h1>{providerDisplayName(provider.id)}</h1>
-        {#if snapshot.plan}<span class="plan">{snapshot.plan}</span>{/if}
-        {#if state?.snapshot && state.stale}<span
-            class="status-badge"
-            data-tooltip={stalenessTooltip(snapshot.refreshedAt)}
-            >Outdated<span class="sr-only">. {stalenessTooltip(snapshot.refreshedAt)}</span></span
-          >{/if}
-        <span
-          class="provider-status-slot"
-          class:active={Boolean(state?.refreshing || state?.error || snapshot.warnings.length > 0)}
+        <h1>{label}</h1>
+        {#if !combined}
+          <span class="plan">{accounts.length} accounts</span>
+        {/if}
+        <button
+          type="button"
+          class="provider-mark group-mark"
+          aria-label={`${label} account options`}
+          aria-haspopup="menu"
+          aria-expanded={!!providerMenu?.groupTrigger && providerMenu.id === id}
+          onpointerdown={(event) => event.stopPropagation()}
+          onclick={(event) => openGroupMenu(event, id)}
+          oncontextmenu={(event) => openGroupMenu(event, id)}
         >
-          {#if state?.refreshing}
-            <span class="provider-refreshing" aria-label="Refreshing"
-              ><Icon name="refresh" size={12} strokeWidth={2} /></span
-            >
-          {:else if state?.error}
-            <span class="provider-warning" data-tooltip={state.error} aria-hidden="true"
-              ><Icon name="warning" size={12} strokeWidth={2} /></span
-            >
-          {:else if snapshot.warnings.length > 0}
-            <span
-              class="provider-warning"
-              role="status"
-              data-tooltip={snapshot.warnings.join('\n')}
-              aria-label={snapshot.warnings.join(' ')}
-              ><Icon name="warning" size={12} strokeWidth={2} /><span class="sr-only"
-                >{snapshot.warnings.join(' ')}</span
-              ></span
-            >
-          {/if}
-        </span>
-        <span class="provider-mark"><ProviderIcon providerId={provider.id} size={17} /></span>
+          <ProviderIcon providerId={id} size={17} />
+          <Icon name="chevron-down" size={10} />
+        </button>
       </header>
-      <section
-        class="provider-card"
-        aria-label={`${providerDisplayName(provider.id)} usage`}
-        aria-busy={state?.refreshing ? 'true' : undefined}
-      >
-        {#each snapshot.notices as notice (notice.id)}
-          <ProviderNoticeRow {notice} />
+    {/if}
+    <div class:account-group={grouped || hasLocalSource} class:multi-account={grouped}>
+      {#snippet providerDetails(limits?: Snippet, hasVisibleLimits?: boolean)}
+        <ProviderDetails
+          {id}
+          {catalog}
+          {settings}
+          {reducedMotion}
+          history={viewState.sharedUsage?.[id]}
+          combined={hasVisibleLimits === undefined ? undefined : { limits, hasVisibleLimits }}
+          open={!!expandedDetails[id]}
+          onToggle={() => {
+            beginDemandMorph();
+            expandedDetails[id] = !expandedDetails[id];
+          }}
+          {onReorderStart}
+          {onReorderEnd}
+          onMove={(source, target) => reorderMetricToTarget(source, id, target)}
+          onMenu={(event, metricId) => openMetricMenu(event, { providerId: id, metricId })}
+        />
+      {/snippet}
+      {#snippet individualAccounts()}
+        {#each accounts as account (account.provider.id)}
+          {@render accountCard(account, grouped, id, combined)}
         {/each}
-        {#if state?.error}
-          <div class="provider-error-row">
-            <span class="provider-error-row__icon" aria-hidden="true"
-              ><Icon name="warning" size={12} strokeWidth={2} /></span
-            >
-            <span class="provider-error-row__message" role="alert">{state.error}</span>
-            <span class="provider-error-row__actions">
-              {#if catalog.supportsApiKeyConfiguration(provider.id) && (state.errorKind === 'authentication' || state.errorKind === 'permission' || state.errorKind === 'credentialStorage')}
-                <button
-                  type="button"
-                  aria-label={`Configure ${providerDisplayName(provider.id)}`}
-                  onclick={() => onOpenProviderCustomize(provider.id)}>Configure</button
-                >
-              {/if}
-              <button
-                type="button"
-                aria-label={`${state.refreshing ? 'Retrying' : 'Retry'} ${providerDisplayName(provider.id)}`}
-                aria-disabled={state.refreshing}
-                onclick={(event) => void retryProvider(event, provider.id, state.refreshing)}
-                >{state.refreshing ? 'Retrying…' : 'Retry'}</button
-              >
-            </span>
-          </div>
+        {#if hasLocalSource}
+          {@render providerDetails()}
         {/if}
-        {#each alwaysMetrics as metric (metric.id)}
-          <div
-            class="metric-context-target"
-            class:metric-context-target--content-morph={demandMorphing}
-            data-reorder-group={`dashboard-metrics:${provider.id}`}
-            data-reorder-id={metric.id}
-            role="group"
-            aria-label={`${metricDefinition(metric.id)?.label ?? metric.id} options`}
-            use:pointerReorder={{
-              id: metric.id,
-              group: `dashboard-metrics:${provider.id}`,
-              label: metricDefinition(metric.id)?.label ?? metric.id,
-              touchGripOnly: true,
-              onReorder: (targetId) => reorderMetricToTarget(metric.id, provider.id, targetId),
-              onStart: onReorderStart,
-              onEnd: onReorderEnd,
-            }}
-            animate:flip={reorderFlip(reducedMotion || demandMorphing)}
-            oncontextmenu={(event) => openMetricMenu(event, provider.id, metric.id)}
-          >
-            <button
-              class="metric-reorder-handle"
-              data-reorder-handle
-              data-reorder-touch-handle
-              type="button"
-              aria-label={`Move ${metricDefinition(metric.id)?.label ?? metric.id}`}
-              aria-describedby="reorder-instructions"
-              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-              ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
-            >
-            <MetricRenderer
-              layout={metric}
-              {snapshot}
-              {settings}
-              {now}
-              {catalog}
-              {onSettingsChange}
-            />
-          </div>
-        {/each}
-        {#if demandMetrics.length > 0 || links.length > 0}
-          <button
-            class="demand-divider"
-            data-reorder-group={`dashboard-metrics:${provider.id}`}
-            data-reorder-id="section:onDemand"
-            type="button"
-            aria-expanded={provider.expanded}
-            aria-label={provider.expanded ? 'Show less' : 'Show more'}
-            onclick={() => toggleDemandMetrics(provider)}
-          >
-            <Icon
-              name={provider.expanded ? 'chevron-up' : 'chevron-down'}
-              size={10}
-              strokeWidth={2.2}
-            />
-          </button>
-          {#if provider.expanded}
-            <div class="demand-metrics" transition:slide={springMotion(reducedMotion)}>
-              {#each demandMetrics as metric (metric.id)}
-                <div
-                  class="metric-context-target"
-                  class:metric-context-target--content-morph={demandMorphing}
-                  data-reorder-group={`dashboard-metrics:${provider.id}`}
-                  data-reorder-id={metric.id}
-                  role="group"
-                  aria-label={`${metricDefinition(metric.id)?.label ?? metric.id} options`}
-                  use:pointerReorder={{
-                    id: metric.id,
-                    group: `dashboard-metrics:${provider.id}`,
-                    label: metricDefinition(metric.id)?.label ?? metric.id,
-                    touchGripOnly: true,
-                    onReorder: (targetId) =>
-                      reorderMetricToTarget(metric.id, provider.id, targetId),
-                    onStart: onReorderStart,
-                    onEnd: onReorderEnd,
-                  }}
-                  animate:flip={reorderFlip(reducedMotion || demandMorphing)}
-                  oncontextmenu={(event) => openMetricMenu(event, provider.id, metric.id)}
-                >
-                  <button
-                    class="metric-reorder-handle"
-                    data-reorder-handle
-                    data-reorder-touch-handle
-                    type="button"
-                    aria-label={`Move ${metricDefinition(metric.id)?.label ?? metric.id}`}
-                    aria-describedby="reorder-instructions"
-                    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                    ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
-                  >
-                  <MetricRenderer
-                    layout={metric}
-                    {snapshot}
-                    {settings}
-                    {now}
-                    {catalog}
-                    {onSettingsChange}
-                  />
-                </div>
-              {/each}
-              {#if links.length > 0}
-                <ProviderLinks
-                  {links}
-                  onOpen={(linkIndex) => onOpenProviderLink(provider.id, linkIndex)}
-                />
-              {/if}
-            </div>
-          {/if}
-        {/if}
-      </section>
-    </section>
+      {/snippet}
+      {#if combined}
+        <CombinedLimits
+          family={id}
+          details={providerDetails}
+          {onCustomizationChange}
+          {onReorderStart}
+          {onReorderEnd}
+          {reducedMotion}
+          {label}
+          {accounts}
+          accountName={(providerId) =>
+            catalog.accountTitle(providerId, viewState, settings.providerNames, true).name}
+          {liveReading}
+          {settings}
+          {catalog}
+          {now}
+          {onSettingsChange}
+          onMetricMenu={(event, sourceId) => openMetricMenu(event, { family: id, sourceId })}
+          onToggle={beginDemandMorph}
+          children={individualAccounts}
+        />
+      {:else}
+        {@render individualAccounts()}
+      {/if}
+    </div>
   </div>
 {/each}
+
+{#snippet accountCard(account: Account, grouped: boolean, groupId: string, combined = false)}
+  {@const { provider, state, snapshot, alwaysMetrics, demandMetrics, links } = account}
+  {@const title = catalog.accountTitle(provider.id, viewState, settings.providerNames, grouped)}
+  {@const errorMessage =
+    state?.error && settings.hideAccountNames
+      ? catalog.connectionLabel(provider.id, state)
+      : state?.error}
+  {@const current = currentReading(provider.id, title.name)}
+  {@const liveAccount = state?.refreshing ? undefined : current}
+  {@const reportKey =
+    current && catalog.activityFamilies.includes(groupId)
+      ? JSON.stringify([
+          provider.id,
+          state?.accountLabel,
+          snapshot.plan,
+          catalog.isBrowserProfile(provider.id),
+        ])
+      : undefined}
+  {@const periods = reportKey ? catalog.reportPeriods(groupId, settings) : []}
+  {@const accountUsage = periods.length > 0}
+  {@const dragGroup = grouped ? `accounts:${groupId}` : 'dashboard-providers'}
+  {@const dragId = grouped ? provider.id : groupId}
+  <section
+    class="provider-section"
+    data-provider-id={provider.id}
+    data-reorder-group={dragGroup}
+    data-reorder-id={dragId}
+    role="group"
+    tabindex="-1"
+    aria-label={`${title.name} provider`}
+    use:pointerReorder={{
+      id: dragId,
+      group: dragGroup,
+      label: title.name,
+      gripOnly: true,
+      touchGripOnly: true,
+      onReorder: (targetId) => reorderProvider(dragId, targetId),
+      onStart: onReorderStart,
+      onEnd: onReorderEnd,
+    }}
+    oncontextmenu={(event) => openProviderMenu(event, provider.id)}
+  >
+    <header
+      class="provider-header"
+      data-reorder-handle
+      role="group"
+      aria-label={`Drag ${title.name} to reorder`}
+    >
+      <span
+        class="drag-grip"
+        data-reorder-handle
+        data-reorder-touch-handle
+        role="button"
+        tabindex="0"
+        aria-label={`Move ${title.name}`}
+        aria-describedby="reorder-instructions"
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"><Icon name="grip-dots" size={13} /></span
+      >
+      <h1 title={title.name}>{title.name}</h1>
+      {#if title.plan}<span class="plan">{title.plan}</span>{/if}
+      {#if state?.snapshot && state.stale && (!combined || state.error)}<span
+          class="status-badge"
+          data-tooltip={stalenessTooltip(snapshot.refreshedAt)}
+          >Outdated<span class="sr-only">. {stalenessTooltip(snapshot.refreshedAt)}</span></span
+        >{/if}
+      <span
+        class="provider-status-slot"
+        class:active={Boolean(state?.refreshing || state?.error || snapshot.warnings.length > 0)}
+      >
+        {#if state?.refreshing}
+          <span class="provider-refreshing" aria-label="Refreshing"
+            ><Icon name="refresh" size={12} strokeWidth={2} /></span
+          >
+        {:else if errorMessage}
+          <span class="provider-warning" data-tooltip={errorMessage} aria-hidden="true"
+            ><Icon name="warning" size={12} strokeWidth={2} /></span
+          >
+        {:else if snapshot.warnings.length > 0}
+          <span
+            class="provider-warning"
+            role="status"
+            data-tooltip={snapshot.warnings.join('\n')}
+            aria-label={snapshot.warnings.join(' ')}
+            ><Icon name="warning" size={12} strokeWidth={2} /><span class="sr-only"
+              >{snapshot.warnings.join(' ')}</span
+            ></span
+          >
+        {/if}
+      </span>
+      {#if !grouped}<span class="provider-mark"
+          ><ProviderIcon providerId={provider.id} size={17} /></span
+        >{/if}
+    </header>
+    <section
+      class="provider-card"
+      aria-label={`${title.name} usage`}
+      aria-busy={state?.refreshing ? 'true' : undefined}
+    >
+      {#each snapshot.notices as notice (notice.id)}
+        <ProviderNoticeRow {notice} />
+      {/each}
+      {#if state?.error || (combined && state?.stale)}
+        <div class="provider-error-row">
+          <span class="provider-error-row__icon" aria-hidden="true"
+            ><Icon name="warning" size={12} strokeWidth={2} /></span
+          >
+          <span
+            class="provider-error-row__message"
+            role={state.error ? 'alert' : 'status'}
+            data-tooltip={state.error ? undefined : stalenessTooltip(snapshot.refreshedAt)}
+            >{errorMessage || 'Outdated'}</span
+          >
+          <span class="provider-error-row__actions">
+            {#if (combined || catalog.isConnectedProfile(provider.id)) && needsAccountAccess(account)}
+              <button
+                type="button"
+                aria-label={combined ? `Fix ${title.name}` : undefined}
+                onclick={() => onAccounts(provider.id)}>Fix</button
+              >
+            {:else if catalog.supportsApiKeyConfiguration(provider.id) && (state.errorKind === 'authentication' || state.errorKind === 'permission' || state.errorKind === 'credentialStorage')}
+              <button
+                type="button"
+                aria-label={`Configure ${title.name}`}
+                onclick={() => onOpenProviderCustomize(provider.id)}>Configure</button
+              >
+            {/if}
+            <button
+              type="button"
+              aria-label={`${state.refreshing ? 'Retrying' : 'Retry'} ${title.name}`}
+              aria-disabled={state.refreshing}
+              onclick={(event) => void retryProvider(event, provider.id, state.refreshing)}
+              >{state.refreshing ? 'Retrying…' : 'Retry'}</button
+            >
+          </span>
+        </div>
+      {/if}
+      {#each alwaysMetrics as metric (metric.id)}
+        <div
+          class="metric-context-target"
+          class:metric-context-target--content-morph={demandMorphing}
+          data-reorder-group={`dashboard-metrics:${provider.id}`}
+          data-reorder-id={metric.id}
+          role="group"
+          aria-label={`${metricDefinition(metric.id)?.label ?? metric.id} options`}
+          use:pointerReorder={{
+            id: metric.id,
+            group: `dashboard-metrics:${provider.id}`,
+            label: metricDefinition(metric.id)?.label ?? metric.id,
+            touchGripOnly: true,
+            onReorder: (targetId) => reorderMetricToTarget(metric.id, provider.id, targetId),
+            onStart: onReorderStart,
+            onEnd: onReorderEnd,
+          }}
+          animate:flip={reorderFlip(reducedMotion || demandMorphing)}
+          oncontextmenu={(event) =>
+            openMetricMenu(event, { providerId: provider.id, metricId: metric.id })}
+        >
+          <button
+            class="metric-reorder-handle"
+            data-reorder-handle
+            data-reorder-touch-handle
+            type="button"
+            aria-label={`Move ${metricDefinition(metric.id)?.label ?? metric.id}`}
+            aria-describedby="reorder-instructions"
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+            ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
+          >
+          <MetricRenderer
+            resetTarget={liveAccount}
+            {reportKey}
+            refreshing={state?.refreshing}
+            layout={metric}
+            {snapshot}
+            {settings}
+            {now}
+            {catalog}
+            {onSettingsChange}
+          />
+        </div>
+      {/each}
+      {#if demandMetrics.length > 0 || links.length > 0 || accountUsage}
+        {@const showLabel =
+          !provider.expanded &&
+          !alwaysMetrics.length &&
+          (demandMetrics.length > 0 || accountUsage) &&
+          (grouped || catalog.isConnectedProfile(provider.id))}
+        <button
+          class="demand-divider"
+          class:labelled={showLabel}
+          data-reorder-group={`dashboard-metrics:${provider.id}`}
+          data-reorder-id="section:onDemand"
+          type="button"
+          aria-expanded={provider.expanded}
+          aria-label={showLabel ? undefined : provider.expanded ? 'Show less' : 'Show more'}
+          onclick={() => toggleDemandMetrics(provider)}
+        >
+          {#if showLabel}Show usage{/if}
+          <Icon
+            name={provider.expanded ? 'chevron-up' : 'chevron-down'}
+            size={10}
+            strokeWidth={2.2}
+          />
+        </button>
+        {#if provider.expanded}
+          <div class="demand-metrics" transition:slide={springMotion(reducedMotion)}>
+            {#each demandMetrics as metric (metric.id)}
+              <div
+                class="metric-context-target"
+                class:metric-context-target--content-morph={demandMorphing}
+                data-reorder-group={`dashboard-metrics:${provider.id}`}
+                data-reorder-id={metric.id}
+                role="group"
+                aria-label={`${metricDefinition(metric.id)?.label ?? metric.id} options`}
+                use:pointerReorder={{
+                  id: metric.id,
+                  group: `dashboard-metrics:${provider.id}`,
+                  label: metricDefinition(metric.id)?.label ?? metric.id,
+                  touchGripOnly: true,
+                  onReorder: (targetId) => reorderMetricToTarget(metric.id, provider.id, targetId),
+                  onStart: onReorderStart,
+                  onEnd: onReorderEnd,
+                }}
+                animate:flip={reorderFlip(reducedMotion || demandMorphing)}
+                oncontextmenu={(event) =>
+                  openMetricMenu(event, { providerId: provider.id, metricId: metric.id })}
+              >
+                <button
+                  class="metric-reorder-handle"
+                  data-reorder-handle
+                  data-reorder-touch-handle
+                  type="button"
+                  aria-label={`Move ${metricDefinition(metric.id)?.label ?? metric.id}`}
+                  aria-describedby="reorder-instructions"
+                  aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                  ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
+                >
+                <MetricRenderer
+                  resetTarget={liveAccount}
+                  {reportKey}
+                  refreshing={state?.refreshing}
+                  layout={metric}
+                  {snapshot}
+                  {settings}
+                  {now}
+                  {catalog}
+                  {onSettingsChange}
+                />
+              </div>
+            {/each}
+            {#if accountUsage}
+              {#key reportKey}
+                <AccountUsage
+                  {now}
+                  {periods}
+                  refreshing={state?.refreshing}
+                  providerId={provider.id}
+                  refreshedAt={snapshot.refreshedAt}
+                />
+              {/key}
+            {/if}
+            {#if links.length > 0}
+              <ProviderLinks
+                {links}
+                onOpen={(linkIndex) => onOpenProviderLink(provider.id, linkIndex)}
+              />
+            {/if}
+          </div>
+        {/if}
+      {/if}
+    </section>
+  </section>
+{/snippet}
+
+{#snippet groupActions(id: string)}
+  <button type="button" role="menuitem" disabled={anyRefreshing} onclick={() => onRefreshGroup(id)}>
+    <Icon name="refresh" size={15} />Refresh {catalog.displayName(id)} accounts
+  </button>
+  <button type="button" role="menuitem" onclick={() => onAccounts()}>
+    <Icon name="accounts" size={15} />Manage accounts…
+  </button>
+{/snippet}
 
 {#if providerMenu}
   {@const menuProvider = settings.providers.find((provider) => provider.id === providerMenu?.id)}
@@ -643,43 +933,69 @@
     <div
       class="context-menu"
       style={`left:${providerMenu.x}px;top:${providerMenu.y}px`}
+      style:width={providerMenu.width ? providerMenu.width + 'px' : undefined}
       role="menu"
       tabindex="-1"
       onkeydown={handleContextMenuKey}
     >
-      <button
-        class="danger"
-        type="button"
-        role="menuitem"
-        onclick={() => hideProvider(menuProvider.id)}
-        ><Icon name="power" size={15} />Hide {providerDisplayName(menuProvider.id)}</button
-      >
-      <hr />
-      <button type="button" role="menuitem" onclick={() => onRefresh(menuProvider.id)}
-        ><Icon name="refresh" size={15} />Refresh {providerDisplayName(menuProvider.id)}</button
-      >
-      {#if canRenameProvider(menuProvider.id, renamableProviderIds)}
-        <button type="button" role="menuitem" onclick={() => onRenameProvider(menuProvider.id)}
-          ><Icon name="edit" size={15} />Rename…</button
+      {#if providerMenu.groupTrigger}
+        {@render groupActions(menuProvider.id)}
+        {#if catalog.combinableFamilies.includes(menuProvider.id)}
+          {@const checked = settings.combinedAccounts?.includes(menuProvider.id) ?? false}
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={checked}
+            onclick={() => {
+              providerMenu?.groupTrigger?.focus({ preventScroll: true });
+              onCustomizationChange(withCombinedAccounts(settings, menuProvider.id, !checked));
+            }}
+          >
+            <Icon name="layers" size={15} />Combine {catalog.displayName(menuProvider.id)} accounts
+            {#if checked}
+              <span class="menu-check"><Icon name="check" size={13} strokeWidth={2.2} /></span>
+            {/if}
+          </button>
+        {/if}
+      {:else}
+        <button
+          class="danger"
+          type="button"
+          role="menuitem"
+          onclick={() => hideProvider(menuProvider.id)}
+          ><Icon name="power" size={15} />Hide {providerDisplayName(menuProvider.id)}</button
+        >
+        <hr />
+        <button type="button" role="menuitem" onclick={() => onRefresh(menuProvider.id)}
+          ><Icon name="refresh" size={15} />Refresh {providerDisplayName(menuProvider.id)}</button
+        >
+        {#if canRenameProvider(menuProvider.id, renamableProviderIds)}
+          <button type="button" role="menuitem" onclick={() => onRenameProvider(menuProvider.id)}
+            ><Icon name="edit" size={15} />Rename…</button
+          >
+        {/if}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => onOpenProviderCustomize(menuProvider.id)}
+          ><Icon name="sliders" size={15} />Customize…</button
+        >
+        <hr />
+        <button type="button" role="menuitem" onclick={() => onShare(menuProvider.id)}
+          ><Icon name="share" size={15} />Share Screenshot</button
         >
       {/if}
-      <button type="button" role="menuitem" onclick={() => onOpenProviderCustomize(menuProvider.id)}
-        ><Icon name="sliders" size={15} />Customize…</button
-      >
-      <hr />
-      <button type="button" role="menuitem" onclick={() => onShare(menuProvider.id)}
-        ><Icon name="share" size={15} />Share Screenshot</button
-      >
     </div>
   {/if}
 {/if}
 
 {#if metricMenu}
-  {@const metricProvider = settings.providers.find(
-    (provider) => provider.id === metricMenu?.providerId,
-  )}
-  {@const menuMetric = metricProvider?.metrics.find((metric) => metric.id === metricMenu?.metricId)}
-  {#if metricProvider && menuMetric}
+  {@const target = metricMenu.target}
+  {@const items = menuMetrics(target)}
+  {@const combined = 'family' in target}
+  {@const shared = 'metricId' in target && catalog.isSharedMetric(target.metricId)}
+  {@const pinned = items.some(({ metric }) => metric.pinned)}
+  {#if items.length}
     <div
       class="context-menu"
       style={`left:${metricMenu.x}px;top:${metricMenu.y}px`}
@@ -691,34 +1007,49 @@
         class="danger"
         type="button"
         role="menuitem"
-        onclick={() => patchMetric(metricProvider.id, menuMetric.id, { enabled: false })}
-        ><Icon name="power" size={15} />Hide</button
+        onclick={() => patchMetrics(items, { enabled: false })}
+        ><Icon name="power" size={15} />{combined ? 'Hide for all accounts' : 'Hide'}</button
       >
-      {#if metricDefinition(menuMetric.id)?.pinnable}
+      {#if items.every(({ metric, provider }) => metricDefinition(metric.id)?.pinnable && (!shared || provider.enabled || metric.pinned))}
+        {@const full =
+          !pinned &&
+          items.some(({ provider }) => provider.metrics.filter((m) => m.pinned).length >= 2)}
         <button
           type="button"
           role="menuitem"
-          disabled={!menuMetric.pinned &&
-            metricProvider.metrics.filter((metric) => metric.pinned).length >= 2}
-          onclick={() =>
-            patchMetric(metricProvider.id, menuMetric.id, {
-              pinned: !menuMetric.pinned,
-            })}
-          ><Icon name={menuMetric.pinned ? 'star-filled' : 'star'} size={15} />{menuMetric.pinned
-            ? 'Unstar'
-            : 'Star for menu bar'}</button
+          disabled={full}
+          title={full ? 'Up to two stars per account' : undefined}
+          onclick={() => patchMetrics(items, { pinned: !pinned })}
         >
+          <Icon name={pinned ? 'star-filled' : 'star'} size={15} />
+          {#if combined}
+            {pinned ? 'Unstar for all accounts' : 'Star for all accounts'}
+          {:else}
+            {pinned ? 'Unstar' : 'Star for menu bar'}
+          {/if}
+        </button>
       {/if}
       <hr />
-      <button type="button" role="menuitem" onclick={() => onRefresh(metricProvider.id)}
-        ><Icon name="refresh" size={15} />Refresh {providerDisplayName(metricProvider.id)}</button
-      >
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => onOpenProviderCustomize(metricProvider.id)}
-        ><Icon name="sliders" size={15} />Customize…</button
-      >
+      {#if 'family' in target}
+        {@render groupActions(target.family)}
+      {:else}
+        <button
+          type="button"
+          role="menuitem"
+          disabled={shared && anyRefreshing}
+          onclick={() =>
+            shared ? onRefreshGroup(target.providerId) : onRefresh(target.providerId)}
+          ><Icon name="refresh" size={15} />Refresh {shared
+            ? catalog.displayName(target.providerId)
+            : providerDisplayName(target.providerId)}</button
+        >
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => onOpenProviderCustomize(target.providerId)}
+          ><Icon name="sliders" size={15} />Customize…</button
+        >
+      {/if}
     </div>
   {/if}
 {/if}
@@ -730,6 +1061,41 @@
 {/if}
 
 <style>
+  .account-group {
+    background: var(--card);
+    border-radius: 12px;
+    padding: 2px 0;
+  }
+  .account-group :global(.provider-section + .provider-section) {
+    margin-top: 0;
+    border-top: 1px solid var(--separator);
+  }
+  .multi-account :global(.provider-header) {
+    padding: 8px 10px 0;
+  }
+  .multi-account :global(.provider-header h1) {
+    font-size: 12px;
+  }
+  .provider-header .provider-mark.group-mark {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: auto;
+    height: 22px;
+    border: none;
+    background: transparent;
+    padding: 0 2px;
+    margin-left: auto;
+  }
+  .group-mark:hover,
+  .group-mark[aria-expanded='true'] {
+    background: var(--button-hover);
+    border-radius: 5px;
+  }
+  .menu-check {
+    margin-left: auto;
+    color: var(--meter-fill);
+  }
   .provider-section:focus-visible {
     border-radius: 9px;
     outline: 2px solid var(--meter-fill);
@@ -747,6 +1113,10 @@
 
     .provider-header h1 {
       margin: 0;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       font-size: 14px;
       font-weight: 650;
       letter-spacing: -0.01em;
@@ -889,6 +1259,13 @@
       background: none;
       cursor: pointer;
       place-items: center;
+    }
+
+    .demand-divider.labelled {
+      grid-auto-flow: column;
+      justify-content: center;
+      gap: 5px;
+      font-size: 11px;
     }
 
     .demand-metrics {
@@ -1245,6 +1622,10 @@
       position: fixed;
       z-index: 80;
       width: 190px;
+      max-height: calc(100vh - 12px);
+      max-width: calc(100vw - 12px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 4px;
       border: 1px solid var(--separator);
       border-radius: 10px;
@@ -1261,6 +1642,7 @@
     .context-menu button {
       display: flex;
       width: 100%;
+      overflow-wrap: anywhere;
       align-items: center;
       gap: 8px;
       padding: 6px 8px;

@@ -99,6 +99,7 @@ fn map_user_status(
                 id: "extraUsageBalance".into(),
                 label: "Extra Usage Balance".into(),
                 values: vec![MetricValue {
+                    currency: None,
                     number: balance,
                     kind: MetricValueKind::Dollars,
                     label: None,

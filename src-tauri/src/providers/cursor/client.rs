@@ -38,8 +38,12 @@ pub(super) struct Endpoints {
     pub credits: String,
     pub rest_usage: String,
     pub usage_summary: String,
+    pub merged_credits: String,
+    pub usage_status: String,
     pub stripe: String,
     pub csv: String,
+    pub profile: String,
+    pub renew: String,
 }
 
 impl Default for Endpoints {
@@ -50,8 +54,13 @@ impl Default for Endpoints {
             credits: CREDITS_URL.into(),
             rest_usage: REST_USAGE_URL.into(),
             usage_summary: USAGE_SUMMARY_URL.into(),
+            merged_credits:
+                "https://api2.cursor.sh/aiserver.v1.DashboardService/GetComplatCreditBalance".into(),
+            usage_status: "https://cursor.com/api/dashboard/v2/usage-status?scope=user".into(),
             stripe: STRIPE_URL.into(),
             csv: CSV_URL.into(),
+            profile: "https://cursor.com/api/auth/me".into(),
+            renew: "https://api2.cursor.sh/oauth/token".into(),
         }
     }
 }
@@ -67,12 +76,66 @@ impl CursorClient {
     }
 
     pub(super) fn with_endpoints(endpoints: Endpoints) -> Result<Self, CursorError> {
-        let client = Client::builder()
+        let builder = Client::builder();
+        #[cfg(test)]
+        let builder = builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
+        let client = builder
             .connect_timeout(Duration::from_secs(8))
             .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| CursorError::ConnectionFailed)?;
         Ok(Self { client, endpoints })
+    }
+
+    pub(super) fn profile_name(&self, token: &str) -> Option<String> {
+        let session = session(token)?;
+        let response = self
+            .send(
+                "profile",
+                self.client
+                    .get(&self.endpoints.profile)
+                    .header(
+                        "Cookie",
+                        format!("WorkosCursorSessionToken={}", session.session_token),
+                    )
+                    .timeout(Duration::from_secs(6)),
+            )
+            .ok()?;
+        if !response.status.is_success() {
+            return None;
+        }
+        let profile = response.json()?;
+        ["email", "name"]
+            .into_iter()
+            .filter_map(|field| profile[field].as_str().map(str::trim))
+            .find(|value| {
+                !value.is_empty()
+                    && value.chars().count() <= 120
+                    && !value.chars().any(char::is_control)
+            })
+            .map(str::to_owned)
+    }
+
+    pub(super) fn renew(&self, refresh: &str) -> Result<CursorResponse, CursorError> {
+        // Use a no-redirect client for the refresh grant. The CSV endpoint can redirect.
+        let builder = Client::builder().redirect(reqwest::redirect::Policy::none());
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let client = builder
+            .timeout(Duration::from_secs(12))
+            .user_agent(concat!("OpenQuota/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| CursorError::ConnectionFailed)?;
+        self.send(
+            "renew",
+            client.post(&self.endpoints.renew).json(&serde_json::json!({
+                "grant_type": "refresh_token",
+                "client_id": "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB",
+                "refresh_token": refresh
+            })),
+        )
     }
 
     pub fn fetch_usage(&self, access_token: &str) -> Result<CursorResponse, CursorError> {
@@ -134,13 +197,37 @@ impl CursorClient {
         &self,
         access_token: &str,
     ) -> Result<Option<CursorResponse>, CursorError> {
+        self.session_usage(access_token, "usage-summary", &self.endpoints.usage_summary)
+    }
+
+    pub fn fetch_usage_status(
+        &self,
+        access_token: &str,
+    ) -> Result<Option<CursorResponse>, CursorError> {
+        self.session_usage(access_token, "usage-status", &self.endpoints.usage_status)
+    }
+
+    pub fn fetch_merged_credits(&self, access_token: &str) -> Result<CursorResponse, CursorError> {
+        self.connect_post(
+            "merged-credits",
+            &self.endpoints.merged_credits,
+            access_token,
+        )
+    }
+
+    fn session_usage(
+        &self,
+        access_token: &str,
+        label: &str,
+        url: &str,
+    ) -> Result<Option<CursorResponse>, CursorError> {
         let Some(session) = session(access_token) else {
             return Ok(None);
         };
         self.send(
-            "usage-summary",
+            label,
             self.client
-                .get(&self.endpoints.usage_summary)
+                .get(url)
                 .header(
                     "Cookie",
                     format!("WorkosCursorSessionToken={}", session.session_token),
@@ -201,6 +288,25 @@ impl CursorClient {
         label: &str,
         request: reqwest::blocking::RequestBuilder,
     ) -> Result<CursorResponse, CursorError> {
+        #[cfg(test)]
+        {
+            let e = &self.endpoints;
+            assert!([
+                &e.usage,
+                &e.plan,
+                &e.credits,
+                &e.rest_usage,
+                &e.usage_summary,
+                &e.usage_status,
+                &e.merged_credits,
+                &e.stripe,
+                &e.csv,
+                &e.profile,
+                &e.renew,
+            ]
+            .iter()
+            .all(|url| url.starts_with("http://127.0.0.1:")));
+        }
         let started = std::time::Instant::now();
         let response = request.send().map_err(|_| {
             crate::app_warn!("http", "cursor {label} request failed (transport)");
@@ -221,16 +327,21 @@ impl CursorClient {
     }
 }
 
-pub fn session(access_token: &str) -> Option<CursorSession> {
+pub(super) fn user_id(access_token: &str) -> Option<String> {
     let subject = token_subject(Some(access_token))?;
     let parts = subject.split('|').collect::<Vec<_>>();
     let user_id = parts.get(1).copied().unwrap_or(parts[0]).trim();
     if user_id.is_empty() {
         return None;
     }
+    Some(user_id.to_owned())
+}
+
+pub fn session(access_token: &str) -> Option<CursorSession> {
+    let user_id = user_id(access_token)?;
     Some(CursorSession {
-        user_id: user_id.into(),
         session_token: format!("{user_id}%3A%3A{access_token}"),
+        user_id,
     })
 }
 
@@ -254,8 +365,12 @@ mod tests {
             credits: format!("{base}/credits"),
             rest_usage: format!("{base}/rest"),
             usage_summary: format!("{base}/summary"),
+            merged_credits: format!("{base}/merged-credits"),
+            usage_status: format!("{base}/usage-status"),
             stripe: format!("{base}/stripe"),
             csv: format!("{base}/csv"),
+            profile: format!("{base}/profile"),
+            renew: format!("{base}/renew"),
         })
         .unwrap()
     }

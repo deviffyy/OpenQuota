@@ -1,6 +1,8 @@
 <script lang="ts">
   type IconName =
     | 'about'
+    | 'accounts'
+    | 'add'
     | 'back'
     | 'check'
     | 'clear-filled'
@@ -13,6 +15,7 @@
     | 'flame-filled'
     | 'grip-dots'
     | 'grip-lines'
+    | 'layers'
     | 'lock'
     | 'pin'
     | 'pin-filled'
@@ -52,6 +55,12 @@
 >
   {#if name === 'back'}
     <path d="m14.5 5-7 7 7 7" />
+  {:else if name === 'accounts'}
+    <circle cx="9" cy="8" r="3.5" /><path
+      d="M2.5 20v-1a6.5 5 0 0 1 13 0v1M16 5a3.5 3.5 0 0 1 0 6.5M18 14a5 5 0 0 1 3.5 5v1"
+    />
+  {:else if name === 'add'}
+    <path d="M5 12h14M12 5v14" />
   {:else if name === 'chevron-left'}
     <path d="m14.5 5-7 7 7 7" />
   {:else if name === 'chevron-right'}
@@ -92,6 +101,8 @@
     <path d="m3 3 18 18" /><path
       d="M10.6 6.2A10 10 0 0 1 12 6c6 0 9.5 6 9.5 6a16 16 0 0 1-2.1 2.8M6.1 6.1C3.8 7.7 2.5 12 2.5 12s3.5 6 9.5 6a9.7 9.7 0 0 0 4-.9"
     /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+  {:else if name === 'layers'}
+    <path d="m12 3.5 10 5.5-10 5.5L2 9Z" /><path d="m2 15 10 5.5L22 15" />
   {:else if name === 'lock'}
     <rect x="5" y="10" width="14" height="10" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" />
   {:else if name === 'pin'}

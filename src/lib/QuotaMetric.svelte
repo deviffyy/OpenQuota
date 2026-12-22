@@ -1,89 +1,114 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
+  import { formatMetricNumber, formatMoney } from './metricFormat';
   import {
     formatLimit,
     formatReset,
     isFreshSessionWindow,
     paceTooltip,
+    level,
     projectPace,
   } from './pacing';
   import type { QuotaWindow } from './types';
 
   interface Props {
     quota: QuotaWindow;
+    heading?: Snippet;
     now: number;
     usageDisplay: 'used' | 'left';
     resetDisplay: 'countdown' | 'exact';
     timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
     alwaysShowPacing: boolean;
     isSessionWindow?: boolean;
+    combined?: boolean;
+    compact?: boolean;
     onToggleUsage: () => void;
     onToggleReset: () => void;
   }
 
   let {
     quota,
+    heading,
     now,
     usageDisplay,
     resetDisplay,
     timeFormat,
     alwaysShowPacing,
     isSessionWindow = false,
+    combined = false,
+    compact = false,
     onToggleUsage,
     onToggleReset,
   }: Props = $props();
   const used = $derived(Math.min(100, Math.max(0, quota.usedPercent)));
   const remaining = $derived(Math.max(0, 100 - used));
+  function percentage(value: number) {
+    if (compact && value > 0 && value < 0.5) return '<1%';
+    if (compact && value >= 99.5 && value < 100) return '>99%';
+    return value.toFixed(0) + '%';
+  }
   const countUnit = $derived(quota.unit?.trim() || 'requests');
   const estimateNote = $derived(
     quota.sourceNote?.trim() || 'Estimated from local usage data and may differ from billed usage.',
   );
+  const balance = $derived(
+    combined
+      ? ((quota.limitValue ?? 0) * remaining) / 100
+      : Math.max(0, (quota.limitValue ?? 0) - (quota.usedValue ?? 0)),
+  );
   const reading = $derived.by(() => {
     if (quota.format === 'count' && quota.usedValue !== null && quota.limitValue !== null) {
-      const value =
-        usageDisplay === 'left' ? Math.max(0, quota.limitValue - quota.usedValue) : quota.usedValue;
+      const value = usageDisplay === 'left' ? balance : quota.usedValue;
       return `${value.toFixed(0)} ${countUnit} ${usageDisplay}`;
     }
     if (quota.format === 'dollars' && quota.usedValue !== null) {
       if (usageDisplay === 'left' && quota.limitValue !== null) {
-        return `$${Math.max(0, quota.limitValue - quota.usedValue).toFixed(2)} left`;
+        return `${formatMoney(balance, quota.unit)} left`;
       }
-      return `$${quota.usedValue.toFixed(2)} spent`;
+      return `${formatMoney(quota.usedValue, quota.unit)} spent`;
     }
-    return `${(usageDisplay === 'used' ? used : remaining).toFixed(0)}% ${usageDisplay}`;
+    return `${percentage(usageDisplay === 'used' ? used : remaining)} ${usageDisplay}`;
+  });
+  const compactValue = $derived.by(() => {
+    if (quota.format === 'percent' || quota.usedValue === null) return reading;
+    const amount = usageDisplay === 'left' && quota.limitValue !== null ? balance : quota.usedValue;
+    if (quota.format === 'dollars' && quota.unit) return formatMoney(amount, quota.unit);
+    return formatMetricNumber(amount, quota.format, 'row');
   });
   const readingTooltip = $derived.by(() => {
     if (quota.format === 'count' && quota.usedValue !== null && quota.limitValue !== null) {
-      const opposite =
-        usageDisplay === 'left' ? quota.usedValue : Math.max(0, quota.limitValue - quota.usedValue);
+      const opposite = usageDisplay === 'left' ? quota.usedValue : balance;
       return `${opposite.toFixed(0)} ${countUnit} ${usageDisplay === 'left' ? 'used' : 'left'}`;
     }
     if (quota.format === 'dollars' && quota.usedValue !== null) {
-      if (usageDisplay === 'left') return `$${quota.usedValue.toFixed(2)} spent`;
-      if (quota.limitValue !== null)
-        return `$${Math.max(0, quota.limitValue - quota.usedValue).toFixed(2)} left`;
+      if (usageDisplay === 'left') return `${formatMoney(quota.usedValue, quota.unit)} spent`;
+      if (quota.limitValue !== null) return `${formatMoney(balance, quota.unit)} left`;
       return null;
     }
-    return usageDisplay === 'left' ? `${used.toFixed(0)}% used` : `${remaining.toFixed(0)}% left`;
+    return usageDisplay === 'left' ? `${percentage(used)} used` : `${percentage(remaining)} left`;
   });
   const fillPercent = $derived.by(() => {
     if (
+      !combined &&
       quota.format === 'dollars' &&
       quota.usedValue !== null &&
       quota.limitValue !== null &&
       quota.limitValue > 0
     ) {
-      const displayed =
-        usageDisplay === 'left' ? Math.max(0, quota.limitValue - quota.usedValue) : quota.usedValue;
+      const displayed = usageDisplay === 'left' ? balance : quota.usedValue;
       return Math.min(
         100,
         Math.max(0, ((Math.round(displayed * 100) / 100) * 100) / quota.limitValue),
       );
     }
-    return Math.min(100, Math.max(0, Math.round(usageDisplay === 'used' ? used : remaining)));
+    const value = usageDisplay === 'used' ? used : remaining;
+    return compact ? value : Math.round(value);
   });
   const freshSession = $derived(isFreshSessionWindow(quota, now, isSessionWindow));
-  const pace = $derived(projectPace(quota, now));
+  // Distinct accounts can reset at different times. One pace projection
+  // against the earliest reset would misrepresent every other account.
+  const pace = $derived(combined && remaining > 0 ? level() : projectPace(quota, now));
   const paceDetail = $derived(paceTooltip(pace));
   const roundedUsed = $derived(Math.round(used));
   const severity = $derived(
@@ -122,6 +147,7 @@
         ? 100 - pace.evenPacePercent
         : pace.evenPacePercent,
   );
+  const reset = $derived(formatReset(quota.resetsAt, now, resetDisplay, timeFormat));
   const resetTooltip = $derived(
     quota.resetsAt
       ? formatReset(
@@ -134,10 +160,10 @@
   );
 </script>
 
-<section class="metric" aria-label={`${quota.label} quota`}>
+<section class="metric" class:compact aria-label={`${quota.label} quota`}>
   <div class="metric__heading">
     <h2>
-      {quota.label}
+      {#if heading}{@render heading()}{:else}{quota.label}{/if}
       {#if quota.estimated}
         <span
           class="metric-estimate"
@@ -147,7 +173,7 @@
         >
       {/if}
     </h2>
-    {#if showPace}
+    {#if showPace && !compact}
       {#if pace.severity === 'spent' || pace.severity === 'runningOut'}
         {#if pace.severity === 'runningOut' && paceLabel}
           <button
@@ -203,20 +229,69 @@
   </div>
 
   <div class="metric__reading">
-    <button type="button" data-tooltip={readingTooltip ?? undefined} onclick={onToggleUsage}>
-      {reading}
+    <button
+      type="button"
+      aria-label={compact ? reading : undefined}
+      data-tooltip={compact && reading !== compactValue ? reading : (readingTooltip ?? undefined)}
+      onclick={onToggleUsage}
+    >
+      {compact ? compactValue : reading}
     </button>
     {#if freshSession}
       <span data-tooltip="Sessions start after you send your first message.">Not started</span>
     {:else}
-      <button type="button" data-tooltip={resetTooltip ?? undefined} onclick={onToggleReset}>
-        {formatReset(quota.resetsAt, now, resetDisplay, timeFormat)}
+      <button
+        type="button"
+        aria-label={compact ? reset : undefined}
+        data-tooltip={resetTooltip ?? undefined}
+        onclick={onToggleReset}
+      >
+        {compact ? formatReset(quota.resetsAt, now, resetDisplay, timeFormat, 'compact') : reset}
       </button>
     {/if}
   </div>
 </section>
 
 <style>
+  .metric.compact {
+    display: grid;
+    grid-template-columns: var(--limit-label, 27%) minmax(0, 1fr) 56px 53px;
+    gap: 6px;
+    align-items: center;
+    padding: 3px var(--limit-padding, 6px);
+    min-height: var(--limit-height, 31px);
+  }
+  .compact .metric__heading h2 {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    font-weight: 550;
+    font-size: 12px;
+  }
+  .compact .metric__reading {
+    display: contents;
+    font-size: 11px;
+    line-height: 14px;
+  }
+  .compact .metric__reading button {
+    position: relative;
+    z-index: 1;
+    min-height: 22px;
+    text-align: right;
+    white-space: pre;
+  }
+  .compact .metric__reading button:last-child::after {
+    left: auto;
+    right: 0;
+    translate: 50% 0;
+  }
+  .compact .meter-shell {
+    margin: 0;
+  }
+  .compact .meter__fill--visible {
+    width: max(2px, var(--fill-percent));
+  }
+
   :global {
     .metric__heading .pace-warning {
       display: inline-flex;

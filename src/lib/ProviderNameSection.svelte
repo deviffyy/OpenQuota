@@ -1,19 +1,17 @@
 <script lang="ts">
-  import type { ProviderCatalogIndex } from './metrics';
   import { withProviderName } from './providerNames';
   import type { AppSettings, ProviderLayout } from './types';
 
   interface Props {
     settings: AppSettings;
     provider: ProviderLayout;
-    catalog: ProviderCatalogIndex;
+    defaultName: string;
     onChange: (settings: AppSettings) => void;
   }
 
-  let { settings, provider, catalog, onChange }: Props = $props();
+  let { settings, provider, defaultName, onChange }: Props = $props();
   let draft = $state('');
   let focused = $state(false);
-  const defaultName = $derived(catalog.displayName(provider.id));
 
   $effect(() => {
     if (!focused) draft = settings.providerNames[provider.id] ?? '';

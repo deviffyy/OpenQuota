@@ -13,6 +13,7 @@ export interface QuotaWindow {
 }
 
 export interface MetricValue {
+  currency?: string | null;
   number: number;
   kind: 'count' | 'dollars';
   label?: string | null;
@@ -34,6 +35,31 @@ export interface StatusMetric {
   subtitle?: string | null;
 }
 
+export interface ProfileActivity {
+  lifetimeTokens: number | null;
+  daily: Record<string, number>;
+}
+
+export interface ActivityBreakdown {
+  start: string;
+  end: string;
+  group: 'product' | 'model';
+  days: Record<
+    string,
+    {
+      total: number;
+      textTokens?: number;
+      values: Record<string, number>;
+      tokens: Record<string, number>;
+    }
+  >;
+}
+
+export interface ResetTarget {
+  providerId: string;
+  refreshedAt: string;
+  name: string;
+}
 export type ResetClaimOutcome = 'success' | 'nothingToReset' | 'noCredit' | 'failed';
 
 export interface ProviderNotice {
@@ -109,8 +135,10 @@ export type ProviderErrorKind =
   | 'internal';
 
 export interface ProviderViewState {
+  accountLabel?: string | null;
+  covered?: boolean;
   snapshot: ProviderSnapshot | null;
-  source: 'none' | 'cache' | 'live';
+  source: 'none' | 'cache' | 'local' | 'live';
   refreshing: boolean;
   stale: boolean;
   error: string | null;
@@ -120,6 +148,7 @@ export interface ProviderViewState {
 
 export interface UsageViewState {
   providers: Record<string, ProviderViewState>;
+  sharedUsage?: Record<string, UsageHistory>;
   lastFullRefreshAt?: string | null;
 }
 
@@ -142,6 +171,7 @@ export interface MetricDefinition {
   id: string;
   label: string;
   source: MetricSource;
+  hideWhenMissing?: boolean;
   pinnable: boolean;
   defaultEnabled: boolean;
   defaultSection: MetricSection;
@@ -177,7 +207,20 @@ export interface ProviderDefinition {
 
 export interface ProviderCatalog {
   providers: ProviderDefinition[];
+  combinableFamilies?: string[];
+  activityFamilies?: string[];
+  githubCliFamilies?: string[];
+  credentialFileFamilies?: string[];
+  profileFolderFamilies?: string[];
+  cliSignInFamilies?: string[];
+  deviceCodeFamilies?: string[];
+  googleSignInFamilies?: string[];
+  accountAliases?: Record<string, string>;
   apiKeyProviderIds?: string[];
+  profileProviderIds?: string[];
+  localProfileIds?: string[];
+  browserProfileIds?: string[];
+  keyProfileIds?: string[];
 }
 
 export interface MetricLayout {
@@ -206,6 +249,9 @@ export interface AppSettings {
   providers: ProviderLayout[];
   knownProviderIds: string[];
   providerNames: Record<string, string>;
+  hideAccountNames: boolean;
+  combinedAccounts?: string[];
+  combinedLimitOrder?: Record<string, string[]>;
   showTotalSpend: boolean;
   theme: 'system' | 'light' | 'dark';
   density: 'default' | 'compact';
@@ -263,6 +309,7 @@ export interface SettingsViewState {
 }
 
 export interface BootstrapState {
+  accountWarning?: string;
   usage: UsageViewState;
   settings: SettingsViewState;
   catalog: ProviderCatalog;
